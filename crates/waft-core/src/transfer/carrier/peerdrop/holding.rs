@@ -156,12 +156,21 @@ impl Holds {
             self.proofs.push_back((id.clone(), recv));
             Next::Receive(msg, send)
         } else {
-            msg.group(inner, peer)?;
+            let group = msg.group(inner, peer)?;
             if inner.held.header(&msg.id, &msg.target).as_ref() == Some(&msg.header) {
                 #[cfg(test)]
                 if inner.fail_hold_retry.swap(false, Ordering::SeqCst) {
                     return Some(Map::from_iter([("busy".into(), true.into())]));
                 }
+                #[cfg(not(target_family = "wasm"))]
+                if group == HeldFor::MyDevices
+                    && let Some(push) = msg.push.filter(|p| crate::wire::valid_push_id(p))
+                {
+                    inner.held.set_push(&msg.id, &msg.target, push);
+                    inner.held.wake.notify_one();
+                }
+                #[cfg(target_family = "wasm")]
+                let _ = group;
                 return Some(Map::from_iter([("kept".into(), true.into())]));
             }
             Next::Store(msg)
@@ -196,15 +205,31 @@ struct SendHold<'a> {
 }
 
 impl SendHold<'_> {
-    async fn tell(&self, session: &v2::Persistent, id: &str) -> Result<Option<Body>> {
+    fn body(&self, id: &str, waft_peer: bool) -> Result<Value> {
         let header = serde_json::to_vec(self.header).map_err(CoreError::storage)?;
-        let mut body = json!({"id":self.root.to_string(),"size":self.size,"for":self.target,
-            "header":BASE64.encode(&header),"delivery_id":id,"held":self.ask.is_none()});
+        let mut body = json!({
+            "id": self.root.to_string(),
+            "size": self.size,
+            "for": self.target,
+            "header": BASE64.encode(&header),
+            "delivery_id": id,
+            "held": self.ask.is_none(),
+        });
         if let Some(ask) = self.ask {
             body["also"] = json!(ask.also);
             body["standby"] = ask.standby.into();
-            body["push"] = json!(ask.push);
+            if waft_peer && let Some(push) = &ask.push {
+                body["push"] = json!(push);
+            }
         }
+        Ok(body)
+    }
+
+    async fn tell(&self, session: &v2::Persistent, id: &str) -> Result<Option<Body>> {
+        let waft_peer = session
+            .negotiated()
+            .has(crate::waft_profile::X_WAFT_PROFILE);
+        let mut body = self.body(id, waft_peer)?;
         let told = async {
             let text = body.to_string();
             if text.len() > 60 * 1024 {
@@ -499,5 +524,61 @@ impl Inner {
             HeldOutcome::Delivered,
             receipt.filter(|_| self.signs_receipts()),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sealed_sample() -> (Hash, String, Sealed) {
+        let sender = ::iroh::SecretKey::generate();
+        let recipient = ::iroh::SecretKey::generate().public();
+        let root = Hash::new(b"ciphertext");
+        let key = crate::seal::new_key();
+        let files = vec![("a.txt".into(), 5)];
+        let header = crate::seal::seal(&sender, &[recipient], root, &key, files, None).unwrap();
+        (root, recipient.to_string(), header)
+    }
+
+    #[test]
+    fn x_hold_carries_push_only_to_waft_holders_and_omits_it_otherwise() {
+        let (root, target, header) = sealed_sample();
+        let with_push = HoldAsk {
+            push: Some("push-id-for-holder-01".into()),
+            ..HoldAsk::default()
+        };
+        let hold = SendHold {
+            root,
+            size: 21,
+            header: &header,
+            target: &target,
+            ask: Some(&with_push),
+        };
+        let waft = hold.body("d1", true).unwrap();
+        assert_eq!(waft.get("push"), Some(&json!("push-id-for-holder-01")));
+        assert_eq!(waft.get("held"), Some(&json!(false)));
+
+        let other_app = hold.body("d2", false).unwrap();
+        assert!(
+            other_app.get("push").is_none(),
+            "non-Waft x-hold peer never sees push"
+        );
+
+        let without_push = HoldAsk::default();
+        let no_push = SendHold {
+            ask: Some(&without_push),
+            ..hold
+        }
+        .body("d3", true)
+        .unwrap();
+        assert!(
+            no_push.get("push").is_none(),
+            "absent push is omitted, not null"
+        );
+
+        let offer = SendHold { ask: None, ..hold }.body("d4", true).unwrap();
+        assert_eq!(offer.get("held"), Some(&json!(true)));
+        assert!(offer.get("push").is_none());
     }
 }

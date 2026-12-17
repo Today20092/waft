@@ -164,7 +164,9 @@ impl Inner {
             self.held
                 .set_copies(&msg.root, &msg.for_device, &from, copy);
         }
-        if let Some(push) = msg.push.clone().filter(|p| wire::valid_push_id(p)) {
+        if group == HeldFor::MyDevices
+            && let Some(push) = msg.push.clone().filter(|p| wire::valid_push_id(p))
+        {
             self.held.set_push(&msg.root, &msg.for_device, push);
         }
         if msg.standby {
@@ -477,7 +479,7 @@ impl Inner {
                 .into_iter()
                 .skip(1)
                 .collect(),
-            push: self.held.push(id, for_device),
+            push: self.push_for(held),
             standby: false,
         };
         let target = net::parse_id(for_device)?;
@@ -631,7 +633,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
                     continue;
                 }
                 schedule::Action::Wake(send) => {
-                    if let Some(push) = this.held.push(&send.id, &send.for_device) {
+                    if let Some(push) = this.push_for(&send) {
                         this.platform.wake(push);
                     }
                     continue;
@@ -670,10 +672,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
                 let failed = matches!(end, Ended::Failed);
                 let woke =
                     lock(&schedule).ended(&key, &device, end, wakes.is_some(), Instant::now());
-                if let Some(push) = wakes
-                    .filter(|_| woke)
-                    .and_then(|h| this.held.push(&h.id, &h.for_device))
-                {
+                if let Some(push) = wakes.filter(|_| woke).and_then(|h| this.push_for(&h)) {
                     this.platform.wake(push);
                 }
                 drop(work);
@@ -687,11 +686,28 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
 }
 
 impl Inner {
-    /// Whether the device `held` is for may be pushed awake: its sender gave
-    /// its push ID, and it isn't blocked.
-    fn wakeable(&self, held: &HeldSend) -> bool {
+    /// The push ID that wakes the device `held` is for: what the hand-off
+    /// carried, or what this holder knows of its own device from presence.
+    /// `None` when this holder can't wake or the device is blocked.
+    fn push_for(&self, held: &HeldSend) -> Option<String> {
+        if !self.platform.can_wake() {
+            return None;
+        }
         let id = ContactId(held.for_device.clone());
-        self.held.push(&held.id, &held.for_device).is_some()
-            && !self.contacts.get(&id).is_some_and(|c| c.blocked)
+        let contact = self.contacts.get(&id);
+        if contact.as_ref().is_some_and(|c| c.blocked) {
+            return None;
+        }
+        self.held.push(&held.id, &held.for_device).or_else(|| {
+            (held.group == HeldFor::MyDevices && self.group.is_member(&held.for_device))
+                .then(|| contact.and_then(|c| c.push_id))
+                .flatten()
+        })
+    }
+
+    /// Whether the device `held` is for may be pushed awake: its push ID is
+    /// known, this holder can wake it, and it isn't blocked.
+    fn wakeable(&self, held: &HeldSend) -> bool {
+        self.push_for(held).is_some()
     }
 }

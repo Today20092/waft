@@ -47,7 +47,7 @@ From the sender, or from a holder copying a send to another holder:
 }
 ```
 
-The `header` is standard padded base64 of the UTF-8 JSON object `{"sender","eph","slots","body"}`. The peer id is a string, `eph` and `body` are arrays of bytes, and `slots` is an array of byte arrays. The encrypted body contains the header JSON followed by its 64-byte signature. The signed JSON can also include `plain`, the plaintext collection root, for recognizing a direct offer of the same files. An optional `push` gives a trusted holder the recipient's wake id.
+The `header` is standard padded base64 of the UTF-8 JSON object `{"sender","eph","slots","body"}`. The peer id is a string, `eph` and `body` are arrays of bytes, and `slots` is an array of byte arrays. The encrypted body contains the header JSON followed by its 64-byte signature. The signed JSON can also include `plain`, the plaintext collection root, for recognizing a direct offer of the same files. An optional `push` gives an authorized holder (the sender's or recipient's own Waft holder, on a session that lists `x-waft-profile`) the recipient's wake id; it is omitted when absent, never sent to a contact's desktop or another app, and never sent when offering a held send to the recipient.
 
 For an `x-hold` body longer than 60 KiB, send its JSON text in order as `x-hold` messages with `{"id":"<delivery_id>","data":"<piece>"}`. Wait for each answer, then send `{"parts":"<delivery_id>"}` as the body of `x-hold`. Waft sends at most 10 KiB per piece and accepts at most 384 KiB of reassembled JSON.
 

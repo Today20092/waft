@@ -57,7 +57,10 @@ pub(super) fn keeping(
             files: files.clone(),
             standby: msg.standby,
             relay: (from != offer.peer).then(|| offer.peer.clone()),
-            push: msg.push.filter(|p| crate::wire::valid_push_id(p)),
+            push: (group == HeldFor::MyDevices)
+                .then_some(msg.push)
+                .flatten()
+                .filter(|p| crate::wire::valid_push_id(p)),
         }),
     )
     .map_err(|_| DeclineReason::StorageFull)?;

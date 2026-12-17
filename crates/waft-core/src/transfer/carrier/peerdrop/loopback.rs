@@ -1158,3 +1158,215 @@ async fn a_hidden_device_asks_no_stranger() {
             .any(|d| d.app == NearbyApp::PeerDrop && d.name == "receiver")
     );
 }
+
+/// Push IDs travel in `x-waft-profile` to Contacts only: turning Wake by push
+/// off and back on updates them over the live PeerDrop session; a blocked
+/// Contact gets nothing, and a paired non-Waft PeerDrop app (which doesn't
+/// list `x-waft-profile`) never receives `x-waft-profile` or the push ID.
+#[tokio::test(flavor = "multi_thread")]
+async fn push_id_reaches_contacts_over_x_waft_profile_and_never_blocked_or_other_apps() {
+    const PUSH: &str = "push-id-alpha-only-01";
+    let mut a = Device::start("Alpha").await;
+    *a.platform.push.lock().unwrap() = Some(PUSH.into());
+    let b = Device::start("Bravo").await;
+    pair(&mut a, &b).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    b.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.id == a_id && c.online && c.push_id.as_deref() == Some(PUSH))
+    })
+    .await;
+
+    // Toggling Wake by push off and back on updates Contacts over PeerDrop.
+    a.core
+        .patch_settings(SettingsPatch {
+            wake_by_push: Some(false),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    b.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.id == a_id && c.push_id.is_none())
+    })
+    .await;
+    a.core
+        .patch_settings(SettingsPatch {
+            wake_by_push: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    b.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.id == a_id && c.push_id.as_deref() == Some(PUSH))
+    })
+    .await;
+
+    // A blocked Contact asking `x-waft-profile` is refused (or cut off) and learns no push ID.
+    a.core.set_contact_blocked(&b_id, true).unwrap();
+    let probe_as_b = async {
+        use crate::waft_profile::{X_WAFT_PROFILE, body, profile};
+        let there = a.core.inner.node.endpoint.addr();
+        let conn = b
+            .core
+            .inner
+            .node
+            .endpoint
+            .connect(there, v2::ALPN)
+            .await
+            .ok()?;
+        let opened = v2::Session::open_with(conn.clone(), b_id.0.clone(), None, &[X_WAFT_PROFILE]);
+        let session = opened.await.ok()?;
+        let host = crate::transfer::peerdrop_host(b.core.inner.clone(), conn);
+        let session = session.keep(host).ok()?;
+        session
+            .extension(X_WAFT_PROFILE, body(None))
+            .await
+            .ok()
+            .flatten()
+            .and_then(profile)
+    };
+    assert_eq!(probe_as_b.await, None, "blocked Contact gets no profile");
+
+    // A non-Waft PeerDrop app (even listed as a Contact) does not advertise
+    // `x-waft-profile`, so Waft never sends `x-waft-profile` or its push ID.
+    let app = Receiver::start(true).await;
+    app.host
+        .keeps
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let app_id = app.node.id();
+    let contact = Contact::new(ContactId(app_id), "OtherApp", DeviceKind::Computer);
+    a.core.inner.contacts.upsert(contact).unwrap();
+    assert!(
+        a.core
+            .inner
+            .waft_session(addr(&app.node), true)
+            .await
+            .unwrap()
+            .is_none(),
+        "non-Waft app has no x-waft-profile session"
+    );
+    assert!(
+        app.host.extensions.lock().unwrap().is_empty(),
+        "no extension (and no push ID) was sent to the other app"
+    );
+    // And a standard PeerDrop probe while visible to everyone carries no push ID.
+    everyone(&a);
+    let there = a.core.inner.node.endpoint.addr();
+    let probe_conn = app.node.endpoint().connect(there, v2::ALPN).await.unwrap();
+    let probed = v2::probe(&probe_conn).await.unwrap().unwrap();
+    assert_eq!(probed.profile.app, "Waft");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A non-Waft PeerDrop app that implements open `x-hold` (and does not list
+/// `x-waft-profile`) never receives the recipient's push ID in `x-hold`.
+#[tokio::test(flavor = "multi_thread")]
+async fn push_id_never_reaches_a_non_waft_x_hold_app() {
+    use crate::holding::x_hold::X_HOLD;
+    use peerdrop::Host;
+    use std::sync::{Arc, Mutex};
+
+    struct HoldOnlyHost {
+        state: Arc<peerdrop::state::State>,
+        received: Mutex<Vec<(String, serde_json::Map<String, serde_json::Value>)>>,
+    }
+
+    impl Host for HoldOnlyHost {
+        fn state(&self) -> &Arc<peerdrop::state::State> {
+            &self.state
+        }
+        fn profile(&self, _: &str, _: bool) -> Option<peerdrop::wire::Profile> {
+            None
+        }
+        fn experiments(&self) -> Vec<String> {
+            vec![X_HOLD.into()]
+        }
+        fn extension(
+            &self,
+            _: &str,
+            kind: &str,
+            body: serde_json::Map<String, serde_json::Value>,
+        ) -> n0_future::boxed::BoxFuture<Option<serde_json::Map<String, serde_json::Value>>>
+        {
+            self.received.lock().unwrap().push((kind.to_owned(), body));
+            // Refuse the hold after recording what the sender sent.
+            Box::pin(async { None })
+        }
+        fn incoming(
+            &self,
+            _: peerdrop::Incoming,
+        ) -> n0_future::boxed::BoxFuture<Result<peerdrop::Accepted, DeclineReason>> {
+            Box::pin(async { Err(DeclineReason::Unauthorized) })
+        }
+        fn received(&self, _: peerdrop::ReceiveReport) {}
+    }
+
+    let state = Arc::new(peerdrop::state::State::new(
+        peerdrop::state::Memory::default(),
+    ));
+    let host = Arc::new(HoldOnlyHost {
+        state,
+        received: Mutex::default(),
+    });
+    let node = Node::start(peerdrop::NodeOptions::default()).await.unwrap();
+    let serve_node = node.clone();
+    let serve_host = host.clone();
+    let task = tokio::spawn(async move {
+        let _ = serve_node.serve(serve_host).await;
+    });
+
+    let sender = Device::start("Alpha").await;
+    let lookup = ::iroh::address_lookup::MemoryLookup::new();
+    lookup.add_endpoint_info(node.endpoint().addr());
+    sender
+        .core
+        .inner
+        .node
+        .endpoint
+        .address_lookup()
+        .unwrap()
+        .add(lookup);
+    let recipient = ::iroh::SecretKey::generate().public();
+    let plain = sender
+        .core
+        .inner
+        .import(&[sender.file("secret.txt", b"sealed")])
+        .await
+        .unwrap();
+    let sealed = sender
+        .core
+        .inner
+        .seal_content(&plain, &[recipient])
+        .await
+        .unwrap();
+    let holder_id: ::iroh::EndpointId = node.id().parse().unwrap();
+    let ask = crate::transfer::HoldAsk {
+        push: Some("push-id-secret-012345".into()),
+        ..crate::transfer::HoldAsk::default()
+    };
+    let answer = sender
+        .core
+        .inner
+        .hand_off(holder_id, &sealed, recipient, ask, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(answer, crate::transfer::HandOff::Refused);
+
+    let seen = host.received.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, X_HOLD);
+    assert!(
+        seen[0].1.get("push").is_none(),
+        "a non-Waft x-hold peer never receives push: {:?}",
+        seen[0].1
+    );
+
+    sender.core.shutdown().await;
+    task.abort();
+    node.close().await;
+}

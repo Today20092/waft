@@ -12263,3 +12263,188 @@ async fn a_link_only_listed_still_expires() {
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
+
+/// A closed phone woken by push reconnects over PeerDrop, receives the queued
+/// direct send over PeerDrop, and saves it (#648).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_phone_woken_over_peerdrop_takes_a_direct_send() {
+    let mut a = Device::start("Alpha").await;
+    let r = Device::start("Romeo").await;
+    *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| {
+        contact_of(core, &r_id)
+            .is_some_and(|c| c.online && c.push_id.as_deref() == Some(ROMEO_PUSH))
+    })
+    .await;
+    assert!(
+        !r.core.wants_presence(),
+        "push wakes the phone, so no always-on foreground service"
+    );
+
+    // Phone is closed; Alpha queues a send and wakes it.
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let sent = a
+        .core
+        .send(
+            vec![a.file("wake-direct.txt", b"woken direct over peerdrop")],
+            vec![Recipient::Contact { id: r_id.clone() }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.queued.len(), 1);
+    a.until(|_| {
+        a.platform
+            .wakes
+            .lock()
+            .unwrap()
+            .contains(&ROMEO_PUSH.to_string())
+    })
+    .await;
+
+    // Woken by push, the phone starts up, connects over PeerDrop and takes the send.
+    let mut r = r.restart().await;
+    let offer = r.offered().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(
+        r.downloaded("wake-direct.txt"),
+        b"woken direct over peerdrop"
+    );
+    a.until(|core| core.outbox().is_empty()).await;
+    for d in [a, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A recipient's own holder receives the phone's push ID in `x-hold`, triggers
+/// its wake callback, and delivers the held send over PeerDrop once the closed
+/// phone wakes up (#648).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_phone_woken_by_its_own_holder_takes_a_held_send_over_x_hold() {
+    let (r, h) = paired().await;
+    *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    holds(&h, true, false);
+    make_mine(&r, &h).await;
+    let mut a = Device::start("Alpha").await;
+    pair(&mut a, &r).await;
+    let (r_id, h_id) = (r.id(), h.id());
+    a.until(|core| {
+        contact_of(core, &r_id).is_some_and(|c| {
+            c.online
+                && c.push_id.as_deref() == Some(ROMEO_PUSH)
+                && c.devices.iter().any(|d| d.id == h_id && d.holds)
+        })
+    })
+    .await;
+
+    // Phone closes; Alpha sends and hands off to Romeo's own holder over x-hold.
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let entry = send_held(&mut a, &r_id, "wake-held.txt", b"woken held over x-hold").await;
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    let held = h.core.inner.held.list();
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        h.core.inner.held.push(&held[0].id, &r_id.0).as_deref(),
+        Some(ROMEO_PUSH),
+        "authorized own holder keeps the push ID from x-hold"
+    );
+    h.until(|_| {
+        h.platform
+            .wakes
+            .lock()
+            .unwrap()
+            .contains(&ROMEO_PUSH.to_string())
+    })
+    .await;
+
+    // Woken by its holder, the phone wakes up, takes the held send and signs the receipt.
+    let mut r = r.restart().await;
+    let offer = r.offered().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("wake-held.txt"), b"woken held over x-hold");
+    a.until(|core| core.outbox().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A contact's desktop (not the sender's or recipient's own device) never
+/// receives a push ID from a sender, and refuses to keep or wake on one even if
+/// a peer includes `push` in `x-hold` (#648).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contacts_desktop_never_learns_or_wakes_with_a_push_id_over_x_hold() {
+    let (mut a, h) = paired().await;
+    holds(&h, false, true);
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    let r = Device::start("Romeo").await;
+    *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| {
+        contact_of(core, &r_id).is_some_and(|c| c.push_id.as_deref() == Some(ROMEO_PUSH))
+    })
+    .await;
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    // Normal hand-off to a contact's desktop omits the push ID.
+    let entry = send_held(&mut a, &r_id, "no-push.txt", b"no push").await;
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    assert!(
+        entry.note.is_none(),
+        "not waking through a contact's desktop"
+    );
+    let held = h.core.inner.held.list();
+    assert_eq!(held.len(), 1);
+    assert_eq!(h.core.inner.held.push(&held[0].id, &r_id.0), None);
+    assert!(h.platform.wakes.lock().unwrap().is_empty());
+
+    // Even if a sender explicitly includes `push` in `x-hold`, a HeldFor::Contacts
+    // holder ignores it and never triggers a wake.
+    let target = net::parse_id(&r_id.0).unwrap();
+    let plain = a
+        .core
+        .inner
+        .import(&[a.file("forced-push.txt", b"forced")])
+        .await
+        .unwrap();
+    let sealed = a.core.inner.seal_content(&plain, &[target]).await.unwrap();
+    let ask = crate::transfer::HoldAsk {
+        push: Some(ROMEO_PUSH.into()),
+        ..crate::transfer::HoldAsk::default()
+    };
+    let hand = a
+        .core
+        .inner
+        .hand_off(
+            net::parse_id(&h_id.0).unwrap(),
+            &sealed,
+            target,
+            ask,
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(hand, crate::transfer::HandOff::Held);
+    assert_eq!(
+        h.core.inner.held.push(&sealed.root.to_string(), &r_id.0),
+        None,
+        "a contact's desktop must ignore push in x-hold"
+    );
+    quiet_for(Duration::from_secs(2)).await;
+    assert!(
+        h.platform.wakes.lock().unwrap().is_empty(),
+        "contact's desktop never wakes the recipient"
+    );
+
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}

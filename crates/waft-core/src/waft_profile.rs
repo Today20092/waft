@@ -47,7 +47,14 @@ mod tests {
             protocol: crate::wire::PROTOCOL_VERSION,
             app_version: Some("1.0.0".into()),
         };
-        assert_eq!(profile(body(Some(&sent))), Some(sent));
+        let encoded = body(Some(&sent));
+        assert_eq!(encoded["profile"]["push"], "push-id-0123456789");
+        assert_eq!(profile(encoded), Some(sent.clone()));
+        let without_push = Profile { push: None, ..sent };
+        assert!(
+            body(Some(&without_push))["profile"].get("push").is_none(),
+            "absent push ID is omitted from the wire profile"
+        );
         assert_eq!(profile(body(None)), None);
         let mut odd = Map::new();
         odd.insert("profile".into(), Value::String("not a profile".into()));
