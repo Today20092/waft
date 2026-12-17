@@ -8449,6 +8449,43 @@ async fn the_recipients_own_receipt_closes_a_held_send_the_holder_never_reports(
     }
 }
 
+/// Holding's messages ride the PeerDrop session two devices keep (#647): the
+/// holder's `x-hold-ended`, with the recipient's receipt, closes the send, and
+/// one that doesn't read is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holders_end_with_its_receipt_rides_x_hold() {
+    use crate::holding::x_hold;
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let entry = send_held(&mut a, &r_id, "x.txt", b"over x-hold").await;
+    let OutboxState::Held { root, .. } = entry.state.clone() else {
+        panic!("held: {entry:?}")
+    };
+    let alpha = crate::net::parse_id(&a.id().0).unwrap();
+    let Some(contacts::Presence::PeerDrop(_, session)) = h.core.inner.contacts.presence(alpha)
+    else {
+        panic!("the holder's link to Alpha is no PeerDrop session");
+    };
+    let ended = |root: &str, receipt| wire::Request::HeldEnded {
+        root: root.to_owned(),
+        for_device: r_id.0.clone(),
+        outcome: wire::HeldOutcome::Delivered,
+        receipt,
+        outdated: false,
+    };
+    let (kind, mut body) = x_hold::message(&ended(&root, None)).unwrap();
+    body.insert("outcome".into(), "lost".into());
+    assert_eq!(session.extension(kind, body).await.unwrap(), None);
+    let receipt = wire::Receipt::sign(r.core.inner.node.endpoint.secret_key(), &root, &r_id.0);
+    let (kind, body) = x_hold::message(&ended(&root, Some(receipt))).unwrap();
+    assert!(session.extension(kind, body).await.unwrap().is_some());
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    assert!(!a.core.history()[0].unverified);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// Romeo's signed receipt for `held`, told by `from`, as it arrives at `a`.
 fn receipt_arrives(a: &Device, from: &ContactId, r: &Device, held: &OutboxEntry) {
     let OutboxState::Held { root, .. } = &held.state else {

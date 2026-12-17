@@ -14,7 +14,7 @@ use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::net::CONTROL_ALPN;
 use crate::transfer::delivery::DeliveryKey;
-use crate::wire::{self, HeldOutcome, Reply, Request};
+use crate::wire::{self, Reply, Request};
 
 /// How an outbound call reaches a peer with no live presence link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,40 +217,14 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
         | Request::Synced(_)
         | Request::TurnOnHolding) => inner.on_my_devices(conn, request, send, recv).await,
         Request::Hold(hold) => inner.on_hold(conn, hold, send).await,
-        Request::HoldCancel { root, for_device } => {
-            inner.on_hold_cancel(conn, root, for_device, send).await;
-        }
-        Request::HoldRelease { root, for_device } => {
-            inner.on_hold_release(conn, root, for_device, send).await;
-        }
-        Request::HoldCopies {
-            root,
-            for_device,
-            copies,
-        } => {
+        request @ (Request::HoldCancel { .. }
+        | Request::HoldRelease { .. }
+        | Request::HoldCopies { .. }
+        | Request::HeldEnded { .. }) => {
             let from = conn.remote_id().to_string();
-            // To a holder from the sender, or to the sender from its holder (#322).
-            let mine = inner
-                .held
-                .set_copies(&root, &for_device, &from, copies.clone())
-                || inner.held_copied(&from, &root, &for_device, copies);
-            let reply = if mine { Reply::Done } else { Reply::Refused };
-            let _ = wire::write(&mut send, &reply).await;
-        }
-        Request::HeldEnded {
-            root,
-            for_device,
-            outcome,
-            receipt,
-            outdated,
-        } => {
-            let outcome = match outcome {
-                HeldOutcome::Declined if outdated => HeldOutcome::Outdated,
-                other => other,
-            };
-            inner
-                .on_held_ended(conn, root, for_device, outcome, receipt, send)
-                .await
+            if let Some(reply) = inner.on_hold_request(&from, request).await {
+                let _ = wire::write(&mut send, &reply).await;
+            }
         }
         // Only a short code's rendezvous endpoint answers `Locate`.
         Request::Locate => {
