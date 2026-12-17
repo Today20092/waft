@@ -4,8 +4,9 @@
 //! secret the joiner proves; or by a Nearby request, where both users compare
 //! the joiner's fingerprint. By code or from Nearby, both users confirm.
 //!
-//! A browser can't speak PeerDrop v2 yet (#645): it still pairs by link over
-//! `waft/control/1`, which this device answers too until #650.
+//! A browser pairs by link over PeerDrop too; it opens no code, having no
+//! local network to show it on. An older device's link over
+//! `waft/control/1` is still answered until #650.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -59,7 +60,6 @@ const FIND_SLOT: Duration = Duration::from_secs(15);
 #[cfg(not(target_family = "wasm"))]
 const OTHERS: Duration = Duration::from_secs(2);
 /// How long a joiner waits for the new contact's profile to arrive.
-#[cfg(not(target_family = "wasm"))]
 const PROFILE_WAIT: Duration = Duration::from_secs(10);
 
 /// A one-time invitation to pair with this device, valid for 10 minutes: a link
@@ -123,7 +123,7 @@ struct Invite {
     /// a browser's pairing over `waft/control/1`.
     secret: Secret,
     /// The slot of its code, while this device shows it. None in a browser,
-    /// which opens no code (#645).
+    /// which has no local network to show a code on.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     slot: Option<u16>,
     expires_at_ms: u64,
@@ -324,7 +324,6 @@ fn declined() -> CoreError {
 /// What a PeerDrop pairing that failed tells this device's user. The other
 /// device's words never reach it: a wrong code, a used one and a device in
 /// the middle all read the same.
-#[cfg(not(target_family = "wasm"))]
 fn pair_error(error: peerdrop::Error) -> CoreError {
     use peerdrop::Error as E;
     match error {
@@ -652,7 +651,9 @@ impl Inner {
         self.pair_peerdrop(peer.into(), None, None, Flow::Nearby)
             .await
     }
+}
 
+impl Inner {
     /// The joining side of a PeerDrop pairing with the device at `addr`:
     /// `secret` is its link's, `code` its short code; from Nearby, neither.
     pub(crate) async fn pair_peerdrop(
@@ -773,7 +774,7 @@ fn slot_in(details: &str) -> Option<u16> {
 #[cfg(target_family = "wasm")]
 impl Inner {
     pub(crate) async fn pair_by_code(self: &Arc<Self>, _code: &str) -> Result<Contact> {
-        // TODO(waft): codes in a browser, once it speaks PeerDrop (#645).
+        // A code's device is found by its slot on the local network, which a page can't see.
         Err(CoreError::invalid("in a browser, pair with a link"))
     }
 
@@ -792,7 +793,6 @@ impl Inner {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or_else(not_ours)?;
-        #[cfg(not(target_family = "wasm"))]
         if let Ok(secret) = Secret::parse(&payload.token) {
             return (self.pair_peerdrop(payload.addr, Some(secret), None, Flow::Link)).await;
         }
@@ -800,7 +800,7 @@ impl Inner {
     }
 }
 
-// A browser's link over `waft/control/1`, until #645 and #650.
+// A link over `waft/control/1`, from a Waft before PeerDrop v2, until #650.
 
 impl Inner {
     /// The joining side of a pairing over `waft/control/1`, with the invite

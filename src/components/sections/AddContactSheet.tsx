@@ -122,7 +122,7 @@ export function AddContactSheet({
 						url={invite.url}
 						note={t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
 					/>
-					{/* No code where it can't be found: a browser, for now (#645). */}
+					{/* No code where it can't be found: a browser has no local network. */}
 					{invite.code && (
 						<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
 							<div className="flex items-center justify-between gap-3">
