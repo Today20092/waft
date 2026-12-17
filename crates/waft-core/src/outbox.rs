@@ -1573,7 +1573,7 @@ impl Inner {
                     for_device: to.id.0.clone(),
                     copies,
                 };
-                if let Err(e) = self.call(*h, Dial::Quick, &request).await {
+                if let Err(e) = self.call_hold(*h, Dial::Quick, &request).await {
                     log::debug!("a holder didn't hear of the other copy: {e}");
                 }
             }
@@ -1822,7 +1822,7 @@ impl Inner {
                     for_device: cancel.for_device.clone(),
                 };
                 for wait in [1, 2, 4, 8, 0] {
-                    if inner.call(holder, Dial::Quick, &request).await.is_ok() {
+                    if inner.call_hold(holder, Dial::Quick, &request).await.is_ok() {
                         inner.outbox.cancel_told(&cancel);
                         break;
                     }
@@ -1839,13 +1839,13 @@ impl Inner {
         let inner = self.clone();
         n0_future::task::spawn(async move {
             for wait in [1, 2, 4, 8] {
-                match inner.call(holder, Dial::Quick, &request).await {
+                match inner.call_hold(holder, Dial::Quick, &request).await {
                     Ok(_) => return,
                     Err(e) => log::debug!("a holder missed {request:?}: {e}"),
                 }
                 n0_future::time::sleep(Duration::from_secs(wait)).await;
             }
-            let _ = inner.call(holder, Dial::Quick, &request).await;
+            let _ = inner.call_hold(holder, Dial::Quick, &request).await;
         });
     }
 }

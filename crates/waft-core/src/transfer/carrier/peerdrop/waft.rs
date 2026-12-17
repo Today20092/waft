@@ -41,8 +41,10 @@ pub(crate) const X_WAFT_TAKEN: &str = "x-waft-taken";
 /// The open experiment that names the Drop folder a delivery comes from, so
 /// the receiver can keep taking its files (`docs/protocol/x-drop-folder.md`).
 pub(crate) const X_DROP_FOLDER: &str = "x-drop-folder";
-/// What a Waft device lists in its `hello`: these, and My devices' (#646).
-pub(crate) const WAFT_EXPERIMENTS: [&str; 10] = {
+/// What a Waft device lists in its `hello`: these, My devices' (#646) and
+/// holding's (#647).
+pub(crate) const WAFT_EXPERIMENTS: [&str; 14] = {
+    use crate::holding::x_hold::KINDS as HOLD;
     use crate::my_devices::x_waft::KINDS;
     [
         crate::waft_profile::X_WAFT_PROFILE,
@@ -55,6 +57,10 @@ pub(crate) const WAFT_EXPERIMENTS: [&str; 10] = {
         KINDS[3],
         KINDS[4],
         KINDS[5],
+        HOLD[0],
+        HOLD[1],
+        HOLD[2],
+        HOLD[3],
     ]
 };
 

@@ -755,6 +755,10 @@ impl Host for Serving {
             kind if crate::my_devices::x_waft::KINDS.contains(&kind) => {
                 self.inner.on_x_waft(peer, kind, body, &self.parts)
             }
+            kind if crate::holding::x_hold::KINDS.contains(&kind) => {
+                let (inner, peer, kind) = (self.inner.clone(), peer.to_owned(), kind.to_owned());
+                return Box::pin(async move { inner.on_x_hold(&peer, &kind, body).await });
+            }
             kind => (lock(&self.told).hear(kind, &body)).map(|()| serde_json::Map::new()),
         };
         Box::pin(async move { answer })
