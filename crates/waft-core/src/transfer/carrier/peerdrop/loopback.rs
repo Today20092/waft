@@ -393,16 +393,18 @@ async fn apps_on_the_network_are_listed_once_and_sent_to() {
         (NearbyApp::PeerDrop, "receiver", Some("test"))
     );
 
-    // Another Waft device speaks PeerDrop too, and is listed as itself only.
+    // Another Waft device is found the same way, and listed as itself only.
     let other = Device::start("Bravo").await;
     everyone(&other);
     let there = other.core.inner.node.endpoint.addr();
-    inner.discovered_app(there.clone(), Some("v=1 rev=2".into()));
-    inner.discovered(there, Some("token".into()));
+    inner.discovered_app(there.clone(), Some("v=2 rev=2".into()));
     let key = other.id().0;
-    waft.until(|core| core.nearby().iter().any(|d| d.id == key))
-        .await;
-    inner.discovered_app(other.core.inner.node.endpoint.addr(), Some("3".into()));
+    waft.until(|core| {
+        let listed = core.nearby().into_iter().find(|d| d.id == key);
+        listed.is_some_and(|d| d.app == NearbyApp::Waft && d.name == "Bravo")
+    })
+    .await;
+    inner.discovered_app(there, Some("v=2 rev=3".into()));
     quiet_for(Duration::from_millis(300)).await;
     let with_key = |core: &Core| core.nearby().iter().filter(|d| d.id.contains(&key)).count();
     assert_eq!(with_key(&waft.core), 1);
@@ -1028,4 +1030,131 @@ async fn waft_fetches_from_an_app_over_v2() {
     );
     let expected = [("Photos/a.jpg".to_owned(), b"one".to_vec())];
     assert_eq!(files_in(waft.downloads_dir()), expected);
+}
+
+/// Asks `waft` for its Waft profile over PeerDrop, as `app`, saying `said`
+/// (`Hello`) or nothing (`Probe`).
+async fn ask_waft_profile(
+    app: &Receiver,
+    waft: &Device,
+    said: Option<&crate::wire::Profile>,
+) -> Option<crate::wire::Profile> {
+    use crate::waft_profile::{X_WAFT_PROFILE, body, profile};
+    let there = waft.core.inner.node.endpoint.addr();
+    let conn = app.node.endpoint().connect(there, v2::ALPN).await.unwrap();
+    let opened = v2::Session::open_with(conn, app.node.id(), None, &[X_WAFT_PROFILE]);
+    let session = opened.await.unwrap();
+    assert!(session.negotiated().has(X_WAFT_PROFILE), "Waft lists it");
+    let session = session.keep(app.host.clone()).unwrap();
+    let answer = session.extension(X_WAFT_PROFILE, body(said)).await;
+    answer.unwrap().and_then(profile)
+}
+
+/// What a stranger learns by asking for the Waft profile over PeerDrop: as
+/// much as `Probe` and `Hello` told it over `waft/control/1`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_gets_the_waft_profile_only_when_visible_to_everyone() {
+    let waft = Device::start("Alpha").await;
+    *waft.platform.push.lock().unwrap() = Some("push-id-only-for-contacts".into());
+    let app = Receiver::start(true).await;
+    let mallory = crate::wire::Profile {
+        name: "Mallory".into(),
+        ..waft.core.inner.profile()
+    };
+    for setting in [
+        Discoverability::Everyone,
+        Discoverability::ContactsOnly,
+        Discoverability::Off,
+    ] {
+        waft.core.set_discoverability(setting).unwrap();
+        for said in [None, Some(&mallory)] {
+            match ask_waft_profile(&app, &waft, said).await {
+                Some(seen) => {
+                    assert_eq!(setting, Discoverability::Everyone);
+                    assert_eq!(seen.name, "Alpha");
+                    assert_eq!(seen.push, None, "only Contacts get the push ID");
+                }
+                None => assert_ne!(setting, Discoverability::Everyone),
+            }
+        }
+    }
+    assert!(
+        waft.core.contacts().is_empty(),
+        "a stranger's Hello adds nobody"
+    );
+}
+
+/// Two Contacts meet over PeerDrop: each gets the other's full profile, push
+/// ID included, and the link that keeps them online is a PeerDrop session.
+#[tokio::test(flavor = "multi_thread")]
+async fn contacts_meet_over_peerdrop_with_the_full_profile() {
+    let mut a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    *b.platform.push.lock().unwrap() = Some("bravos-push-id-0123".into());
+    b.core
+        .patch_settings(SettingsPatch {
+            wake_by_push: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    pair(&mut a, &b).await;
+    let b_id = b.id();
+    a.until(|core| {
+        let b = core.contacts().into_iter().find(|c| c.id == b_id);
+        b.is_some_and(|b| b.online && b.push_id.as_deref() == Some("bravos-push-id-0123"))
+    })
+    .await;
+    let peer = crate::net::parse_id(&b_id.0).unwrap();
+    let presence = a.core.inner.contacts.live_links();
+    assert!(
+        matches!(presence.as_slice(), [crate::contacts::Presence::PeerDrop(conn, _)] if conn.remote_id() == peer),
+        "the presence link is a PeerDrop session"
+    );
+
+    // A new name reaches the contact over that session.
+    b.core
+        .patch_settings(SettingsPatch {
+            device_name: Some("Bravo's tablet".into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    a.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.own_name == "Bravo's tablet")
+    })
+    .await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A device that hides asks nobody who they are; once visible to everyone it
+/// asks a PeerDrop app over PeerDrop, without naming itself, and lists it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_device_asks_no_stranger() {
+    let waft = Device::start("Alpha").await; // contactsOnly
+    let app = Receiver::start(true).await;
+    let inner = &waft.core.inner;
+    for off in [Discoverability::ContactsOnly, Discoverability::Off] {
+        waft.core.set_discoverability(off).unwrap();
+        assert!(!inner.clone().look_up(addr(&app.node)).await);
+    }
+    assert!(app.host.sessions.lock().unwrap().is_empty(), "nobody asked");
+
+    everyone(&waft);
+    assert!(inner.clone().look_up(addr(&app.node)).await);
+    let sessions = app.host.sessions.lock().unwrap().clone();
+    let named = sessions
+        .iter()
+        .any(|s| s.negotiated().theirs().device_name.is_some());
+    assert!(
+        !sessions.is_empty() && !named,
+        "asked without naming itself"
+    );
+    let listed = waft.core.nearby();
+    assert!(
+        listed
+            .iter()
+            .any(|d| d.app == NearbyApp::PeerDrop && d.name == "receiver")
+    );
 }

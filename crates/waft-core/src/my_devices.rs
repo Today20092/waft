@@ -513,7 +513,11 @@ impl Inner {
     }
 
     /// [`Inner::call`] to an online contact.
-    pub(crate) async fn call_contact(&self, id: &ContactId, request: &Request) -> Result<Reply> {
+    pub(crate) async fn call_contact(
+        self: &Arc<Self>,
+        id: &ContactId,
+        request: &Request,
+    ) -> Result<Reply> {
         self.call(net::parse_id(&id.0)?, Dial::Live, request).await
     }
 

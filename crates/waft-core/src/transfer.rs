@@ -53,9 +53,9 @@ mod status;
 pub(crate) mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 use carrier::iroh::{NOT_SAVED, RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED, not_saved};
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use carrier::peerdrop::APP;
 pub(crate) use carrier::peerdrop::Handler as PeerDrop;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use carrier::peerdrop::{host as peerdrop_host, profile as peerdrop_profile};
 #[cfg(not(target_family = "wasm"))]
 use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};

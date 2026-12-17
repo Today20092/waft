@@ -13,9 +13,9 @@
 	},
 	"counts.pair.connections": {
 		"unit": "count",
-		"baseline": 2,
-		"budget": 2,
-		"note": "Skip empty SharedDevices greetings on pair and reconnect (#414)"
+		"baseline": 4,
+		"budget": 4,
+		"note": "Temporary dual connection during peerdrop-v2 migration (#641)"
 	},
 	"counts.pair.messages": {
 		"unit": "count",

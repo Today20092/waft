@@ -137,7 +137,7 @@ impl Inner {
     /// the receiver says what it kept.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::transfer) async fn send_iroh(
-        &self,
+        self: &std::sync::Arc<Self>,
         id: &TransferId,
         content: &Content,
         recipient: &Recipient,
@@ -337,7 +337,7 @@ impl Inner {
     /// the other offers are withdrawn. Older versions are offered it as any
     /// send, and a withdrawn offer ends there as a sender that gave up.
     pub(in crate::transfer) async fn send_fork(
-        &self,
+        self: &std::sync::Arc<Self>,
         id: &TransferId,
         content: &Content,
         recipient: &Recipient,
@@ -1163,7 +1163,7 @@ impl Inner {
     /// ciphertext from here while this waits, and `copied` hears how much it
     /// has (newer holders say).
     pub(crate) async fn hand_off(
-        &self,
+        self: &std::sync::Arc<Self>,
         holder: EndpointId,
         content: &Content,
         for_device: EndpointId,
@@ -1181,7 +1181,7 @@ impl Inner {
     /// [`Self::hand_off`] of the sealed send at `root` of `size` bytes, which
     /// a holder also uses to copy a send it keeps to another holder (#322).
     pub(crate) async fn hold_at(
-        &self,
+        self: &std::sync::Arc<Self>,
         holder: EndpointId,
         (root, size, sealed): (Hash, u64, crate::seal::Sealed),
         for_device: EndpointId,

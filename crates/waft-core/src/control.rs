@@ -32,20 +32,37 @@ pub(crate) enum Dial {
 const QUICK_DIAL: Duration = Duration::from_secs(10);
 
 impl Inner {
-    /// The live presence link to `peer`, or a new connection as `dial` allows.
-    pub(crate) async fn control_link(&self, peer: EndpointId, dial: Dial) -> Result<Connection> {
-        if let Some(conn) = self.contacts.link(peer) {
+    /// The control connection kept to `peer`, or a new one as `dial` allows.
+    /// [`Dial::Live`] dials one only while `peer` is online.
+    pub(crate) async fn control_link(
+        self: &Arc<Self>,
+        peer: EndpointId,
+        dial: Dial,
+    ) -> Result<Connection> {
+        if let Some(conn) = self.contacts.control(peer) {
             return Ok(conn);
         }
         let wait = match dial {
-            Dial::Live => return Err(CoreError::network("offline")),
+            Dial::Live if self.contacts.link(peer).is_none() => {
+                return Err(CoreError::network("offline"));
+            }
             Dial::Quick => QUICK_DIAL,
-            Dial::Standard => crate::transfer::CONNECT_TIMEOUT,
+            Dial::Live | Dial::Standard => crate::transfer::CONNECT_TIMEOUT,
         };
-        timeout(wait, self.node.endpoint.connect(peer, CONTROL_ALPN))
+        let conn = timeout(wait, self.node.endpoint.connect(peer, CONTROL_ALPN))
             .await
             .map_err(|_| CoreError::network("the device didn't answer"))?
-            .map_err(|_| CoreError::network("couldn't connect to the device"))
+            .map_err(|_| CoreError::network("couldn't connect to the device"))?;
+        // A contact's is kept, and answers what the contact asks over it too.
+        if self
+            .contacts
+            .get(&crate::ContactId(peer.to_string()))
+            .is_some()
+        {
+            self.contacts.keep_control(peer, conn.clone());
+            n0_future::task::spawn(serve(Arc::downgrade(self), conn.clone()));
+        }
+        Ok(conn)
     }
 
     /// Runs `call` on a control connection to `peer`. When the link it rode
@@ -53,7 +70,7 @@ impl Inner {
     /// and keep one link), `call` runs once more on the link kept, as soon as
     /// presence has it (#463, #465).
     pub(crate) async fn on_link<T, F>(
-        &self,
+        self: &Arc<Self>,
         peer: EndpointId,
         dial: Dial,
         mut call: impl FnMut(Connection) -> F,
@@ -75,7 +92,7 @@ impl Inner {
     /// Sends `request` to `peer` and reads its one reply. An older peer that
     /// doesn't know the request drops the stream: an error, nothing more.
     pub(crate) async fn call(
-        &self,
+        self: &Arc<Self>,
         peer: EndpointId,
         dial: Dial,
         request: &Request,
@@ -129,7 +146,15 @@ impl std::fmt::Debug for Control {
 impl ProtocolHandler for Control {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let id = crate::ContactId(conn.remote_id().to_string());
-        let known = (self.0.upgrade()).is_some_and(|inner| inner.contacts.get(&id).is_some());
+        let inner = self.0.upgrade();
+        let known = inner.is_some_and(|inner| {
+            let known = inner.contacts.get(&id).is_some();
+            if known {
+                // Kept for this device's own requests to the contact too.
+                inner.contacts.keep_control(conn.remote_id(), conn.clone());
+            }
+            known
+        });
         let _stranger = match known {
             true => None,
             false => match Stranger::take(&self.1) {

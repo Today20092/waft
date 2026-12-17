@@ -202,7 +202,7 @@ pub enum DeliveryCheck {
 impl Inner {
     /// Asks `to`'s device how the send `id` ended there, if this one doesn't know.
     pub(crate) async fn check_delivery(
-        &self,
+        self: &Arc<Self>,
         id: &TransferId,
         to: &Recipient,
     ) -> Result<DeliveryCheck> {

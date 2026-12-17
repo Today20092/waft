@@ -291,7 +291,7 @@ impl Inner {
 
     /// Offers one held send; on its end, drops it and queues the sender's notice.
     /// Tries the device it is for, then the recipient's others (decision 8).
-    async fn deliver_held(&self, held: HeldSend) -> bool {
+    async fn deliver_held(self: &Arc<Self>, held: HeldSend) -> bool {
         // Its data is on a drive that isn't there: wait for it.
         if self.node.blobs.held_missing() {
             return false;
@@ -450,7 +450,11 @@ impl Inner {
 
     /// Hands `held`, kept only here, to `to`, another own holder, which pulls
     /// it from here (#322). The sender hears of the copy on its next contact.
-    pub(crate) async fn copy_to_holder(&self, held: &HeldSend, to: EndpointId) -> Result<HandOff> {
+    pub(crate) async fn copy_to_holder(
+        self: &std::sync::Arc<Self>,
+        held: &HeldSend,
+        to: EndpointId,
+    ) -> Result<HandOff> {
         let (id, for_device) = (&held.id, &held.for_device);
         let (Ok(root), Some(sealed)) = (id.parse::<Hash>(), self.held.header(id, for_device))
         else {
@@ -481,7 +485,7 @@ impl Inner {
 
     /// Tells a send's sender of the copy this holder made; done once it takes
     /// it or can't read it, as with [`Self::send_notice`] (#428).
-    async fn send_copy_notice(&self, notice: held::CopyNotice) -> bool {
+    async fn send_copy_notice(self: &Arc<Self>, notice: held::CopyNotice) -> bool {
         let request = Request::HoldCopies {
             root: notice.root.clone(),
             for_device: notice.for_device.clone(),
@@ -508,7 +512,7 @@ impl Inner {
         heard
     }
 
-    async fn send_notice(&self, notice: held::Notice) -> bool {
+    async fn send_notice(self: &Arc<Self>, notice: held::Notice) -> bool {
         #[cfg(test)]
         if self.mute_notices.load(Ordering::SeqCst) {
             return false;

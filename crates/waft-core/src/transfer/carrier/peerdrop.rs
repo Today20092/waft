@@ -137,7 +137,8 @@ impl Greeted {
     }
 }
 
-fn profile(inner: &Inner) -> Profile {
+/// How this device shows itself to PeerDrop peers.
+pub(crate) fn profile(inner: &Inner) -> Profile {
     use peerdrop::wire::DeviceKind as Kind;
     Profile {
         app: APP.into(),
@@ -571,11 +572,7 @@ impl ProtocolHandler for Handler {
             return Ok(());
         }
         let me = inner.node.device_id();
-        let serving = Serving {
-            state: inner.app_state.clone(),
-            inner,
-            receiving: Mutex::default(),
-        };
+        let serving = Serving::new(inner, conn.clone());
         let server = self.server.clone();
         // A task, because a browser's futures can't move between threads and the
         // router asks for one that can. It ends with this call.
@@ -668,16 +665,66 @@ impl Destination for Receiving {
     }
 }
 
+/// The host of a PeerDrop session this device opened with `conn`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn host(inner: Arc<Inner>, conn: Connection) -> Arc<dyn Host> {
+    Arc::new(Serving::new(inner, conn))
+}
+
 /// One connection's host. Dropped with the connection, which ends the receive.
 struct Serving {
     inner: Arc<Inner>,
     state: Arc<State>,
+    conn: Connection,
+    /// The session, where this device accepted it: a contact's `x-waft-profile`
+    /// keeps it as the presence link. Never where this device opened it: the
+    /// session holds its host, and would never end.
+    session: Mutex<Option<v2::Persistent>>,
     /// Tells each running receive, by its delivery id, how it ended. A v2
     /// connection may carry more than one.
     receiving: Mutex<HashMap<String, Weak<Completion>>>,
 }
 
+impl Serving {
+    fn new(inner: Arc<Inner>, conn: Connection) -> Self {
+        Self {
+            state: inner.app_state.clone(),
+            inner,
+            conn,
+            session: Mutex::default(),
+            receiving: Mutex::default(),
+        }
+    }
+}
+
 impl Host for Serving {
+    fn connected(&self, session: v2::Persistent) {
+        *lock(&self.session) = Some(session);
+    }
+
+    /// A contact's session stays open: it is its presence link.
+    fn keeps(&self, peer: &str) -> bool {
+        let contact = self.inner.contacts.get(&crate::ContactId(peer.into()));
+        contact.is_some_and(|c| !c.blocked)
+    }
+
+    fn experiments(&self) -> Vec<String> {
+        vec![crate::waft_profile::X_WAFT_PROFILE.into()]
+    }
+
+    fn extension(
+        &self,
+        _peer: &str,
+        kind: &str,
+        body: serde_json::Map<String, serde_json::Value>,
+    ) -> BoxFuture<Option<serde_json::Map<String, serde_json::Value>>> {
+        let answer = (kind == crate::waft_profile::X_WAFT_PROFILE).then(|| {
+            let session = lock(&self.session).clone();
+            self.inner.on_waft_profile(&self.conn, session, body)
+        });
+        Box::pin(async move { answer.flatten() })
+    }
+
     fn state(&self) -> &Arc<State> {
         &self.state
     }

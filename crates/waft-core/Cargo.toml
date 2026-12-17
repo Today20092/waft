@@ -18,7 +18,7 @@ data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
 # The open protocol (ADR 0022), pinned to a commit until its v2 release (#651).
-peerdrop = { git = "https://github.com/Today20092/peerdrop", rev = "8eb7143e6de7c1416e090bb478a12e6fdc5746d6" }
+peerdrop = { git = "https://github.com/Today20092/peerdrop", rev = "662f8aecd8857628535f05b2c28ea25cd1ea1efd" }
 n0-future = "0.3"
 serde.workspace = true
 serde_json.workspace = true

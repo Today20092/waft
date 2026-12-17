@@ -33,6 +33,7 @@ mod tests_network;
 mod text;
 mod transfer;
 mod usage;
+mod waft_profile;
 mod wire;
 #[cfg(not(target_family = "wasm"))]
 mod wormhole;

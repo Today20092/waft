@@ -69,7 +69,7 @@ pub(crate) struct TestPlatform {
     /// When set, the next item read waits for it: an import that takes a while.
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// The push ID this device gives Contacts, as Android with Play Services would.
-    push: Mutex<Option<String>>,
+    pub(crate) push: Mutex<Option<String>>,
     /// The push IDs this device asked to wake: the fake push seam.
     wakes: Mutex<Vec<String>>,
     /// Sends no wakes, as the browser (#435).
@@ -822,8 +822,11 @@ pub(crate) async fn pair(a: &mut Device, b: &Device) {
         contact.name, a.platform.name,
         "the profile name arrives on pairing"
     );
-    let b_id = b.id();
+    // Both sides: after pairing, presence meets over PeerDrop.
+    let (a_id, b_id) = (a.id(), b.id());
     a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
+        .await;
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
         .await;
 }
 
@@ -1196,9 +1199,7 @@ async fn mdns_brings_back_a_backed_off_contact_at_once() {
     // mDNS between test devices is slow and drops packets under load, so
     // `a` is handed the announcement as mDNS would.
     let _ = b.core.inner.contacts.update(&a_id, |c| c.blocked = false);
-    a.core
-        .inner
-        .discovered(b.core.inner.node.endpoint.addr(), None);
+    a.core.inner.discovered(b.core.inner.node.endpoint.addr());
     let online = a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online));
     tokio::time::timeout(Duration::from_secs(10), online)
         .await
@@ -3562,54 +3563,8 @@ async fn a_link_opens_its_share_and_nothing_else() {
     b.core.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hidden_device_says_nothing_to_mdns_strangers() {
-    use iroh::endpoint::Connection;
-    let a = Device::start("Alpha").await; // contactsOnly
-    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
-    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
-    let (listener, log) = (fake.clone(), heard.clone());
-    tokio::spawn(async move {
-        while let Some(incoming) = listener.accept().await {
-            let Ok(conn): std::result::Result<Connection, _> = async { incoming.await }.await
-            else {
-                continue;
-            };
-            let log = log.clone();
-            tokio::spawn(async move {
-                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-                    if let Ok(request) = wire::read::<wire::Request>(&mut recv).await {
-                        log.lock().unwrap().push(format!("{request:?}"));
-                    }
-                    let _ = wire::write(&mut send, &wire::Reply::Refused).await;
-                }
-            });
-        }
-    });
-
-    a.core.inner.clone().look_up(fake.addr()).await;
-    for off in [Discoverability::Off, Discoverability::ContactsOnly] {
-        a.core.set_discoverability(off).unwrap();
-        a.core.inner.clone().look_up(fake.addr()).await;
-    }
-    assert!(heard.lock().unwrap().is_empty(), "no hello while hidden");
-
-    a.core
-        .set_discoverability(Discoverability::Everyone)
-        .unwrap();
-    a.core.inner.clone().look_up(fake.addr()).await;
-    let heard = heard.lock().unwrap().clone();
-    assert_eq!(
-        heard,
-        ["Probe"],
-        "a look-up asks without introducing itself"
-    );
-
-    fake.close().await;
-    a.core.shutdown().await;
-}
-
-/// What a stranger who knows this device's id learns by asking.
+/// What a stranger who knows this device's id learns by asking over
+/// `waft/control/1`, which browsers still use for presence.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stranger_sees_the_profile_only_when_visible_to_everyone() {
     let a = Device::start("Alpha").await;
@@ -3686,6 +3641,19 @@ async fn nearby_follows_a_rename_and_a_device_hiding() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// Lists `id` in `device`'s Nearby as the Waft device `name`, as its answer to
+/// a look-up would: a device in the middle can claim any name.
+fn list_nearby(device: &Device, id: iroh::EndpointId, name: &str) {
+    device.core.inner.nearby.list_stranger(crate::NearbyDevice {
+        id: id.to_string(),
+        name: name.into(),
+        photo: None,
+        device_kind: DeviceKind::Computer,
+        app: crate::nearby::NearbyApp::Waft,
+        app_name: None,
+    });
 }
 
 /// Runs `joining` while the user at `host` accepts every pair request, and
@@ -3841,23 +3809,13 @@ async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
     let middle = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
     let (listener, a_addr) = (middle.clone(), a.core.inner.node.endpoint.addr());
     let man = tokio::spawn(async move {
-        // Both devices look it up as a Nearby device first; then the joiner asks.
-        let mut held = Vec::new();
-        let (near, mut to_b, mut from_b) = loop {
-            let near = listener.accept().await.unwrap().await.unwrap();
-            let (mut to, mut from) = near.accept_bi().await.unwrap();
-            match wire::read(&mut from).await.unwrap() {
-                wire::Request::Probe => {
-                    wire::write(&mut to, &wire::Reply::Hello(profile("Alpha")))
-                        .await
-                        .unwrap();
-                    let _ = to.finish();
-                    held.push(near);
-                }
-                wire::Request::Pair { .. } => break (near, to, from),
-                other => panic!("unexpected {other:?}"),
-            }
-        };
+        // Both devices list it in Nearby; then the joiner asks.
+        let near = listener.accept().await.unwrap().await.unwrap();
+        let (mut to_b, mut from_b) = near.accept_bi().await.unwrap();
+        match wire::read(&mut from_b).await.unwrap() {
+            wire::Request::Pair { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
         let (host_msg, host_key) =
             hostile_pake("waft/nearby", near.remote_id(), listener.id(), false);
         wire::write(&mut to_b, &wire::Reply::PairHello { pake: host_msg })
@@ -3912,8 +3870,8 @@ async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
         drop((near, far));
     });
 
-    assert!(a.core.inner.clone().look_up(middle.addr()).await);
-    assert!(b.core.inner.clone().look_up(middle.addr()).await);
+    list_nearby(&a, middle.id(), "Alpha");
+    list_nearby(&b, middle.id(), "Alpha");
     let (joiner, to) = (b.core.inner.clone(), middle.addr());
     let joining = async move { joiner.pair_with(to, None, Flow::Nearby).await };
     let asking = async {
@@ -3947,8 +3905,8 @@ async fn a_device_in_the_middle_of_a_nearby_pairing_fails() {
             .unwrap();
     }
     let middle = relay(a.core.inner.node.endpoint.addr()).await;
-    assert!(a.core.inner.clone().look_up(middle.addr()).await);
-    assert!(b.core.inner.clone().look_up(middle.addr()).await);
+    list_nearby(&a, middle.id(), "Alpha");
+    list_nearby(&b, middle.id(), "Alpha");
 
     let joining = b.core.inner.pair_with(middle.addr(), None, Flow::Nearby);
     let (joined, asked) = with_a_willing_host(&mut a, joining).await;
@@ -6479,8 +6437,12 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
     assert!(refused(&b_id, "https://example.com/a.png").is_err());
 
     // A contact's word on a face is refused, whatever it says it is for.
-    let conn = (s.core.inner.contacts)
-        .link(net::parse_id(&a_id.0).unwrap())
+    let a_peer = net::parse_id(&a_id.0).unwrap();
+    let conn = s
+        .core
+        .inner
+        .control_link(a_peer, crate::control::Dial::Live)
+        .await
         .unwrap();
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     let look = serde_json::json!({ "at_ms": u64::MAX, "photo": FOX });
@@ -6629,11 +6591,12 @@ async fn an_older_member_keeps_its_own_photo() {
 async fn a_request_from_a_newer_version_leaves_the_link_working() {
     let (a, b) = paired().await;
     let (a_id, b_id) = (a.id(), b.id());
+    let b_peer = net::parse_id(&b_id.0).unwrap();
     let conn = a
         .core
         .inner
-        .contacts
-        .link(net::parse_id(&b_id.0).unwrap())
+        .control_link(b_peer, crate::control::Dial::Live)
+        .await
         .unwrap();
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     wire::write(&mut send, &serde_json::json!({ "SomethingNew": [1, 2] }))
