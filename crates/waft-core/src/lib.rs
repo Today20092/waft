@@ -287,6 +287,7 @@ impl Core {
         }
         // A device new to faces per device starts with the one it wears.
         inner.follow_faces();
+        inner.import_paired();
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
@@ -1063,6 +1064,7 @@ impl Inner {
     /// Forgets a contact on this device: its links, held sends and Drop folders.
     fn forget_here(&self, id: &ContactId) -> Result<()> {
         self.contacts.forget(id)?;
+        self.unpair(id);
         self.drop_peer(id);
         let removed = Some(wire::HeldOutcome::Removed);
         self.held.end_soon(held::Which::Device(&id.0), removed);

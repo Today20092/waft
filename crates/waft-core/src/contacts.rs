@@ -822,11 +822,12 @@ fn valid_name(name: &str) -> Result<String> {
 }
 
 impl Inner {
-    /// Pairing's one output: adds or updates `peer` as a Contact (unblocked,
-    /// named from its profile unless renamed here). `conn`, the pairing's
-    /// control connection, stays for what PeerDrop doesn't carry yet, and the
-    /// side that `dialed` it meets the new contact over PeerDrop now. A
-    /// browser keeps `conn` as its presence link: it takes no PeerDrop v2 yet.
+    /// Pairing's one output over `waft/control/1` (a browser's link): adds
+    /// or updates `peer` as a Contact, as [`Self::save_paired`] does. `conn`,
+    /// the pairing's control connection, stays for what PeerDrop doesn't
+    /// carry yet, and the side that `dialed` it meets the new contact over
+    /// PeerDrop now. A browser keeps `conn` as its presence link: it takes no
+    /// PeerDrop v2 yet.
     pub(crate) fn add_paired(
         self: &Arc<Self>,
         peer: EndpointId,
@@ -834,32 +835,7 @@ impl Inner {
         profile: Profile,
         dialed: bool,
     ) -> Result<Contact> {
-        let id = ContactId(peer.to_string());
-        let mut contact = self
-            .contacts
-            .get(&id)
-            .unwrap_or_else(|| Contact::new(id.clone(), &profile.name, profile.kind));
-        contact.blocked = false;
-        contact.introduced = false;
-        contact.paired_at_ms = now_ms();
-        contact.touch();
-        if let Ok(name) = valid_name(&profile.name) {
-            contact.own_name = name;
-        }
-        if !contact.renamed {
-            contact.name = valid_name(&profile.name).unwrap_or_else(|_| "Device".into());
-        }
-        // A headless holder asks to join My devices before the link is kept,
-        // so the greeting on whichever link wins carries the ask (#427).
-        if self.platform.headless()
-            && contact.kind == ContactKind::Person
-            && contact.my_device_request.is_none()
-        {
-            contact.my_device_request = Some(MyDeviceRequest::Sent);
-        }
-        self.contacts.upsert(contact)?;
-        // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
-        self.nearby.forget(&id.0);
+        let id = self.save_paired(peer, &profile.name, profile.kind)?;
         let browser = cfg!(target_family = "wasm") || profile.kind == DeviceKind::Browser;
         if browser {
             // shortcut: a setting changed during pairing reaches the peer on its next link.
@@ -880,6 +856,45 @@ impl Inner {
             .ok_or_else(|| CoreError::not_found("contact"))
     }
 
+    /// Adds or updates `peer` as a Contact paired now: unblocked, and named
+    /// `name` (as its pairing said it) unless renamed here. Its profile, face
+    /// and live link follow on the link presence opens, which tells my other
+    /// devices about it.
+    pub(crate) fn save_paired(
+        self: &Arc<Self>,
+        peer: EndpointId,
+        name: &str,
+        kind: DeviceKind,
+    ) -> Result<ContactId> {
+        let id = ContactId(peer.to_string());
+        let mut contact = self
+            .contacts
+            .get(&id)
+            .unwrap_or_else(|| Contact::new(id.clone(), name, kind));
+        contact.blocked = false;
+        contact.introduced = false;
+        contact.paired_at_ms = now_ms();
+        contact.touch();
+        if let Ok(name) = valid_name(name) {
+            contact.own_name = name.clone();
+            if !contact.renamed {
+                contact.name = name;
+            }
+        }
+        // A headless holder asks to join My devices before the link is kept,
+        // so the greeting on whichever link wins carries the ask (#427).
+        if self.platform.headless()
+            && contact.kind == ContactKind::Person
+            && contact.my_device_request.is_none()
+        {
+            contact.my_device_request = Some(MyDeviceRequest::Sent);
+        }
+        self.contacts.upsert(contact)?;
+        // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
+        self.nearby.forget(&id.0);
+        Ok(id)
+    }
+
     /// Holds `presence` as `peer`'s presence link until it closes. A control
     /// link this device `dialed` also gets the request loop accepted ones have.
     fn keep_link(
@@ -894,9 +909,15 @@ impl Inner {
         let control = matches!(presence, Presence::Control(_));
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
         let before = (self.contacts.by_peer(peer)).map(|c| (c.holds, c.own_name));
+        // Paired over PeerDrop, which tells only a name: its profile comes now.
+        let unheard = (self.contacts.by_peer(peer)).is_some_and(|c| c.protocol == 0);
         let linked = self
             .contacts
             .connected(peer, presence.clone(), profile, lower_dialed);
+        // After the profile, so my other devices get what it said (#438).
+        if unheard && (self.contacts.by_peer(peer)).is_some_and(|c| c.protocol != 0) {
+            self.sync_contact(&ContactId(peer.to_string()));
+        }
         // My device switched holding on or off, or was renamed: contacts
         // choose holders from the list this device shares (decision 6), and
         // name it from there, so they must hear the change.

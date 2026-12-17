@@ -705,6 +705,9 @@ struct Serving {
     receiving: Mutex<HashMap<String, Weak<Completion>>>,
     /// What the peer said of its deliveries before their offers.
     told: Arc<Mutex<waft::Told>>,
+    /// What a peer pairing over this connection claims to be, once this
+    /// device said yes, until PeerDrop stored it.
+    pairing: Arc<Mutex<Option<crate::wire::Profile>>>,
 }
 
 impl Serving {
@@ -716,6 +719,7 @@ impl Serving {
             session: Mutex::default(),
             receiving: Mutex::default(),
             told: Arc::default(),
+            pairing: Arc::default(),
         }
     }
 }
@@ -753,6 +757,39 @@ impl Host for Serving {
 
     fn state(&self) -> &Arc<State> {
         &self.state
+    }
+
+    /// Short codes and pairing are on in Waft (ADR 0022).
+    fn short_code(&self) -> bool {
+        true
+    }
+
+    fn pairing_for(&self, peer: &str) -> Option<v2::PairBy> {
+        self.inner.pairing_for(peer)
+    }
+
+    fn pair(
+        &self,
+        request: v2::PairRequest,
+    ) -> BoxFuture<std::result::Result<(Profile, v2::PairAs), DeclineReason>> {
+        let (inner, pairing) = (self.inner.clone(), self.pairing.clone());
+        Box::pin(async move {
+            let peer = request.peer.clone();
+            let claimed = inner.answer_pair(request).await?;
+            *lock(&pairing) = Some(claimed);
+            // Under its id: two devices with one name stay two contacts.
+            let how = v2::PairAs {
+                label: Some(peer),
+                replace: None,
+            };
+            Ok((profile(&inner), how))
+        })
+    }
+
+    fn paired(&self, peer: v2::PairedPeer) {
+        if let Some(claimed) = lock(&self.pairing).take() {
+            self.inner.paired_by_peerdrop(&peer.peer, &claimed);
+        }
     }
 
     fn profile(&self, _peer: &str, nearby: bool) -> Option<Profile> {

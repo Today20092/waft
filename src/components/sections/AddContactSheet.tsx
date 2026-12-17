@@ -122,28 +122,28 @@ export function AddContactSheet({
 						url={invite.url}
 						note={t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
 					/>
-					<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
-						<div className="flex items-center justify-between gap-3">
-							<div className="min-w-0">
-								<p className="text-muted-foreground text-xs">
-									{t('contacts.add.codeTitle')}
-								</p>
-								<p
-									className="font-mono text-2xl tracking-widest"
-									translate="no"
-								>
-									{invite.code}
-								</p>
+					{/* No code where it can't be found: a browser, for now (#645). */}
+					{invite.code && (
+						<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
+							<div className="flex items-center justify-between gap-3">
+								<div className="min-w-0">
+									<p className="text-muted-foreground text-xs">
+										{t('contacts.add.codeTitle')}
+									</p>
+									<p className="break-words font-mono text-xl" translate="no">
+										{invite.code}
+									</p>
+								</div>
+								<CopyButton
+									text={invite.code}
+									label={t('contacts.add.copyCode')}
+								/>
 							</div>
-							<CopyButton
-								text={invite.code}
-								label={t('contacts.add.copyCode')}
-							/>
-						</div>
-						<p className="text-muted-foreground text-xs">
-							{t('contacts.add.codeNote')}
-						</p>
-					</section>
+							<p className="text-muted-foreground text-xs">
+								{t('contacts.add.codeNote')}
+							</p>
+						</section>
+					)}
 				</>
 			) : inviteError ? (
 				<StatusNotice

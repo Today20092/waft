@@ -17,7 +17,7 @@ type Note = { tone: 'muted' | 'error'; text: string; detail?: string }
 
 /**
  * Where a pairing code or invite link goes in. Shapes a code as it's typed
- * (ABCD-EFGH), offers Paste while empty, fills in a copied code or link
+ * (417-apple-river-stone), offers Paste while empty, fills in a copied code or link
  * when it shows or the app comes back, and says what's happening while it
  * pairs and what to do if it fails, right under the field.
  */
@@ -113,10 +113,7 @@ export function InviteField({
 				}}
 			>
 				<Input
-					className={cn(
-						'rounded-full',
-						typingCode && 'font-mono uppercase tracking-widest'
-					)}
+					className={cn('rounded-full', typingCode && 'font-mono')}
 					value={value}
 					readOnly={busy}
 					onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
@@ -127,7 +124,7 @@ export function InviteField({
 					aria-label={t('contacts.add.pastePlaceholder')}
 					aria-describedby={note || busy ? noteId : undefined}
 					aria-invalid={note?.tone === 'error' || undefined}
-					autoCapitalize="characters"
+					autoCapitalize="none"
 					autoCorrect="off"
 					autoComplete="off"
 					spellCheck={false}

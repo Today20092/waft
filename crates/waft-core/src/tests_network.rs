@@ -807,7 +807,11 @@ async fn paired_as(kind: DeviceKind) -> (Device, Device) {
 
 pub(crate) async fn pair(a: &mut Device, b: &Device) {
     let invite = a.core.create_invite_link().await.unwrap();
-    assert_eq!(invite.code.len(), 9, "XXXX-XXXX");
+    assert!(
+        peerdrop::v2::Code::parse(&invite.code).is_ok(),
+        "{}",
+        invite.code
+    );
     // A link without a route can't be joined (#192): the core waits for one first.
     assert_ne!(
         link_payload(&invite.url)["addr"]["addrs"],
@@ -1263,7 +1267,8 @@ async fn pairing_by_short_code_works_without_a_relay() {
     let invite = a.core.create_invite_link().await.unwrap();
     let confirm = async {
         let mut codes = Vec::new();
-        for (core, events) in [(&a.core, &mut a.events), (&b.core, &mut b.events)] {
+        // The joiner's person says yes first; only then is the host's asked.
+        for (core, events) in [(&b.core, &mut b.events), (&a.core, &mut a.events)] {
             let request = next_event(events, |e| match e {
                 CoreEvent::PairRequest(r) => Some(r.clone()),
                 _ => None,
@@ -1271,8 +1276,6 @@ async fn pairing_by_short_code_works_without_a_relay() {
             .await;
             core.respond_to_pair_request(&request.id, true).unwrap();
             codes.push(request.code.expect("a verification code"));
-            // The joiner's person reads the code a moment after the host's.
-            pause(Duration::from_secs(2)).await;
         }
         assert_eq!(codes[0], codes[1], "both sides show the same code");
     };
@@ -3738,16 +3741,17 @@ async fn with_a_willing_host<T>(
 }
 
 /// A third device between a joiner and `host`: it takes the joiner's
-/// connection and passes every byte on, both ways.
+/// PeerDrop v2 connection and passes every byte on, both ways.
 async fn relay(host: iroh::EndpointAddr) -> iroh::Endpoint {
-    let middle = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let alpn = peerdrop::v2::ALPN;
+    let middle = raw_endpoint(vec![alpn.to_vec()]).await;
     let (listener, dialer) = (middle.clone(), middle.clone());
     tokio::spawn(async move {
         while let Some(incoming) = listener.accept().await {
             let (dialer, host) = (dialer.clone(), host.clone());
             tokio::spawn(async move {
                 let near = incoming.await.unwrap();
-                let far = dialer.connect(host, CONTROL_ALPN).await.unwrap();
+                let far = dialer.connect(host, alpn).await.unwrap();
                 while let Ok((to_joiner, from_joiner)) = near.accept_bi().await {
                     let (to_host, from_host) = far.open_bi().await.unwrap();
                     tokio::spawn(pipe(from_joiner, to_host));
@@ -3827,7 +3831,8 @@ fn hostile_pake(
     (message, finish)
 }
 
-/// The relay knows nothing secret; the code flow still fails through it.
+/// The relay knows nothing secret; the code flow still fails through it, and
+/// nobody is asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_in_the_middle_of_a_code_pairing_fails() {
     let mut a = Device::start("Alpha").await;
@@ -3835,142 +3840,50 @@ async fn a_device_in_the_middle_of_a_code_pairing_fails() {
     let invite = a.core.create_invite_link().await.unwrap();
     let middle = relay(a.core.inner.node.endpoint.addr()).await;
 
-    // As if the middle had answered for the code's rendezvous with its own address.
-    let code = invite.code.replace('-', "");
+    // As if the middle had shown the code's slot itself.
+    let code = peerdrop::v2::Code::parse(&invite.code).unwrap();
     let joining = b
         .core
         .inner
-        .pair_with(middle.addr(), Some(code), Flow::Code);
-    let (joined, asked) = with_a_willing_host(&mut a, joining).await;
-    assert!(joined.is_err(), "{joined:?}");
-    assert!(asked.is_empty(), "{asked:?}");
-    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
-
-    middle.close().await;
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// A device in the middle that runs a whole exchange with each side, so both
-/// handshakes succeed. The two users' screens must still not match (ticket #5):
-/// that is what tells them someone sits between them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
-    let mut a = Device::start("Alpha").await;
-    let mut b = Device::start("Bravo").await;
-    for device in [&a, &b] {
-        device
-            .core
-            .set_discoverability(Discoverability::Everyone)
-            .unwrap();
-    }
-    let middle = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
-    let (listener, a_addr) = (middle.clone(), a.core.inner.node.endpoint.addr());
-    let man = tokio::spawn(async move {
-        // Both devices list it in Nearby; then the joiner asks.
-        let near = listener.accept().await.unwrap().await.unwrap();
-        let (mut to_b, mut from_b) = near.accept_bi().await.unwrap();
-        match wire::read(&mut from_b).await.unwrap() {
-            wire::Request::Pair { .. } => {}
-            other => panic!("unexpected {other:?}"),
-        }
-        let (host_msg, host_key) =
-            hostile_pake("waft/nearby", near.remote_id(), listener.id(), false);
-        wire::write(&mut to_b, &wire::Reply::PairHello { pake: host_msg })
-            .await
-            .unwrap();
-        let wire::Reply::Reveal {
-            pake: from_joiner, ..
-        } = wire::read(&mut from_b).await.unwrap()
-        else {
-            panic!("no reveal");
-        };
-        let toward_b = host_key(&from_joiner);
-        // Toward the host, as its joiner.
-        let far = listener
-            .connect(a_addr.clone(), CONTROL_ALPN)
-            .await
-            .unwrap();
-        let (mut to_a, mut from_a) = far.open_bi().await.unwrap();
-        let (join_msg, join_key) = hostile_pake("waft/nearby", listener.id(), a_addr.id, true);
-        let request = wire::Request::Pair {
-            invite: None,
-            commit: blake3::hash(&join_msg).into(),
-        };
-        wire::write(&mut to_a, &request).await.unwrap();
-        let wire::Reply::PairHello { pake: from_host } = wire::read(&mut from_a).await.unwrap()
-        else {
-            panic!("no hello");
-        };
-        let toward_a = join_key(&from_host);
-        let reveal = wire::Reply::Reveal {
-            pake: join_msg,
-            proof: blake3::keyed_hash(&toward_a, b"joiner").into(),
-        };
-        wire::write(&mut to_a, &reveal).await.unwrap();
-        let wire::Reply::Confirm { .. } = wire::read(&mut from_a).await.unwrap() else {
-            panic!("host refused");
-        };
-        // Each side gets a proof it accepts and a profile to show.
-        let confirm = wire::Reply::Confirm {
-            proof: blake3::keyed_hash(&toward_b, b"host").into(),
-            profile: profile("Alpha"),
-        };
-        wire::write(&mut to_b, &confirm).await.unwrap();
-        let wire::Reply::Hello(_) = wire::read(&mut from_b).await.unwrap() else {
-            panic!("no profile");
-        };
-        wire::write(&mut to_a, &wire::Reply::Hello(profile("Bravo")))
-            .await
-            .unwrap();
-        // Both users are being asked now; keep the connections up.
-        pause(WAIT).await;
-        drop((near, far));
-    });
-
-    list_nearby(&a, middle.id(), "Alpha");
-    list_nearby(&b, middle.id(), "Alpha");
-    let (joiner, to) = (b.core.inner.clone(), middle.addr());
-    let joining = async move { joiner.pair_with(to, None, Flow::Nearby).await };
-    let asking = async {
-        let (asked, confirming) = tokio::join!(a.pair_request(), b.pair_request());
-        let (host_sees, joiner_sees) = (asked.code.unwrap(), confirming.code.unwrap());
-        assert_ne!(host_sees, joiner_sees, "two exchanges, one code each");
-        a.core.respond_to_pair_request(&asked.id, false).unwrap();
-        b.core
-            .respond_to_pair_request(&confirming.id, false)
-            .unwrap();
-    };
-    let (joined, ()) = tokio::join!(joining, asking);
-    assert!(joined.is_err(), "{joined:?}");
-    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
-
-    man.abort();
-    middle.close().await;
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// A relay that advertises itself in Nearby under the host's name.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_device_in_the_middle_of_a_nearby_pairing_fails() {
-    let mut a = Device::start("Alpha").await;
-    let b = Device::start("Bravo").await;
-    for device in [&a, &b] {
-        device
-            .core
-            .set_discoverability(Discoverability::Everyone)
-            .unwrap();
-    }
-    let middle = relay(a.core.inner.node.endpoint.addr()).await;
-    list_nearby(&a, middle.id(), "Alpha");
-    list_nearby(&b, middle.id(), "Alpha");
-
-    let joining = b.core.inner.pair_with(middle.addr(), None, Flow::Nearby);
+        .pair_peerdrop(middle.addr(), None, Some(code), Flow::Code);
     let (joined, asked) = with_a_willing_host(&mut a, joining).await;
     let error = joined.unwrap_err().to_string();
     assert!(error.contains("verify"), "{error}");
     assert!(asked.is_empty(), "{asked:?}");
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    middle.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A device in the middle that shows itself in Nearby under the host's name:
+/// the two users' screens don't match, which tells them someone sits between
+/// them (ticket #5). Nothing is saved once one says no.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_in_the_middle_of_a_nearby_pairing_shows_each_side_a_different_code() {
+    let (mut a, mut b) = nearby().await;
+    let middle = relay(a.core.inner.node.endpoint.addr()).await;
+    list_nearby(&a, middle.id(), "Alpha");
+    list_nearby(&b, middle.id(), "Alpha");
+
+    let (joiner, to) = (b.core.inner.clone(), middle.addr());
+    let joining =
+        tokio::spawn(async move { joiner.pair_peerdrop(to, None, None, Flow::Nearby).await });
+    let confirming = b.pair_request().await;
+    b.core
+        .respond_to_pair_request(&confirming.id, true)
+        .unwrap();
+    let asked = a.pair_request().await;
+    let (host_sees, joiner_sees) = (asked.code.unwrap(), confirming.code.unwrap());
+    assert_ne!(
+        host_sees, joiner_sees,
+        "each sees another device's fingerprint"
+    );
+    a.core.respond_to_pair_request(&asked.id, false).unwrap();
+
+    let joined = joining.await.unwrap();
+    assert!(joined.is_err(), "{joined:?}");
     assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
 
     middle.close().await;
@@ -3983,16 +3896,19 @@ async fn a_wrong_code_fails_and_leaves_the_invite_open() {
     let mut a = Device::start("Alpha").await;
     let b = Device::start("Bravo").await;
     let invite = a.core.create_invite_link().await.unwrap();
-    // The right first half finds the invite; every secret letter is wrong.
-    let (public, secret) = invite.code.split_at(5);
-    let other = |c| if c == '2' { '3' } else { '2' };
-    let wrong = format!("{public}{}", secret.chars().map(other).collect::<String>());
+    // The right slot finds the invite; every secret word is wrong.
+    let (slot, words) = invite.code.split_once('-').unwrap();
+    let other = if words.starts_with("abandon-") {
+        "zoo-zoo-zoo"
+    } else {
+        "abandon-abandon-abandon"
+    };
+    let wrong = format!("{slot}-{other}");
 
     let (joined, asked) = with_a_willing_host(&mut a, b.core.pair_by_code(&wrong)).await;
     let error = joined.unwrap_err().to_string();
     assert!(error.contains("verify"), "{error}");
     assert!(asked.is_empty(), "{asked:?}");
-
     // A guess that can't prove the secret doesn't burn the invite (#483):
     // its link still pairs, once.
     let (joined, _) = with_a_willing_host(&mut a, b.core.pair_by_link(&invite.url)).await;
@@ -4091,8 +4007,12 @@ async fn a_host_that_cannot_prove_the_key_is_not_saved() {
         conn.closed().await;
     });
 
-    let forged = redirect(&invite.url, fake.addr());
-    let error = tokio::time::timeout(WAIT, b.core.pair_by_link(&forged))
+    let token = link_payload(&invite.url)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let joining = b.core.inner.pair_with(fake.addr(), token);
+    let error = tokio::time::timeout(WAIT, joining)
         .await
         .expect("fails at once")
         .unwrap_err()
@@ -4221,8 +4141,12 @@ async fn a_hosts_own_words_never_reach_a_pairing_error() {
             }
             std::future::pending::<()>().await;
         });
-        let forged = redirect(&invite.url, fake.addr());
-        let error = tokio::time::timeout(Duration::from_secs(30), b.core.pair_by_link(&forged))
+        let token = link_payload(&invite.url)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let joining = b.core.inner.pair_with(fake.addr(), token);
+        let error = tokio::time::timeout(Duration::from_secs(30), joining)
             .await
             .unwrap_or_else(|_| panic!("{how}: still waiting"))
             .unwrap_err()
@@ -4267,14 +4191,16 @@ async fn pairing_by_code_shows_both_users_the_same_code() {
     let code = invite.code.to_lowercase();
     let joiner = b.core.inner.clone();
     let joining = tokio::spawn(async move { joiner.pair_by_code(&code).await });
-    let asked = a.pair_request().await;
+    // The joiner's person says yes first; only then is the host's asked.
     let confirming = b.pair_request().await;
-    assert_eq!(asked.code, confirming.code);
-    assert_eq!(asked.code.unwrap().len(), 7, "123 456");
-    a.core.respond_to_pair_request(&asked.id, true).unwrap();
+    assert!(a.core.questions().pair_requests.is_empty());
     b.core
         .respond_to_pair_request(&confirming.id, true)
         .unwrap();
+    let asked = a.pair_request().await;
+    assert_eq!(asked.code, confirming.code);
+    assert_eq!(asked.code.unwrap().len(), 7, "123-456");
+    a.core.respond_to_pair_request(&asked.id, true).unwrap();
 
     assert_eq!(joining.await.unwrap().unwrap().id, a.id());
     let b_id = b.id();
@@ -4289,11 +4215,9 @@ async fn pairing_by_code_shows_both_users_the_same_code() {
 /// device that asked must save nothing before its user compares the codes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_nearby_joiner_saves_nothing_until_its_user_confirms() {
-    let (mut a, mut b) = nearby().await;
+    let (a, mut b) = nearby().await;
     let (joiner, a_id) = (b.core.inner.clone(), a.id().0);
     let joining = tokio::spawn(async move { joiner.request_nearby_pair(&a_id).await });
-    let asked = a.pair_request().await;
-    a.core.respond_to_pair_request(&asked.id, true).unwrap();
     let confirming = b.pair_request().await;
     assert!(b.core.contacts().is_empty());
     b.core
@@ -4302,6 +4226,10 @@ async fn a_nearby_joiner_saves_nothing_until_its_user_confirms() {
 
     assert!(joining.await.unwrap().is_err());
     assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+    assert!(
+        a.core.questions().pair_requests.is_empty(),
+        "the host is never asked"
+    );
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -4331,13 +4259,15 @@ async fn a_nearby_pairing_shows_both_users_the_same_code() {
     let (mut a, mut b) = nearby().await;
     let (joiner, a_id) = (b.core.inner.clone(), a.id().0);
     let joining = tokio::spawn(async move { joiner.request_nearby_pair(&a_id).await });
-    let asked = a.pair_request().await;
     let confirming = b.pair_request().await;
-    assert!(asked.incoming && !confirming.incoming);
-    assert_eq!(asked.code, confirming.code);
+    assert_eq!(confirming.name, "Alpha", "as Nearby lists it");
     b.core
         .respond_to_pair_request(&confirming.id, true)
         .unwrap();
+    let asked = a.pair_request().await;
+    assert!(asked.incoming && !confirming.incoming);
+    assert_eq!(asked.code, confirming.code);
+    assert_eq!(asked.name, "Bravo");
     let waiting = b
         .wait(|e| match e {
             CoreEvent::PairWaiting(w) => Some(w.clone()),
@@ -4355,6 +4285,63 @@ async fn a_nearby_pairing_shows_both_users_the_same_code() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// Contacts paired before PeerDrop kept pairings carry over on start: each
+/// is paired there under its id, since it was paired, and nobody pairs
+/// again. Forgotten, it is unpaired there too.
+#[tokio::test(flavor = "multi_thread")]
+async fn contacts_paired_before_peerdrop_stay_paired() {
+    let a = Device::start("Alpha").await;
+    let state = a.core.inner.app_state.clone();
+    let old = crate::contacts::Contact::new(
+        ContactId(iroh::SecretKey::generate().public().to_string()),
+        "Bravo",
+        DeviceKind::Phone,
+    );
+    let mut blocked = crate::contacts::Contact::new(
+        ContactId(iroh::SecretKey::generate().public().to_string()),
+        "Bravo",
+        DeviceKind::Phone,
+    );
+    blocked.blocked = true;
+    a.core.inner.contacts.upsert(old.clone()).unwrap();
+    a.core.inner.contacts.upsert(blocked.clone()).unwrap();
+    assert!(state.paired(&old.id.0).unwrap().is_none());
+
+    let a = a.restart().await;
+    let state = a.core.inner.app_state.clone();
+    let paired = state.paired(&old.id.0).unwrap().expect("carried over");
+    assert_eq!(paired.label, old.id.0, "two contacts may share a name");
+    assert_eq!(paired.paired_ms, old.paired_at_ms);
+    assert!(state.paired(&blocked.id.0).unwrap().is_none());
+
+    a.core.inner.import_paired();
+    assert_eq!(state.paired(&old.id.0).unwrap(), Some(paired), "once");
+    a.core.forget_contact(&old.id).unwrap();
+    assert!(state.paired(&old.id.0).unwrap().is_none());
+
+    a.core.shutdown().await;
+}
+
+/// A device set up again has a new key under the same name. It pairs as
+/// before PeerDrop: as a new contact beside the old one, with no warning
+/// and nothing refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_with_a_new_key_pairs_beside_the_old_one() {
+    let (mut a, b) = paired().await;
+    let again = Device::start("Bravo").await;
+    pair(&mut a, &again).await;
+    let names: Vec<_> = a.core.contacts().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["Bravo", "Bravo"]);
+    let state = &a.core.inner.app_state;
+    for device in [&b, &again] {
+        assert!(state.paired(&device.id().0).unwrap().is_some());
+    }
+
+    for d in [a, b, again] {
+        d.core.shutdown().await;
+    }
 }
 
 // Transfer matrix: what the manual matrix in docs/testing/transfer-matrix.md
@@ -8031,9 +8018,11 @@ async fn a_headless_holder_pairs_only_by_its_link_and_holds_for_my_devices() {
 
     let mut stranger = Device::start("Mallory").await;
     let invite = h.core.create_invite_link().await.unwrap();
+    assert!(invite.code.is_empty(), "a holder takes no codes");
+    // Without its link's secret, as from Nearby.
     let addr = h.core.inner.node.endpoint.addr();
     let joiner = stranger.core.inner.clone();
-    let joining = joiner.pair_with(addr, Some(invite.code.replace('-', "")), Flow::Code);
+    let joining = joiner.pair_peerdrop(addr, None, None, Flow::Nearby);
     let confirm = async {
         let mine = stranger.pair_request().await;
         // The holder's refusal may already have dropped the request.
@@ -11990,6 +11979,9 @@ async fn my_phone_turns_holding_on_at_my_desktop_and_hands_it_a_send() {
     h.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.can_hold))
         .await;
     r.accept_from(&a_id);
+    // Romeo learns the desk is the phone's, so it takes the held send from it.
+    r.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id)))
+        .await;
     r.core.shutdown().await;
     seen_offline(&a, &r_id).await;
 

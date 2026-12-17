@@ -24,7 +24,7 @@ async function openNearby(
 		nearbyUnavailable: async () => unavailable && { reason: unavailable },
 		createInviteLink: async () => ({
 			url: 'waft://pair#abc',
-			code: 'ABCD-EFGH',
+			code: '417-apple-river-stone',
 		}),
 		...extra,
 	} as unknown as WaftClient
@@ -134,7 +134,7 @@ describe('pairing with a code', () => {
 		await openNearby('mDNS is blocked')
 		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 		await wait(0)
-		expect(screen.queryByText('ABCD-EFGH')).not.toBeNull()
+		expect(screen.queryByText('417-apple-river-stone')).not.toBeNull()
 		expect(button('Copy code')).not.toBeNull()
 	})
 
@@ -146,13 +146,11 @@ describe('pairing with a code', () => {
 				name: 'Enter their code or link',
 			}).value
 
-		type('abcd')
-		expect(field()).toBe('ABCD')
-		type('abcde')
-		expect(field()).toBe('ABCD-E')
-		// 0, O, 1, I, L and U never appear in a code; extra characters stop at 8.
-		type('ab0c d-e1fghjk')
-		expect(field()).toBe('ABCD-EFGH')
+		type('417 Apple')
+		expect(field()).toBe('417-apple')
+		// Spaces and dashes in a row are one dash; other characters drop out.
+		type(' 417  apple - river,stone')
+		expect(field()).toBe('417-apple-riverstone')
 	})
 
 	it('takes a code or the invite link the same sheet shows', async () => {
@@ -161,10 +159,10 @@ describe('pairing with a code', () => {
 		await openNearby('mDNS is blocked', { pairByCode, pairByLink } as never)
 		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 
-		type('abcd-efgh')
+		type('417 apple river stone')
 		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 		await wait(0)
-		expect(pairByCode).toHaveBeenCalledWith('ABCD-EFGH')
+		expect(pairByCode).toHaveBeenCalledWith('417-apple-river-stone')
 
 		type(' waft://pair#xyz ')
 		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
@@ -178,16 +176,13 @@ describe('pairing with a code', () => {
 		const field = screen.getByRole('textbox', {
 			name: 'Enter their code or link',
 		}) as HTMLInputElement
-		type('mk pa')
-		expect(field.value).toBe('MKPA')
-		// 0, 1, I, L, O and U never appear in a code; a ninth character is dropped.
-		type('mkpaf0mk1824')
-		expect(field.value).toBe('MKPA-FMK8')
+		type('12 Zoo Able Ocean')
+		expect(field.value).toBe('12-zoo-able-ocean')
 		expect(
 			(screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement)
 				.disabled
 		).toBe(false)
-		type('MKP')
+		type('12 zoo able')
 		expect(
 			(screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement)
 				.disabled
@@ -200,13 +195,13 @@ describe('pairing with a code', () => {
 		})
 		Object.defineProperty(navigator, 'clipboard', {
 			configurable: true,
-			value: { readText: async () => '  qpgx z68f ' },
+			value: { readText: async () => '  9 Zoo Able Ocean ' },
 		})
 		await openNearby('mDNS is blocked', { pairByCode } as never)
 		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 		fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
 		await wait(0)
-		expect(pairByCode).toHaveBeenCalledWith('QPGX-Z68F')
+		expect(pairByCode).toHaveBeenCalledWith('9-zoo-able-ocean')
 		expect(screen.queryByText(/Ask them for a new one/)).not.toBeNull()
 	})
 })

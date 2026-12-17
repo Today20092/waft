@@ -795,6 +795,12 @@ pub(crate) mod mdns {
             ));
         }
 
+        /// The details peers see, as last set.
+        pub(crate) fn version(&self) -> Option<String> {
+            let version = self.version.read().unwrap_or_else(|e| e.into_inner());
+            version.as_ref().map(ToString::to_string)
+        }
+
         pub(crate) fn current(&self) -> Option<Arc<MdnsAddressLookup>> {
             self.current
                 .read()

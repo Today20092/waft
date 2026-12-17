@@ -1,5 +1,5 @@
 // Copied from PeerDrop (`Today20092/peerdrop`, MIT OR Apache-2.0) at the pinned
-// commit 662f8ae: `crates/peerdrop/tests/common/mod.rs`. Copy it again when the
+// commit c40814b: `crates/peerdrop/tests/common/mod.rs`. Copy it again when the
 // pin moves.
 //! Two kinds of peers for the tests: a receiver with a folder, and a raw one
 //! that writes its own frames, so it can break the rules.

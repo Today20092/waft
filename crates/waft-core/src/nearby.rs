@@ -70,6 +70,13 @@ pub(crate) fn peerdrop_id(id: &str) -> Option<&str> {
     id.strip_prefix(PEERDROP_PREFIX)
 }
 
+/// PeerDrop's mDNS details without a code's slot.
+#[cfg(not(target_family = "wasm"))]
+fn without_slot(details: &str) -> String {
+    let parts = details.split(' ').filter(|part| !part.starts_with("slot="));
+    parts.collect::<Vec<_>>().join(" ")
+}
+
 /// Whether a PeerDrop app's mDNS details (`v=2 rev=…`) name v2 or later. One
 /// that names none speaks v1.
 #[cfg(not(target_family = "wasm"))]
@@ -257,10 +264,11 @@ impl Inner {
             // LocalSend opens a LAN port and accepts strangers' offers: only for everyone.
             self.localsend
                 .set_enabled(value == Discoverability::Everyone);
-            // Other apps too: they see this device, and it them, only for everyone.
+            // Other apps too: they see this device, and it them, only for
+            // everyone, or while it shows an invite's code.
             lock(&self.nearby.peerdrop).clear();
             self.node.peerdrop_mdns.stop();
-            if value == Discoverability::Everyone
+            if (value == Discoverability::Everyone || self.pairing.slot().is_some())
                 && let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true)
             {
                 log::warn!("PeerDrop apps can't find this device: {e}");
@@ -291,7 +299,7 @@ impl Inner {
             // Sends succeed then, but go into the tunnel: searching would never end.
             .or_else(|| {
                 self.platform.vpn_takes_lan().then(|| {
-                    "a VPN on this device sends local network traffic through its tunnel;                      exclude Waft from it, or pair with a code"
+                    "a VPN on this device sends local network traffic through its tunnel;                      exclude Waft from it, or pair with a link"
                         .to_owned()
                 })
             })
@@ -446,9 +454,34 @@ impl Inner {
         let rev = data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<4>());
         // It answers v1 too; the newest is the one named.
         let details = format!("v={} rev={rev}", peerdrop::v2::PROTOCOL);
+        self.publish_details(&details);
+    }
+
+    /// Publishes PeerDrop's mDNS `details`, with the slot of an open invite's
+    /// code, where a joiner looks for it (PeerDrop v2 §11.2).
+    fn publish_details(&self, details: &str) {
+        let slot = (self.pairing.slot()).map_or_else(String::new, |s| format!(" slot={s}"));
+        let details = format!("{}{slot}", without_slot(details));
         self.node
             .peerdrop_mdns
             .set_version(&self.node.endpoint, Some(details));
+    }
+
+    /// Shows the slot of an open invite's code on PeerDrop's mDNS, or stops
+    /// showing it. While hidden from everyone, that mDNS runs only meanwhile.
+    pub(crate) fn show_code_slot(&self) {
+        if self.settings.get().discoverability != Discoverability::Everyone {
+            if self.pairing.slot().is_none() {
+                self.node.peerdrop_mdns.stop();
+            } else if let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true) {
+                log::warn!("nobody here can find this device by its code: {e}");
+            }
+        }
+        // The same `rev`: Nearby peers have no reason to look this device up again.
+        match self.node.peerdrop_mdns.version() {
+            Some(details) => self.publish_details(&details),
+            None => self.announce_profile(),
+        }
     }
 
     /// PeerDrop's mDNS reported a peer at `addr`, with its details `version`.
@@ -471,6 +504,8 @@ impl Inner {
         if let Some(listed) = lock(&self.nearby.peerdrop).get_mut(&id) {
             *listed = (addr.clone(), v2);
         }
+        // A code's slot coming or going is no new profile.
+        let version = version.as_deref().map(without_slot);
         if !self.nearby.should_ask(&id, &version) {
             return;
         }
@@ -516,7 +551,6 @@ impl Inner {
         if !visible() {
             return None;
         }
-        use peerdrop::wire::DeviceKind as Kind;
         let app_name = crate::text::clean_name(&app.profile.app);
         let name = crate::text::clean_name(&app.profile.device_name);
         let device = NearbyDevice {
@@ -527,12 +561,7 @@ impl Inner {
             },
             id: id.clone(),
             photo: None,
-            device_kind: match app.profile.device_kind {
-                Kind::Phone => DeviceKind::Phone,
-                Kind::Tablet => DeviceKind::Tablet,
-                Kind::Web => DeviceKind::Browser,
-                _ => DeviceKind::Computer,
-            },
+            device_kind: crate::pairing::kind_of(app.profile.device_kind),
             app: NearbyApp::PeerDrop,
             app_name: Some(app_name).filter(|n| !n.is_empty()),
         };

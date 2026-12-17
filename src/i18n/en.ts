@@ -656,7 +656,7 @@ export const en = {
 	'contacts.add.pastePlaceholder': 'Enter their code or link',
 	'contacts.add.codeTitle': 'Or give them this code',
 	'contacts.add.codeNote':
-		'They enter it on their device. It works once and expires in 10 minutes.',
+		'They enter it on a device on this Wi-Fi. It works once and expires in 10 minutes.',
 	'contacts.add.copyCode': 'Copy code',
 	'contacts.add.join': 'Add',
 	'contacts.add.copied': 'Copied',
@@ -667,7 +667,7 @@ export const en = {
 		'Still looking. Keep Waft open on the other device, with this screen showing.',
 	'contacts.add.fromClipboard': 'Filled in from what you copied.',
 	'contacts.add.clipboardEmpty': "What you copied isn't a Waft code or link.",
-	'contacts.add.codeIncomplete': 'A code has 8 letters and numbers.',
+	'contacts.add.codeIncomplete': 'A code is a number and three words.',
 	'contacts.add.tryNewCode':
 		'Each code works once. Ask them for a new one, then try again.',
 	'contacts.add.added': '{name} added',
@@ -705,6 +705,7 @@ export const en = {
 	'contacts.add.pairWithCode': 'Pair with a code',
 	'contacts.add.shareInvite': 'Share an invite link',
 	'contacts.request.title': 'Pair request',
+	'contacts.request.unnamed': 'this device',
 	'contacts.request.wantsToAdd': '{name} wants to add you',
 	'contacts.request.viaLink': '{name} used your invite link.',
 	'contacts.request.codeHint': 'Check {name} sees the same code.',

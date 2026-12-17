@@ -1024,7 +1024,9 @@ export type IncomingOffer_Serialize = {
 
 /**
  *  A one-time invitation to pair with this device, valid for 10 minutes: a link
- *  (also shown as a QR code) and a short code to type in person.
+ *  (also shown as a QR code) and a short code to say in person, such as
+ *  `417-apple-river-stone` (PeerDrop's `x-pake-pair`). The code is empty where
+ *  this device takes none: a headless holder, or a browser.
  */
 export type InviteLink = {
 	url: string,
@@ -1494,6 +1496,10 @@ export type PairRequestId = string;
 export type PairRequest_Deserialize = {
 	id: PairRequestId,
 	deviceId: string,
+	/**
+	 *  Empty when this device joined by code: the other one says its name
+	 *  only once both confirmed.
+	 */
 	name: string,
 	photo?: string | null,
 	/**  The code both screens show; `None` when they redeemed an invite link. */
@@ -1514,6 +1520,10 @@ export type PairRequest_Deserialize = {
 export type PairRequest_Serialize = {
 	id: PairRequestId,
 	deviceId: string,
+	/**
+	 *  Empty when this device joined by code: the other one says its name
+	 *  only once both confirmed.
+	 */
 	name: string,
 	photo: string | null,
 	/**  The code both screens show; `None` when they redeemed an invite link. */
