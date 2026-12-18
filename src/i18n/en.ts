@@ -683,7 +683,7 @@ export const en = {
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',
 	'contacts.add.createLink': 'Create an invite link',
-	'contacts.add.linkNote': 'Works once and expires in 10 minutes.',
+	'contacts.add.linkNote': 'This link works once.',
 	'contacts.add.linkSent': 'Request sent',
 	'contacts.add.onThisNetwork': 'On this network',
 	'contacts.add.localSendNote': 'Send to it from the Send screen',

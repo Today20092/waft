@@ -84,6 +84,41 @@ describe('Nearby with no one to show', () => {
 		expect(document.activeElement).toBe(button('Link'))
 	})
 
+	it('shares the current QR invite and follows its refresh without making another code', async () => {
+		let n = 0
+		const createInviteLink = vi.fn(async () => ({
+			url: `waft://pair#${++n}`,
+			code: '417-apple-river-stone',
+			expiresAtMs: Date.now() + 600_000,
+		}))
+		await openNearby(null, { createInviteLink })
+		fireEvent.click(screen.getByRole('button', { name: 'Link' }))
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Create an invite link' })
+		)
+		expect(screen.getByText('waft://pair#1')).toBeTruthy()
+		expect(createInviteLink).toHaveBeenCalledTimes(1)
+		await wait(595_000)
+		expect(screen.getByText('waft://pair#2')).toBeTruthy()
+		expect(createInviteLink).toHaveBeenCalledTimes(2)
+	})
+
+	it('retries a failed sheet invite from the link tab', async () => {
+		const createInviteLink = vi
+			.fn(async () => ({
+				url: 'waft://pair#retried',
+				code: '417-apple-river-stone',
+				expiresAtMs: Date.now() + 600_000,
+			}))
+			.mockRejectedValueOnce({ kind: 'network', message: 'Offline' })
+		await openNearby(null, { createInviteLink })
+		fireEvent.click(screen.getByRole('button', { name: 'Link' }))
+		fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+		await wait(0)
+		expect(screen.getByText('waft://pair#retried')).toBeTruthy()
+		expect(createInviteLink).toHaveBeenCalledTimes(2)
+	})
+
 	it('opens the invite link screen', async () => {
 		await openNearby('mDNS is blocked')
 		fireEvent.click(
