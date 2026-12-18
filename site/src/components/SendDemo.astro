@@ -5,6 +5,9 @@
 
 import FileGlyph from '@/components/ui/FileGlyph.astro'
 import Icon from '@/components/ui/Icon.astro'
+import frog from '../../../src/assets/waftlings/frog.webp'
+import koala from '../../../src/assets/waftlings/koala.webp'
+import lion from '../../../src/assets/waftlings/lion.webp'
 ---
 
 <figure class="demo" data-demo>
@@ -27,15 +30,15 @@ import Icon from '@/components/ui/Icon.astro'
 				<p class="label">To</p>
 				<ul class="recipients">
 					<li class="target">
-						<Icon name="DeviceMobile" weight="duotone" />
+						<img src={lion.src} width="128" height="128" alt="" />
 						<span>My phone</span>
 						<span class="status">
 							<span class="sending">Sending</span>
 							<span class="sent"><Icon name="Check" />Sent</span>
 						</span>
 					</li>
-					<li><Icon name="Laptop" weight="duotone" /><span>Alex · Nearby</span></li>
-					<li class="extra"><Icon name="Users" weight="duotone" /><span>Sam · Nearby</span></li>
+					<li><img src={frog.src} width="128" height="128" alt="" /><span>Alex · Nearby</span></li>
+					<li class="extra"><img src={koala.src} width="128" height="128" alt="" /><span>Sam · Nearby</span></li>
 					<li><Icon name="Link" weight="duotone" /><span>Share a link</span></li>
 				</ul>
 			</div>
@@ -197,6 +200,11 @@ import Icon from '@/components/ui/Icon.astro'
 			gap: 1.4cqw;
 			padding: 0.9cqw 1.2cqw;
 			border-radius: 1.4cqw;
+		}
+		img {
+			width: 1.35em;
+			height: 1.35em;
+			flex: none;
 		}
 		.icon {
 			font-size: 1.35em;
