@@ -70,6 +70,14 @@ for (const [view, size] of Object.entries(views)) {
 						style: 'body > .fixed > header { visibility: hidden }',
 					})
 					shots++
+					if (state === 'face-animals') {
+						const lion = frame.getByRole('radio', { name: 'Lion', exact: true })
+						await expect(lion).toBeChecked()
+						await lion.press('ArrowRight')
+						await expect(
+							frame.getByRole('radio', { name: 'Meerkat' })
+						).toBeChecked()
+					}
 					// The frame clips, and a screen's scroll container would scroll sideways instead;
 					// only rows marked overflow-x-auto (face rows) may scroll sideways on purpose.
 					const over = await frame.evaluate((el) =>
