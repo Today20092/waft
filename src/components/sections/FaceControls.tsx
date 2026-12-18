@@ -6,7 +6,7 @@ import { toastManager } from '@/components/ui/toast'
 import { errorMessage } from '@/core'
 import { useTranslation } from '@/i18n'
 
-/** Changes the face of one of my devices: a photo, a face from the picker, or none. */
+/** Changes the face of one of my devices: a photo, a face from the picker, or the device icon. */
 export function FaceControls({
 	photo,
 	wearer,
@@ -17,7 +17,7 @@ export function FaceControls({
 	/** Who gets the face ("Phone", "all your devices"), when there is a choice. */
 	wearer?: string
 	disabled?: boolean
-	/** New pictures clear any legacy recipe. An empty picture removes it. */
+	/** New pictures clear any legacy recipe. The device icon is an empty picture with face 'device'. */
 	onSave: (photo: string, face: string) => Promise<unknown>
 }) {
 	const { t } = useTranslation()
@@ -25,8 +25,8 @@ export function FaceControls({
 	const [picking, setPicking] = useState(false)
 	const [cropping, setCropping] = useState<File>()
 
-	const save = (photo: string) =>
-		void onSave(photo, '').catch((error) =>
+	const save = (photo: string, face = '') =>
+		void onSave(photo, face).catch((error) =>
 			toastManager.add({
 				title: t('contacts.faceFailed'),
 				description: errorMessage(error),
@@ -65,17 +65,16 @@ export function FaceControls({
 				>
 					{t('contacts.pickFace')}
 				</Button>
-				{photo && (
-					<Button
-						size="xs"
-						variant="ghost"
-						className="rounded-full"
-						disabled={disabled}
-						onClick={() => save('')}
-					>
-						{t('contacts.removePhoto')}
-					</Button>
-				)}
+				<Button
+					size="xs"
+					variant="ghost"
+					className="rounded-full aria-pressed:bg-accent"
+					aria-pressed={!photo}
+					disabled={disabled}
+					onClick={() => save('', 'device')}
+				>
+					{t('contacts.useDeviceIcon')}
+				</Button>
 			</div>
 			<FacePicker
 				open={picking}

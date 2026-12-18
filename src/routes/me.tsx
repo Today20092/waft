@@ -19,8 +19,7 @@ import {
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
-import { animalFor } from '@/lib/animals'
-import { toFace } from '@/lib/format'
+import { deviceKind, toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
 import { ContactDetailPage, presenceLabel } from './contacts'
 
@@ -42,6 +41,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
+	const myIcon = deviceKind(me?.deviceKind)
 	const settings = useSettings().data
 	const sameFace = settings?.sameFace ?? false
 	const mine = contacts.filter((d) => d.kind === 'myDevice' && !d.blocked)
@@ -66,15 +66,10 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 
 	const setSameFace = async (sameFace: boolean) => {
 		try {
-			// Without a picture this device shows the character its id draws. The
-			// others' ids draw another, so share a picture of this one.
+			// No picture here means the device icon: share that choice as it is.
 			await client.patchSettings(
 				sameFace && !myPhoto
-					? {
-							sameFace,
-							photo: animalFor(me?.id ?? myName).url,
-							face: '',
-						}
+					? { sameFace, photo: '', face: 'device' }
 					: { sameFace }
 			)
 		} catch (error) {
@@ -111,6 +106,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 					contact={{
 						name: myName || '?',
 						photo: myPhoto,
+						icon: myIcon,
 						presence: 'mine',
 						seed: me?.id,
 					}}
@@ -180,9 +176,10 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 									contact: {
 										name: myName,
 										photo: myPhoto,
+										icon: myIcon,
 										seed: me.id,
-										presence: 'mine' as const,
-									},
+										presence: 'mine',
+									} as const,
 									status: t('contacts.thisDevice'),
 									tone: 'success' as const,
 									trailing: <span />,
@@ -225,6 +222,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 						contact={{
 							name: myName || '?',
 							photo: myPhoto,
+							icon: myIcon,
 							presence: 'mine',
 							seed: me?.id,
 						}}

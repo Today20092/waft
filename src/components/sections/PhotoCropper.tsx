@@ -55,7 +55,12 @@ export function PhotoCropper({
 	onCrop: (photo: string) => void
 }) {
 	const { t } = useTranslation()
-	const [image, setImage] = useState<HTMLImageElement>()
+	const [preview, setPreview] = useState<{
+		image: HTMLImageElement
+		url: string
+		file: File
+	}>()
+	const image = preview?.file === file ? preview?.image : undefined
 	const [view, setView] = useState<View>({ zoom: 1, x: 0, y: 0 })
 	const [failed, setFailed] = useState(false)
 	const pointers = useRef(new Map<number, { x: number; y: number }>())
@@ -63,13 +68,15 @@ export function PhotoCropper({
 	useEffect(() => {
 		if (!file) return
 		const url = URL.createObjectURL(file)
+		let active = true
 		const img = new Image()
 		img.src = url
 		setFailed(false)
 		img
 			.decode()
 			.then(() => {
-				setImage(img)
+				if (!active) return
+				setPreview({ image: img, url, file })
 				const scale = BOX / Math.min(img.naturalWidth, img.naturalHeight)
 				// Start centred.
 				setView({
@@ -78,8 +85,13 @@ export function PhotoCropper({
 					y: (BOX - img.naturalHeight * scale) / 2,
 				})
 			})
-			.catch(() => setFailed(true))
-		return () => URL.revokeObjectURL(url)
+			.catch(() => {
+				if (active) setFailed(true)
+			})
+		return () => {
+			active = false
+			URL.revokeObjectURL(url)
+		}
 	}, [file])
 
 	const w = image?.naturalWidth ?? 1
@@ -203,7 +215,7 @@ export function PhotoCropper({
 							>
 								{image && (
 									<img
-										src={image.src}
+										src={preview?.url}
 										alt=""
 										draggable={false}
 										className="absolute top-0 left-0 max-w-none select-none"

@@ -89,9 +89,8 @@ export function toFace(contact: Contact): Face {
 		name: contact.name,
 		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
-		// My own devices are told apart by what they are, people by their pattern.
-		icon:
-			contact.kind === 'myDevice' ? deviceKind(contact.deviceKind) : undefined,
+		// A paired device without a picture wears its device icon.
+		icon: deviceKind(contact.deviceKind),
 		presence: contact.online ? 'online' : 'offline',
 		seed: contact.id,
 	}

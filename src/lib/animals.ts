@@ -15,7 +15,13 @@ export function hashOf(text: string): number {
 	return h >>> 0
 }
 
-// A display fallback until the core supplies a saved picture.
+const animalPictures = new Set(animals.map(({ url }) => url))
+
+export function isAnimal(url: string) {
+	return animalPictures.has(url)
+}
+
+// A local fallback for unpaired peers. Never send the picture to identify them.
 export function animalFor(seed: string) {
 	return animals[hashOf(seed) % animals.length]
 }

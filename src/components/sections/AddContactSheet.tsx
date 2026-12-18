@@ -441,7 +441,7 @@ function NearbyTab({
 					return {
 						contact: {
 							name,
-							photo: d.photo ?? undefined,
+							seed: d.id,
 							device: deviceLabel(d.deviceKind),
 						},
 						status: t('contacts.add.onThisNetwork'),

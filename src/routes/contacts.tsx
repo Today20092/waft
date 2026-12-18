@@ -27,7 +27,13 @@ import {
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
-import { folderLabel, olderVersion, timeAgo, toFace } from '@/lib/format'
+import {
+	deviceKind,
+	folderLabel,
+	olderVersion,
+	timeAgo,
+	toFace,
+} from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
 import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
@@ -143,6 +149,7 @@ export function ContactsPage({
 						contact={{
 							name: myName || '?',
 							photo: myPhoto,
+							icon: deviceKind(me?.deviceKind),
 							presence: 'mine',
 							seed: me?.id,
 						}}
@@ -181,6 +188,7 @@ export function ContactsPage({
 					contact={{
 						name: myName || '?',
 						photo: myPhoto,
+						icon: deviceKind(me?.deviceKind),
 						presence: 'mine',
 						seed: me?.id,
 					}}

@@ -120,6 +120,7 @@ export function DevicesPage({
 						id: me.id,
 						name: me.name,
 						kind: me.deviceKind,
+						photo: settings?.photo ?? undefined,
 					}}
 					contacts={contacts}
 					sends={outbox}

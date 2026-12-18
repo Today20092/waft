@@ -20,3 +20,18 @@ it('offers all 48 animals and saves only the confirmed picture, clearing any old
 		''
 	)
 })
+
+it('saves the device icon and says when it is the current choice', () => {
+	const save = vi.fn(async () => {})
+	const { rerender } = render(
+		<FaceControls photo="data:image/png;base64,Zm94" onSave={save} />
+	)
+	const icon = screen.getByRole('button', {
+		name: 'Use device icon',
+		pressed: false,
+	})
+	fireEvent.click(icon)
+	expect(save).toHaveBeenCalledExactlyOnceWith('', 'device')
+	rerender(<FaceControls photo={null} onSave={save} />)
+	expect(icon.getAttribute('aria-pressed')).toBe('true')
+})

@@ -10,7 +10,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
 import { useTranslation } from '@/i18n'
-import { animalFor, hashOf } from '@/lib/animals'
+import { animalFor, hashOf, isAnimal } from '@/lib/animals'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
@@ -70,8 +70,9 @@ export function ContactFace({
 	showLabel?: boolean
 }) {
 	const { t } = useTranslation()
-	const badge = Math.max(12, Math.round(size * 0.2))
+	const badge = Math.max(10, Math.round(size * 0.2))
 	const Icon = contact.icon && deviceIcons[contact.icon]
+	const animal = contact.photo ? isAnimal(contact.photo) : !Icon
 	const ring = progress !== undefined
 	const delivered = ring && tone === 'success'
 	const ringColor = {
@@ -83,7 +84,8 @@ export function ContactFace({
 	const face = (
 		<span
 			className={cn(
-				'relative grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold',
+				'relative grid shrink-0 place-items-center rounded-full font-semibold',
+				!animal && 'overflow-hidden',
 				!contact.photo && Icon && fillFor(contact.seed ?? contact.name),
 				contact.presence === 'offline' && 'opacity-60 grayscale'
 			)}
@@ -94,7 +96,14 @@ export function ContactFace({
 			}}
 		>
 			{contact.photo ? (
-				<img src={contact.photo} alt="" className="size-full object-cover" />
+				<img
+					src={contact.photo}
+					alt=""
+					className={cn(
+						'size-full',
+						animal ? 'object-contain' : 'object-cover'
+					)}
+				/>
 			) : Icon ? (
 				<Icon
 					weight="duotone"
@@ -134,13 +143,16 @@ export function ContactFace({
 							exit={{ scale: 0, opacity: 0 }}
 							transition={spring.bouncy}
 							className={cn(
-								'absolute -right-0.5 -bottom-0.5 grid size-6 place-items-center rounded-full ring-3 ring-background',
+								'absolute grid place-items-center rounded-full ring-background',
+								size < 48
+									? '-right-1 -bottom-0.5 size-3 ring-1'
+									: '-right-0.5 -bottom-0.5 size-5 ring-2',
 								delivered
 									? 'bg-success text-white'
 									: 'bg-primary text-primary-foreground'
 							)}
 						>
-							<CheckIcon weight="bold" className="size-3.5" />
+							<CheckIcon weight="bold" className="size-3/5" />
 						</motion.span>
 					)}
 				</AnimatePresence>
@@ -150,7 +162,10 @@ export function ContactFace({
 					(contact.presence === 'online' || contact.presence === 'offline') && (
 						<span
 							className={cn(
-								'absolute right-0 bottom-0 grid place-items-center rounded-full ring-2 ring-background',
+								'absolute grid place-items-center rounded-full ring-background',
+								size < 48
+									? '-right-0.5 bottom-0 ring-1'
+									: 'right-0 bottom-0 ring-2',
 								contact.presence === 'online'
 									? 'bg-success'
 									: 'bg-muted text-muted-foreground'

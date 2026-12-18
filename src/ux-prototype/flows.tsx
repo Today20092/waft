@@ -771,6 +771,28 @@ function AnimalPreview() {
 	)
 }
 
+function AnimalSizes() {
+	return (
+		<div className="h-full overflow-y-auto p-4">
+			{[32, 64].map((size) => (
+				<div key={size} className="mb-4 flex flex-wrap gap-3">
+					{animals.flatMap(({ id, url }) =>
+						(['offline', 'online'] as const).map((presence) => (
+							<ContactFace
+								key={id + presence}
+								contact={{ name: id, photo: url, presence }}
+								selected={presence === 'online'}
+								size={size}
+								showLabel={false}
+							/>
+						))
+					)}
+				</div>
+			))}
+		</div>
+	)
+}
+
 // ---------- flows ----------
 // ---------- What's new (real notes from v0.10.0-rc.1…rc.4) ----------
 const releaseNotes: ReleaseNotes[] = [
@@ -3282,6 +3304,11 @@ export const flows: Flow[] = [
 				id: 'animals',
 				label: 'Animal picker',
 				screen: <AnimalPreview />,
+			},
+			{
+				id: 'sizes',
+				label: '32 and 64 px, offline and selected',
+				screen: <AnimalSizes />,
 			},
 			{
 				id: 'mine',

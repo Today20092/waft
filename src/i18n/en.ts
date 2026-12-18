@@ -523,9 +523,9 @@ export const en = {
 	'contacts.faceConnectOnce':
 		'You can change its face here once {name} has connected.',
 	'contacts.faceFailed': "Couldn't change the face. Try again.",
-	'contacts.removePhoto': 'Remove picture',
+	'contacts.useDeviceIcon': 'Use device icon',
 	'contacts.photoFailed': "Couldn't use that picture. Try a JPEG or PNG.",
-	'contacts.onlyContactsSee': 'Only your contacts see your name.',
+	'contacts.onlyContactsSee': 'Only your contacts see your picture.',
 	'contacts.save': 'Save',
 	'contacts.remove': 'Remove contact',
 	'contacts.block': 'Block',

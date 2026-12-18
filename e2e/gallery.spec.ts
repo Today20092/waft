@@ -46,6 +46,23 @@ for (const [view, size] of Object.entries(views)) {
 				await expect(frames.first()).toBeVisible({ timeout: 30_000 })
 				for (const frame of await frames.all()) {
 					const state = await frame.evaluate((el) => el.closest('figure')?.id)
+					if (state === 'face-sizes') {
+						const pictures = frame.locator('img')
+						await expect(pictures).toHaveCount(48 * 2 * 2)
+						const invalid = await pictures.evaluateAll(async (images) => {
+							await Promise.all(
+								images.map((image) => (image as HTMLImageElement).decode())
+							)
+							return images.filter((image, index) => {
+								const expected = index < 96 ? 32 : 64
+								return (
+									image.clientWidth !== expected ||
+									image.clientHeight !== expected
+								)
+							}).length
+						})
+						expect(invalid).toBe(0)
+					}
 					await frame.screenshot({
 						path: info.outputPath(`${view}-${theme}`, `${state}.png`),
 						animations: 'disabled',
