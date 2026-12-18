@@ -394,6 +394,7 @@ async fn send_progress_is_throttled() {
     let (code_tx, code_rx) = tokio::sync::oneshot::channel();
     let mut code_tx = Some(code_tx);
     let mut progress = Vec::new();
+    let started = tokio::time::Instant::now();
     let sending = async {
         let mut on = |step| match step {
             super::Step::Code(code) => {
@@ -420,15 +421,13 @@ async fn send_progress_is_throttled() {
     let (sent, received) = tokio::join!(sending, receiving);
     assert_eq!(sent, Ok(true));
     assert_eq!(received, TransferOutcome::Completed);
-    let records = size / super::RECORD as u64;
-    assert!(
-        (progress.len() as u64) < records / 4,
-        "{} reports",
-        progress.len()
-    );
     assert_eq!(progress.last().map(|p| (p.1, p.2)), Some((size, size)));
-    for w in progress[..progress.len() - 1].windows(2) {
-        assert!(w[1].0 - w[0].0 >= super::PROGRESS_EVERY, "{progress:?}");
+    // A slower transfer may legitimately report more often per record.
+    // Only the final report is exempt from the time limit.
+    let mut previous = started;
+    for &(at, _, _) in &progress[..progress.len() - 1] {
+        assert!(at - previous >= super::PROGRESS_EVERY, "{progress:?}");
+        previous = at;
     }
 }
 
