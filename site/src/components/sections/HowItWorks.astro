@@ -16,7 +16,7 @@ const rows: { who: string; cells: Cell[] }[] = [
 
 // Each way gets a small route drawing in the same language as the big diagram above.
 const ways = [
-	{ route: 'direct', title: 'Waft to Waft', line: 'Direct, with a relay as backup' },
+	{ route: 'direct', title: 'Waft and PeerDrop', line: 'Direct over PeerDrop v2, with a relay as backup' },
 	{ route: 'code', title: 'Wormhole code', line: 'Any Wormhole app, still encrypted' },
 	{ route: 'local', title: 'LocalSend', line: 'Never leaves your network' },
 ] as const

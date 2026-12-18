@@ -318,7 +318,8 @@ mod android {
         let installer = tauri::async_runtime::spawn_blocking(crate::android::installer)
             .await
             .map_err(update_failed)??;
-        if store_managed(installer.as_deref()) {
+        // Waft Dev never asks the release feed: its APK would replace the real Waft.
+        if crate::WAFT_DEV || store_managed(installer.as_deref()) {
             return Ok(None);
         }
         let current = app.package_info().version.clone();

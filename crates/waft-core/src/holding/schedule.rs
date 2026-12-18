@@ -294,7 +294,7 @@ impl HolderSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::HeldOutcome;
+    use crate::held::HeldOutcome;
 
     const TICK: Duration = Duration::from_secs(60);
 

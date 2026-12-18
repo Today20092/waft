@@ -1,0 +1,24 @@
+name: PeerDrop interoperability
+description: Build the standalone peer matching the library and exchange files with Waft.
+inputs:
+  browser:
+    description: Leave the exchange to Playwright in the browser job
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install the matching PeerDrop CLI
+      shell: bash
+      run: |
+        set -euo pipefail
+        rev=$(sed -nE 's|^source = "git\+https://github.com/Today20092/peerdrop\?[^#]+#([0-9a-f]{40})"$|\1|p' Cargo.lock)
+        [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+        cargo install --locked --debug --git https://github.com/Today20092/peerdrop --rev "$rev" --root "$RUNNER_TEMP/peer" --target-dir target peerdrop-cli
+        exe="$RUNNER_TEMP/peer/bin/peerdrop"
+        if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+        test -f "$exe"
+        echo "PEERDROP=$exe" >> "$GITHUB_ENV"
+    - name: Exchange a folder with the standalone CLI
+      if: inputs.browser != 'true'
+      shell: bash
+      run: cargo test --locked -p waft-core --lib transfer::carrier::peerdrop::loopback::cli::peerdrop_cli_round_trip -- --ignored --exact

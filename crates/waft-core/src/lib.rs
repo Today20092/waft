@@ -7,7 +7,6 @@
 mod app_tokens;
 mod blobs;
 mod contacts;
-mod control;
 mod diagnostics;
 mod drop_folder;
 mod error;
@@ -33,7 +32,7 @@ mod tests_network;
 mod text;
 mod transfer;
 mod usage;
-mod wire;
+mod waft_profile;
 #[cfg(not(target_family = "wasm"))]
 mod wormhole;
 
@@ -53,7 +52,6 @@ pub use held::{HeldFor, HeldSend, Holding};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
-pub use net::CONTROL_ALPN;
 pub use notify::{ContentKind, ContentSummary, RunningSummary, TransferPeer};
 pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeStage};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
@@ -122,6 +120,8 @@ pub(crate) struct Inner {
     /// PeerDrop: the tokens given to apps, and the deliveries from them.
     app_state: Arc<peerdrop::state::State>,
     #[cfg(not(target_family = "wasm"))]
+    intent_batcher: Arc<app_tokens::IntentBatcher>,
+    #[cfg(not(target_family = "wasm"))]
     localsend: localsend::LocalSend,
     #[cfg(not(target_family = "wasm"))]
     wormhole: wormhole::Wormhole,
@@ -129,6 +129,8 @@ pub(crate) struct Inner {
     drop_folders: Arc<drop_folder::DropFolders>,
     usage: usage::Usage,
     alerts: notify::AlertState,
+    /// A stopped mobile activity, distinct from merely losing focus.
+    backgrounded: tokio::sync::watch::Sender<bool>,
     /// Holding work running now: sealing and handing off, pulling, delivering.
     hold_work: Arc<std::sync::atomic::AtomicUsize>,
     /// Devices a send can't connect to, though presence still shows them online.
@@ -149,27 +151,12 @@ pub(crate) struct Inner {
     /// Tests: the next download into the store stops at its first progress.
     #[cfg(test)]
     cut_download: std::sync::atomic::AtomicBool,
-    /// Tests: blob connections this device dialled.
-    #[cfg(test)]
-    blob_dials: std::sync::atomic::AtomicU64,
-    /// Tests: those of them that sent their first request in 0-RTT.
-    #[cfg(test)]
-    early_dials: std::sync::atomic::AtomicU64,
-    /// Tests: the next offer's check connection closes before its answer.
-    #[cfg(test)]
-    close_offer_conn: std::sync::atomic::AtomicBool,
-    /// Tests run this once while an offer's list of files is being read.
-    #[cfg(test)]
-    during_check: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    #[cfg(test)]
-    crash_after: std::sync::Mutex<Option<transfer::CrashAfter>>,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
     kept: transfer::kept::KeptReceives,
     /// Held sends this device has or is receiving now (ADR 0013, decision 7).
     held_receives: transfer::held_receive::HeldReceives,
-    deliveries: transfer::delivery::Deliveries,
 }
 
 impl Core {
@@ -187,6 +174,10 @@ impl Core {
             storage.clone(),
             events.clone(),
         ));
+        #[cfg(not(target_family = "wasm"))]
+        let (app_state, intent_batcher) = app_tokens::open_with_batcher(platform.data_dir())?;
+        #[cfg(target_family = "wasm")]
+        let app_state = app_tokens::open(platform.data_dir())?;
         let inner = Arc::new(Inner {
             group: my_devices::Group::load(storage.clone(), &contacts),
             synced: synced::SyncStore::load(storage.clone()),
@@ -202,7 +193,9 @@ impl Core {
             transfers,
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
-            app_state: Arc::new(app_tokens::open(platform.data_dir())?),
+            app_state: Arc::new(app_state),
+            #[cfg(not(target_family = "wasm"))]
+            intent_batcher,
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref(), platform.as_ref())?,
             #[cfg(not(target_family = "wasm"))]
@@ -210,7 +203,6 @@ impl Core {
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
-            deliveries: transfer::delivery::Deliveries::load(storage.clone()),
             outbox: outbox::Outbox::load(
                 storage,
                 events.clone(),
@@ -219,6 +211,7 @@ impl Core {
             ),
             drop_folders,
             alerts: notify::AlertState::default(),
+            backgrounded: Default::default(),
             hold_work: Arc::default(),
             #[cfg(test)]
             cut_off: std::sync::Mutex::default(),
@@ -232,16 +225,6 @@ impl Core {
             mute_notices: Default::default(),
             #[cfg(test)]
             cut_download: Default::default(),
-            #[cfg(test)]
-            blob_dials: Default::default(),
-            #[cfg(test)]
-            early_dials: Default::default(),
-            #[cfg(test)]
-            close_offer_conn: Default::default(),
-            #[cfg(test)]
-            during_check: Default::default(),
-            #[cfg(test)]
-            crash_after: Default::default(),
             reservations: Default::default(),
             history,
             node,
@@ -259,8 +242,8 @@ impl Core {
             });
         }
         inner.node.serve(
-            control::Control::new(Arc::downgrade(&inner)),
             transfer::PeerDrop::new(Arc::downgrade(&inner)),
+            net::OutdatedControl::new(Arc::downgrade(&inner)),
         );
         // A headless holder has nobody to answer strangers (LocalSend, Nearby)
         // and no download folder for direct sends (issue #487).
@@ -278,6 +261,7 @@ impl Core {
         }
         // A device new to faces per device starts with the one it wears.
         inner.follow_faces();
+        inner.import_paired();
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
@@ -357,10 +341,22 @@ impl Core {
     pub async fn network_changed(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake();
-        // A VPN coming or going decides whether Nearby can be heard.
+        // A VPN coming or going, or a new hotspot interface, decides whether
+        // Nearby can be heard and which interface mDNS uses.
         #[cfg(not(target_family = "wasm"))]
         {
-            self.inner.check_multicast();
+            if self.inner.node.mdns.current().is_none() {
+                let _ = self
+                    .inner
+                    .apply_discoverability(self.settings().discoverability);
+            } else {
+                self.inner.node.mdns.refresh(&self.inner.node.endpoint);
+                self.inner
+                    .node
+                    .peerdrop_mdns
+                    .refresh(&self.inner.node.endpoint);
+                self.inner.check_multicast();
+            }
             self.inner.localsend.announce_now();
         }
     }
@@ -502,6 +498,11 @@ impl Core {
         self.inner.alerts.in_view.send_replace(in_view);
     }
 
+    /// Native lifecycle notification. Permission prompts only change focus.
+    pub fn set_backgrounded(&self, stopped: bool) {
+        self.inner.backgrounded.send_replace(stopped);
+    }
+
     /// Accepts an offer from `questions` into `folder`. For a Drop folder's
     /// first send, its later sends save there too.
     pub fn accept_offer_into(&self, id: &TransferId, folder: String) -> Result<()> {
@@ -550,7 +551,7 @@ impl Core {
 
     /// Stops request links before they expire: new sends to them are refused.
     pub fn stop_request_link(&self) {
-        self.inner.transfers.stop_request_links()
+        self.inner.stop_request_links()
     }
 
     /// Answers a `pairRequest`: accept (the codes match) or decline.
@@ -606,6 +607,9 @@ impl Core {
         if blocked {
             self.inner.drop_peer(id);
         } else {
+            if let Some(contact) = self.inner.contacts.get(id) {
+                self.inner.import_paired_contact(&contact);
+            }
             self.inner.contacts.wake();
         }
         Ok(())
@@ -733,16 +737,18 @@ impl Core {
     pub async fn turn_on_holding(&self, device: &ContactId) -> Result<()> {
         let contact = self.inner.usable_contact(device)?;
         let reply = (self.inner)
-            .call_contact(device, &wire::Request::TurnOnHolding)
+            .call_contact(device, &my_devices::x_waft::Request::TurnOnHolding)
             .await?;
         let name = &contact.name;
         match reply {
             // Its new profile is on the way; the next hand-off needn't wait for it.
-            wire::Reply::Done => self.inner.contacts.update(device, |c| c.holds = true),
-            wire::Reply::Failed { reason, .. } => Err(CoreError::invalid(format!(
+            my_devices::x_waft::Reply::Done => {
+                self.inner.contacts.update(device, |c| c.holds = true)
+            }
+            my_devices::x_waft::Reply::Failed(reason) => Err(CoreError::invalid(format!(
                 "{name} couldn't turn on holding: {reason}"
             ))),
-            wire::Reply::Unsupported => Err(CoreError::invalid(format!(
+            my_devices::x_waft::Reply::Unsupported => Err(CoreError::invalid(format!(
                 "{name} runs an older Waft that can't be told to hold sends"
             ))),
             _ => Err(CoreError::invalid(format!(
@@ -972,7 +978,7 @@ impl Core {
     /// Drops the send `id` held for `for_device`; its data goes with it, and
     /// its sender hears "Not delivered: the holder removed it".
     pub async fn drop_held(&self, id: String, for_device: String) -> Result<()> {
-        let removed = Some(wire::HeldOutcome::Removed);
+        let removed = Some(held::HeldOutcome::Removed);
         let which = held::Which::For(&id, &for_device);
         self.inner.held.end(which, removed).await?;
         Ok(())
@@ -1049,8 +1055,9 @@ impl Inner {
     /// Forgets a contact on this device: its links, held sends and Drop folders.
     fn forget_here(&self, id: &ContactId) -> Result<()> {
         self.contacts.forget(id)?;
+        self.unpair(id);
         self.drop_peer(id);
-        let removed = Some(wire::HeldOutcome::Removed);
+        let removed = Some(held::HeldOutcome::Removed);
         self.held.end_soon(held::Which::Device(&id.0), removed);
         self.drop_folders.forget_contact(id)
     }
@@ -1072,20 +1079,20 @@ impl Inner {
         true
     }
 
-    /// The `waft/control/1` level this device tells others.
+    /// The Waft protocol level this device tells others.
     fn protocol(&self) -> u16 {
         #[cfg(test)]
         if self.older.load(std::sync::atomic::Ordering::SeqCst) {
             return 0;
         }
-        wire::PROTOCOL_VERSION
+        waft_profile::PROTOCOL_VERSION
     }
 
     /// What this device tells other devices about itself.
-    fn profile(&self) -> wire::Profile {
+    fn profile(&self) -> waft_profile::Profile {
         let settings = self.settings.get();
         let holder = self.held.max().is_some() && !self.node.blobs.held_missing();
-        wire::Profile {
+        waft_profile::Profile {
             name: self.device_name(),
             kind: self.platform.device_kind(),
             photo: settings.photo,
@@ -1103,8 +1110,8 @@ impl Inner {
 
     /// The profile for a Contact, or a device that just proved pairing: with
     /// the push ID that wakes this device.
-    fn contact_profile(&self) -> wire::Profile {
-        wire::Profile {
+    fn contact_profile(&self) -> waft_profile::Profile {
+        waft_profile::Profile {
             push: self.push_id(),
             ..self.profile()
         }

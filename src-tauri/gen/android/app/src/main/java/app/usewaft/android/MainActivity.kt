@@ -8,6 +8,18 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  private external fun nativeBackgrounded(stopped: Boolean)
+
+  override fun onStart() {
+    super.onStart()
+    nativeBackgrounded(false)
+  }
+
+  override fun onStop() {
+    if (!isChangingConfigurations) nativeBackgrounded(true)
+    super.onStop()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)

@@ -1,6 +1,6 @@
 # 0004: A fresh protocol, no compatibility with the earlier app
 
-Status: accepted (2026-12-01)
+Status: superseded by ADR 0022 (2026-12-17). Accepted 2026-12-01.
 
 ## Context
 

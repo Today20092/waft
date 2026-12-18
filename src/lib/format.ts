@@ -58,8 +58,8 @@ export function deviceLabel(kind: string | undefined) {
 	return t(`device.kind.${deviceKind(kind)}`)
 }
 
-/** This build's `waft/control/1` level: `PROTOCOL_VERSION` in crates/waft-core/src/wire.rs (format.test.ts keeps them equal). */
-export const PROTOCOL_VERSION = 3
+/** This build's Waft protocol level: `PROTOCOL_VERSION` in crates/waft-core/src/waft_profile.rs (format.test.ts keeps them equal). */
+export const PROTOCOL_VERSION = 4
 
 /**
  * "Running an older version of Waft (0.10.0)." for one of my devices that has

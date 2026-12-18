@@ -53,6 +53,7 @@ pub(crate) struct Sealed {
 
 impl Sealed {
     /// About how many bytes it takes to keep.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn len(&self) -> u64 {
         let slots: usize = self.slots.iter().map(Vec::len).sum();
         (32 + self.eph.len() + slots + self.body.len()) as u64
@@ -74,6 +75,9 @@ struct Body {
     /// Older senders leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plain: Option<Hash>,
+    /// The direct PeerDrop delivery id of the send this held copy backs up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<String>,
 }
 
 /// An opened header, its signature checked.
@@ -87,6 +91,8 @@ pub(crate) struct Opened {
     pub(crate) files: Vec<(String, u64)>,
     /// The plaintext collection's root, when the sender said.
     pub(crate) plain: Option<Hash>,
+    /// The direct PeerDrop delivery id, when the sender said.
+    pub(crate) delivery: Option<String>,
 }
 
 pub(crate) fn new_key() -> ContentKey {
@@ -134,6 +140,7 @@ fn sealed_wrong() -> CoreError {
 
 /// Seals the header of a send whose ciphertext collection is `root`, for
 /// each of `recipients`.
+#[cfg(test)]
 pub(crate) fn seal(
     sender: &SecretKey,
     recipients: &[EndpointId],
@@ -141,6 +148,18 @@ pub(crate) fn seal(
     key: &ContentKey,
     files: Vec<(String, u64)>,
     plain: Option<Hash>,
+) -> Result<Sealed> {
+    seal_with_delivery(sender, recipients, root, key, files, plain, None)
+}
+
+pub(crate) fn seal_with_delivery(
+    sender: &SecretKey,
+    recipients: &[EndpointId],
+    root: Hash,
+    key: &ContentKey,
+    files: Vec<(String, u64)>,
+    plain: Option<Hash>,
+    delivery: Option<String>,
 ) -> Result<Sealed> {
     if recipients.is_empty() {
         return Err(CoreError::invalid("nobody to seal the send for"));
@@ -153,6 +172,7 @@ pub(crate) fn seal(
         files,
         recipients: recipients.to_vec(),
         plain,
+        delivery,
     })
     .map_err(|e| CoreError::invalid(e.to_string()))?;
     seal_body(sender, recipients, &body)
@@ -273,6 +293,7 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
         key: body.key,
         files: body.files,
         plain: body.plain,
+        delivery: body.delivery,
     })
 }
 
@@ -639,6 +660,7 @@ mod tests {
             files: files(),
             recipients: vec![phone.public()],
             plain: None,
+            delivery: None,
         })
         .unwrap();
         old.as_object_mut().unwrap().remove("recipients");

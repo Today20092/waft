@@ -293,6 +293,8 @@ describe('requestLinkName', () => {
 
 // The older-version hint (#446) compares peers with this build's level.
 it('PROTOCOL_VERSION matches the core', () => {
-	const wire = readFileSync('crates/waft-core/src/wire.rs', 'utf8')
-	expect(wire).toContain(`const PROTOCOL_VERSION: u16 = ${PROTOCOL_VERSION};`)
+	const profile = readFileSync('crates/waft-core/src/waft_profile.rs', 'utf8')
+	expect(profile).toContain(
+		`const PROTOCOL_VERSION: u16 = ${PROTOCOL_VERSION};`
+	)
 })

@@ -2,7 +2,7 @@
 
 > Waft sends files directly from one device to another: any size, no cloud, no account. It is free and open source (MIT OR Apache-2.0), for Windows, macOS, Linux and Android, with a web version that runs in any browser.
 
-Files go straight between devices, encrypted end to end, over the local network when the devices are near each other and across the internet when they are not. A user pairs their own devices once ("My devices") and adds people as contacts. Their own devices send without asking; anyone else has to accept. Waft also talks to LocalSend and Magic Wormhole clients.
+Files go straight between devices, encrypted end to end, over the local network when the devices are near each other and across the internet when they are not. Waft runs on PeerDrop v2 directly to talk to Waft and other PeerDrop apps, and still answers PeerDrop v1 for older PeerDrop apps. A user pairs their own devices once ("My devices") and adds people as contacts. Spoken pairing codes work on the same Wi-Fi, while invite links and QR codes work from anywhere. Their own devices send without asking; anyone else has to accept. Older Waft versions (0.15.0 and earlier) need to update to talk to PeerDrop v2 Waft. Existing Contacts, My devices, History, Drop folders, rules and held sends carry over automatically on first launch. Waft also talks to LocalSend and Magic Wormhole clients.
 
 ## Pages
 
@@ -15,7 +15,7 @@ Files go straight between devices, encrypted end to end, over the local network 
 ## Project
 
 - [Source code](https://github.com/Today20092/waft): the Rust core, the desktop and Android apps, and this website
-- [PeerDrop for developers](https://usewaft.app/peerdrop.md): how a script, program or AI agent sends files to Waft or to another program, and gets files back: the `peerdrop` command, its JSON, its skill, the Rust library and the open spec
+- [PeerDrop for developers](https://usewaft.app/peerdrop.md): how a script, program or AI agent sends files to Waft or to another program, and gets files back: the `peerdrop` command, its JSON, its skill, the Rust library, the open PeerDrop v2 spec, its extensions and version compatibility
 - [Connect an app, script or agent](https://github.com/Today20092/waft/blob/main/docs/protocol/README.md): the same from the source, and how to use Magic Wormhole or LocalSend with any version of Waft
 - [Releases](https://github.com/Today20092/waft/releases): installers and release notes
 - [Ideas and fixes](https://usewaft.app/ideas): what people have asked for and where each one stands

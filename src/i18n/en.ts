@@ -656,7 +656,7 @@ export const en = {
 	'contacts.add.pastePlaceholder': 'Enter their code or link',
 	'contacts.add.codeTitle': 'Or give them this code',
 	'contacts.add.codeNote':
-		'They enter it on their device. It works once and expires in 10 minutes.',
+		'They enter it on a device on this Wi-Fi. It works once and expires in 10 minutes.',
 	'contacts.add.copyCode': 'Copy code',
 	'contacts.add.join': 'Add',
 	'contacts.add.copied': 'Copied',
@@ -667,7 +667,7 @@ export const en = {
 		'Still looking. Keep Waft open on the other device, with this screen showing.',
 	'contacts.add.fromClipboard': 'Filled in from what you copied.',
 	'contacts.add.clipboardEmpty': "What you copied isn't a Waft code or link.",
-	'contacts.add.codeIncomplete': 'A code has 8 letters and numbers.',
+	'contacts.add.codeIncomplete': 'A code is a number and three words.',
 	'contacts.add.tryNewCode':
 		'Each code works once. Ask them for a new one, then try again.',
 	'contacts.add.added': '{name} added',
@@ -683,7 +683,7 @@ export const en = {
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',
 	'contacts.add.createLink': 'Create an invite link',
-	'contacts.add.linkNote': 'Works once and expires in 10 minutes.',
+	'contacts.add.linkNote': 'This link works once.',
 	'contacts.add.linkSent': 'Request sent',
 	'contacts.add.onThisNetwork': 'On this network',
 	'contacts.add.localSendNote': 'Send to it from the Send screen',
@@ -705,6 +705,7 @@ export const en = {
 	'contacts.add.pairWithCode': 'Pair with a code',
 	'contacts.add.shareInvite': 'Share an invite link',
 	'contacts.request.title': 'Pair request',
+	'contacts.request.unnamed': 'this device',
 	'contacts.request.wantsToAdd': '{name} wants to add you',
 	'contacts.request.viaLink': '{name} used your invite link.',
 	'contacts.request.codeHint': 'Check {name} sees the same code.',
@@ -824,6 +825,7 @@ export const en = {
 	'appAccess.linkTitle': 'Give this link to the app',
 	'appAccess.linkBody':
 		'Copy it into {name} now. Waft won’t show it again; you can always make a new one.',
+	'appAccess.legacyLink': 'Use a v1 link for older apps',
 	'appAccess.linkSecret':
 		'Treat it like a password: whoever has it can use this access.',
 	'appAccess.done': 'Done',

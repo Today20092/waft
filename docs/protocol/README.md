@@ -1,10 +1,10 @@
 # Connect an app, script or agent to Waft
 
-[PeerDrop](peerdrop-v1.md) is Waft's open protocol for programs. Waft speaks it from version 0.15.0, under **Settings > App access**. With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
+[PeerDrop](https://github.com/Today20092/peerdrop) is the open protocol Waft runs on. Waft speaks PeerDrop v2 (`/peerdrop/2`) directly to other Waft devices and other PeerDrop apps, and still answers PeerDrop v1 (`/peerdrop/1`) for older PeerDrop programs. Programs reach Waft under **Settings > App access** (first added in 0.15.0 on v1). With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
 
 ## Send files to Waft
 
-1. Install the [`peerdrop` command](../../crates/peerdrop-cli/README.md).
+1. Install the [`peerdrop` command](https://github.com/Today20092/peerdrop/blob/main/crates/peerdrop-cli/README.md).
 2. Ask the person to open **Settings > App access > Allow an app** in Waft, choose the folder and whether Waft asks each time, and save the link to a file only they can read, such as `waft.secret`. The link is a password for that one folder.
 3. Run `peerdrop send ./report.pdf --to waft.secret`. It prints one JSON object.
 4. Done when `state` is `arrived`: Waft has saved and checked every file. Otherwise `reason` says why and `next` holds the command that goes on. `token_expired` means the link ran out, and `token_invalid` that the person removed it; ask for a new one.
@@ -28,8 +28,21 @@ To hand files to a person, run `peerdrop token create --share ./album --link-fil
 | Browser               | by link           | by link                | no: a closed tab can't answer |
 
 - Waft keeps the finished files of a transfer that was cut off, and a retry brings the rest. On phones and in the browser the file that was cut starts again; on a computer it goes on from where it stopped.
+- Waft in a browser pairs, sends and receives over PeerDrop v2 by link. It has no local network, so its transfers pass through a relay, encrypted.
 - Waft must be running. Nobody has tried a program with Waft on iOS yet.
-- The browser has no local network, so its transfers pass through a relay, encrypted.
+- Spoken pairing codes (`x-short-code`, a number and three words) work on the same Wi-Fi. Invite links and QR codes work from anywhere.
+
+### Version compatibility
+
+| This side          | Other side                              | Works? | Notes                                                                                                                                                              |
+| ------------------ | --------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Waft (PeerDrop v2) | Waft (PeerDrop v2)                      | yes    | Full Waft feature set over `/peerdrop/2`, open extensions and `x-waft-*` extensions.                                                                               |
+| Waft (PeerDrop v2) | Other PeerDrop v2 apps                  | yes    | Direct sends, fetches, capability tokens, discovery, and any open extensions both sides list (`x-text`, `x-drop-folder`, `x-hold`, `x-pake-pair`, `x-short-code`). |
+| Waft (PeerDrop v2) | PeerDrop v1 apps                        | yes    | Waft still answers `/peerdrop/1` (frozen). Links Waft creates under **Settings > App access** are v2 links.                                                        |
+| Waft (PeerDrop v2) | Older Waft (0.15.0 and earlier)         | no     | Replaces `waft/control/1`. Older Waft versions need to update before they can send or pair; Waft asks them to update on connect.                                   |
+| Waft (PeerDrop v2) | LocalSend v2 and Magic Wormhole clients | yes    | Unchanged (ADR 0009).                                                                                                                                              |
+
+When you update an existing Waft install to PeerDrop v2, your Contacts, My devices, History, Drop folders, rules and held sends carry over automatically on first launch.
 
 ## Without PeerDrop
 
@@ -59,9 +72,9 @@ Waft itself has no command line. [`waft-holder`](../../crates/waft-holder) only 
 
 PeerDrop lets an app send to or fetch from another app directly, with no server or account. An app can hold a token that allows one thing only: sending into one folder, or fetching one share.
 
-The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`.
+The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. It lives in [its own repository](https://github.com/Today20092/peerdrop). Waft speaks version 2 (`/peerdrop/2`), and still answers version 1 (`/peerdrop/1`), which is frozen. The links Waft gives out under **Settings > App access** are version 2 links.
 
-Read [the spec](peerdrop-v1.md) by what you build:
+Read [the version 1 spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) by what you build; [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md) builds on it:
 
 | You build                                      | Read                                 |
 | ---------------------------------------------- | ------------------------------------ |
@@ -71,13 +84,27 @@ Read [the spec](peerdrop-v1.md) by what you build:
 | A receiver                                     | §2 and all of §3, then §4            |
 | Another transport than iroh                    | §3, then §4.5                        |
 
-Build the baseline in §2.1 first; every other feature is optional and negotiated. Then [test it](conformance.md): [`fixtures/`](fixtures) holds every case of section 6 as plain JSON, for any language.
+Build the baseline in §2.1 first; every other feature is optional and negotiated. Then [test it](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md): [`fixtures/`](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) holds every case of section 6 as plain JSON, for any language.
 
 Or use what is built already. None needs the Waft app, and a program on one exchanges files with a program on another:
 
-- [`peerdrop`](../../crates/peerdrop-cli), a command for scripts and agents, with a skill that teaches it.
-- [`peerdrop`](../../crates/peerdrop), a Rust library. [`swap.rs`](../../crates/peerdrop/examples/swap.rs) is a whole program on it.
-- [`interop/python`](../../interop/python), a second implementation, written from the spec alone, to read and to test against.
+- [`peerdrop`](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop-cli), a command for scripts and agents, with a skill that teaches it.
+- [`peerdrop`](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop), a Rust library. [`swap.rs`](https://github.com/Today20092/peerdrop/blob/main/crates/peerdrop/examples/swap.rs) is a whole program on it.
+- [`interop/python`](https://github.com/Today20092/peerdrop/tree/main/interop/python), a second implementation, written from the spec alone, to read and to test against.
+
+### Extensions
+
+Both sides list their supported extensions during `hello`, so a PeerDrop app that ignores an extension still sends and receives files normally.
+
+- **Open extensions** (any PeerDrop v2 app can implement them):
+  - `x-pake-pair` and `x-short-code` (in [the PeerDrop v2 spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md)): device pairing by link, QR code or spoken code. Waft turns both on. Spoken pairing codes work on the same Wi-Fi; links and QR codes work from anywhere.
+  - [`x-text`](x-text.md): send short text ahead of its file so the receiver shows the words ready to copy.
+  - [`x-drop-folder`](x-drop-folder.md): identify a watched Drop folder so the receiver can take its future sends without asking each time.
+  - [`x-hold`](x-hold.md): hand a sealed send to an always-on holder (such as `waft-holder`) to deliver when the recipient comes back online, with signed delivery receipts.
+- **Waft extensions (`x-waft-*`)**: private to Waft devices on a persistent PeerDrop v2 session. Other PeerDrop apps ignore them.
+  - `x-waft-profile`: profile, faces, discoverability and push wake-up ID.
+  - `x-waft-*` sync messages: keep My devices, contacts, rules and faces in step.
+  - `x-waft-taken`: withdraw extra offers when one of a person's devices accepts.
 
 These rules are easy to miss:
 
@@ -88,4 +115,4 @@ These rules are easy to miss:
 
 ## Report a problem in the spec
 
-An unclear rule is a bug. [Open an issue](https://github.com/Today20092/waft/issues) that names the section and the message sequence that goes wrong. The reasons behind the design are in [ADR 0019](../adr/0019-open-transfer-protocol.md).
+An unclear rule is a bug. [Open an issue](https://github.com/Today20092/peerdrop/issues) that names the section and the message sequence that goes wrong. Why Waft speaks it is in [ADR 0022](../adr/0022-waft-runs-on-peerdrop-v2.md).

@@ -185,9 +185,9 @@ pub(super) async fn until_cancelled<T>(
 
 /// Which adapter reaches a Recipient.
 pub(super) enum Carrier {
-    /// Waft devices: an offer over `waft/control/1`, then iroh-blobs.
+    /// Waft devices: PeerDrop v2 over iroh.
     Iroh(::iroh::EndpointId),
-    /// Any app that speaks PeerDrop (ADR 0019).
+    /// Any app that speaks PeerDrop (ADR 0022).
     PeerDrop(peerdrop::Peer),
     /// LocalSend devices: their HTTPS upload API.
     #[cfg(not(target_family = "wasm"))]

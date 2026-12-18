@@ -1,13 +1,13 @@
 //! Contacts: paired devices, mine or other people's. The list and its
 //! persistence, presence, profiles, rename, block, forget. Pairing
-//! (`pairing.rs`) adds to it only through [`Inner::add_paired`].
+//! (`pairing.rs`) adds to it only through [`Inner::save_paired`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use iroh::EndpointId;
-use iroh::endpoint::{Connection, SendStream};
+use iroh::endpoint::Connection;
 use n0_future::time::{Instant, sleep, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -18,13 +18,21 @@ use crate::event::{CoreEvent, EventBus};
 use crate::faces::photo_hash;
 use crate::history::now_ms;
 use crate::my_devices::{MyDeviceRequest, SharedDevice};
-use crate::net::{self, CONTROL_ALPN};
+use crate::net;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::Discoverability;
 use crate::text;
 use crate::transfer::Route;
-use crate::wire::{self, Profile, Reply, Request};
+use crate::waft_profile::{FACES_PROTOCOL, PROTOCOL_VERSION, Profile};
 use crate::{DeviceKind, Inner};
+
+/// Error message when a peer is reachable but doesn't speak PeerDrop v2.
+pub(crate) const OLDER_WAFT: &str =
+    "the other device is running an older version of Waft; update Waft on it";
+
+pub(crate) fn is_older_waft(error: &CoreError) -> bool {
+    matches!(error, CoreError::InvalidInput { reason } if reason == OLDER_WAFT)
+}
 
 const KEY: &str = "contacts";
 const PRESENCE_EVERY: Duration = Duration::from_secs(30);
@@ -219,7 +227,7 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub receipts: bool,
-    /// The `waft/control/1` level its profile gave; 0 for v0.10.0 and older.
+    /// The Waft protocol level its profile gave; 0 for v0.10.0 and older.
     #[serde(default)]
     pub protocol: u16,
     /// The app version its profile gave; `None` for v0.10.0 and older.
@@ -312,17 +320,15 @@ pub(crate) struct Contacts {
     storage: Arc<dyn Storage>,
     events: EventBus,
     list: Mutex<Vec<Contact>>,
-    /// The live control connection to each online contact.
-    /// Each with whether it is the one both sides keep (see `connected`).
-    links: Mutex<HashMap<EndpointId, (Connection, bool)>>,
+    /// The live presence link to each online contact, each with whether it
+    /// is the one both sides keep (see `connected`).
+    links: Mutex<HashMap<EndpointId, (Presence, bool)>>,
     /// Wakes presence to dial contacts now (start-up, network change).
     wake: Arc<Notify>,
     /// Wakes presence to redial a contact whose link just closed, keeping the
     /// others' backoff.
     redial: Arc<Notify>,
     redials: Mutex<Redials>,
-    /// Wakes calls waiting for a link that replaces one lost to a crossed dial.
-    linked: Notify,
 }
 
 impl Contacts {
@@ -341,7 +347,6 @@ impl Contacts {
             wake: Arc::new(Notify::new()),
             redial: Arc::new(Notify::new()),
             redials: Mutex::default(),
-            linked: Notify::new(),
         }
     }
 
@@ -480,41 +485,17 @@ impl Contacts {
         Ok(taken)
     }
 
-    /// The live control connection to `peer`, if it is online.
+    /// The live presence link to `peer`, if it is online.
     pub(crate) fn link(&self, peer: EndpointId) -> Option<Connection> {
+        self.presence(peer).map(|p| p.conn().clone())
+    }
+
+    pub(crate) fn presence(&self, peer: EndpointId) -> Option<Presence> {
         lock(&self.links)
             .get(&peer)
-            .map(|(c, _)| c)
-            .filter(|c| c.close_reason().is_none())
+            .map(|(p, _)| p)
+            .filter(|p| p.conn().close_reason().is_none())
             .cloned()
-    }
-
-    /// Whether `conn`, a link to `peer` that closed, lost to another link to
-    /// the same peer: the peer closed it as a duplicate, or this device keeps
-    /// another now.
-    pub(crate) fn lost_link(&self, peer: EndpointId, conn: &Connection) -> bool {
-        conn.close_reason().is_some()
-            && (closed_as_duplicate(conn)
-                || self
-                    .link(peer)
-                    .is_some_and(|l| l.stable_id() != conn.stable_id()))
-    }
-
-    /// The link that replaces `lost` as `peer`'s, once presence keeps it;
-    /// `None` if none comes within [`RELINK_WAIT`].
-    pub(crate) async fn relink(&self, peer: EndpointId, lost: &Connection) -> Option<Connection> {
-        timeout(RELINK_WAIT, async {
-            loop {
-                // Made before the look, so a link kept between the two still wakes it.
-                let linked = self.linked.notified();
-                match self.link(peer) {
-                    Some(conn) if conn.stable_id() != lost.stable_id() => return conn,
-                    _ => linked.await,
-                }
-            }
-        })
-        .await
-        .ok()
     }
 
     /// Marks a contact online on `conn` and takes in its profile. When both
@@ -523,7 +504,7 @@ impl Contacts {
     fn connected(
         &self,
         peer: EndpointId,
-        conn: Connection,
+        presence: Presence,
         profile: Profile,
         preferred: bool,
     ) -> Linked {
@@ -532,10 +513,11 @@ impl Contacts {
         }
         let linked = {
             let mut links = lock(&self.links);
+            let conn = presence.conn();
             let old = links.get(&peer).map(|(old, old_preferred)| OldLink {
-                same: old.stable_id() == conn.stable_id(),
-                live: old.close_reason().is_none(),
-                duplicate: closed_as_duplicate(old),
+                same: old.conn().stable_id() == conn.stable_id(),
+                live: old.conn().close_reason().is_none(),
+                duplicate: closed_as_duplicate(old.conn()),
                 preferred: *old_preferred,
             });
             let linked = link_outcome(old, preferred);
@@ -543,49 +525,20 @@ impl Contacts {
                 Linked::Same => {}
                 Linked::Lost => conn.close(0u32.into(), b"duplicate"),
                 Linked::Replaced | Linked::Online => {
-                    if let Some((old, _)) = links.insert(peer, (conn, preferred))
-                        && old.close_reason().is_none()
+                    if let Some((old, _)) = links.insert(peer, (presence, preferred))
+                        && old.conn().close_reason().is_none()
                     {
-                        old.close(0u32.into(), b"duplicate");
+                        old.conn().close(0u32.into(), b"duplicate");
                     }
                 }
             }
             linked
         };
-        if matches!(linked, Linked::Replaced | Linked::Online) {
-            self.linked.notify_waiters();
-        }
         // No `last_seen_ms` here: it shows only while offline, and leaving it
         // spares a disk write on every connect (see `change`).
         let _ = self.update(&ContactId(peer.to_string()), |c| {
             c.online = true;
-            c.said_photo = photo_hash(profile.photo.as_deref());
-            // Back on an older version, it only wears what it says.
-            c.face_synced &= profile.protocol >= wire::FACES_PROTOCOL;
-            if c.face_synced {
-                // The faces say what it wears; its profile, whether it does yet.
-                c.face_waiting = c.said_photo != photo_hash(c.photo.as_deref());
-            } else {
-                c.photo = profile.photo;
-                c.face = None;
-                c.face_waiting = false;
-            }
-            c.device_kind = profile.kind;
-            c.seals = profile.seals;
-            c.holds = profile.holds_mine;
-            c.holds_for_contacts = profile.holds_contacts;
-            c.holds_now = profile.holds_now;
-            c.can_hold = profile.can_hold;
-            c.push_id = profile.push;
-            c.receipts = profile.receipts;
-            c.protocol = profile.protocol;
-            c.app_version = profile.app_version;
-            if let Ok(name) = valid_name(&profile.name) {
-                if !c.renamed {
-                    c.name = name.clone();
-                }
-                c.own_name = name;
-            }
+            take_profile(c, profile);
         });
         linked
     }
@@ -595,7 +548,7 @@ impl Contacts {
         {
             let mut links = lock(&self.links);
             match links.get(&peer) {
-                Some((current, _)) if current.stable_id() == conn.stable_id() => {
+                Some((current, _)) if current.conn().stable_id() == conn.stable_id() => {
                     links.remove(&peer);
                 }
                 _ => return,
@@ -620,19 +573,19 @@ impl Contacts {
         });
     }
 
-    /// Every live control connection, one per online contact.
-    pub(crate) fn live_links(&self) -> Vec<Connection> {
+    /// Every live presence link, one per online contact.
+    pub(crate) fn live_links(&self) -> Vec<Presence> {
         lock(&self.links)
             .values()
-            .map(|(c, _)| c.clone())
-            .filter(|c| c.close_reason().is_none())
+            .map(|(p, _)| p.clone())
+            .filter(|p| p.conn().close_reason().is_none())
             .collect()
     }
 
     /// Closes the live connection to `peer` (block, forget).
     pub(crate) fn drop_link(&self, peer: EndpointId) {
-        if let Some((conn, _)) = lock(&self.links).remove(&peer) {
-            conn.close(0u32.into(), b"blocked");
+        if let Some((presence, _)) = lock(&self.links).remove(&peer) {
+            presence.conn().close(0u32.into(), b"blocked");
         }
     }
 
@@ -677,6 +630,61 @@ fn same_on_disk(old: &[Contact], new: &mut [Contact]) -> bool {
             (n.online, n.route) = (online, route);
             same
         })
+}
+
+/// Takes in what a contact's `profile` says of it.
+fn take_profile(c: &mut Contact, profile: Profile) {
+    c.said_photo = photo_hash(profile.photo.as_deref());
+    // Back on an older version, it only wears what it says.
+    c.face_synced &= profile.protocol >= FACES_PROTOCOL;
+    if c.face_synced {
+        // The faces say what it wears; its profile, whether it does yet.
+        c.face_waiting = c.said_photo != photo_hash(c.photo.as_deref());
+    } else {
+        c.photo = profile.photo;
+        c.face = None;
+        c.face_waiting = false;
+    }
+    c.device_kind = profile.kind;
+    c.seals = profile.seals;
+    c.holds = profile.holds_mine;
+    c.holds_for_contacts = profile.holds_contacts;
+    c.holds_now = profile.holds_now;
+    c.can_hold = profile.can_hold;
+    c.push_id = profile.push;
+    c.receipts = profile.receipts;
+    c.protocol = profile.protocol;
+    c.app_version = profile.app_version;
+    if let Ok(name) = valid_name(&profile.name) {
+        if !c.renamed {
+            c.name = name.clone();
+        }
+        c.own_name = name;
+    }
+}
+
+/// A contact's presence link: a PeerDrop v2 session where `x-waft-profile`
+/// keeps it online and carries its profile.
+#[derive(Clone)]
+pub(crate) struct Presence(Connection, peerdrop::v2::Persistent);
+
+impl Presence {
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.0
+    }
+
+    pub(crate) fn session(&self) -> &peerdrop::v2::Persistent {
+        &self.1
+    }
+
+    /// Says `profile` on this link and returns the peer's answer: its
+    /// profile, or `None` if it refused.
+    async fn hello(&self, profile: &Profile) -> Result<Option<Profile>> {
+        let body = crate::waft_profile::body(Some(profile));
+        let answer = self.1.extension(crate::waft_profile::X_WAFT_PROFILE, body);
+        let answer = answer.await.map_err(CoreError::network)?;
+        Ok(answer.and_then(crate::waft_profile::profile))
+    }
 }
 
 /// The link a contact had when a new one came.
@@ -733,29 +741,30 @@ fn valid_name(name: &str) -> Result<String> {
 }
 
 impl Inner {
-    /// Pairing's one output: adds or updates `peer` as a Contact (unblocked,
-    /// named from its profile unless renamed here) and keeps `conn` as its link.
-    pub(crate) fn add_paired(
+    /// Adds or updates `peer` as a Contact paired now: unblocked, and named
+    /// `name` (as its pairing said it) unless renamed here. Its profile, face
+    /// and live link follow on the link presence opens, which tells my other
+    /// devices about it.
+    pub(crate) fn save_paired(
         self: &Arc<Self>,
         peer: EndpointId,
-        conn: Connection,
-        profile: Profile,
-        dialed: bool,
-    ) -> Result<Contact> {
+        name: &str,
+        kind: DeviceKind,
+    ) -> Result<ContactId> {
         let id = ContactId(peer.to_string());
         let mut contact = self
             .contacts
             .get(&id)
-            .unwrap_or_else(|| Contact::new(id.clone(), &profile.name, profile.kind));
+            .unwrap_or_else(|| Contact::new(id.clone(), name, kind));
         contact.blocked = false;
         contact.introduced = false;
         contact.paired_at_ms = now_ms();
         contact.touch();
-        if let Ok(name) = valid_name(&profile.name) {
-            contact.own_name = name;
-        }
-        if !contact.renamed {
-            contact.name = valid_name(&profile.name).unwrap_or_else(|_| "Device".into());
+        if let Ok(name) = valid_name(name) {
+            contact.own_name = name.clone();
+            if !contact.renamed {
+                contact.name = name;
+            }
         }
         // A headless holder asks to join My devices before the link is kept,
         // so the greeting on whichever link wins carries the ask (#427).
@@ -768,30 +777,46 @@ impl Inner {
         self.contacts.upsert(contact)?;
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
-        // shortcut: a setting changed during pairing reaches the peer on its next link.
-        self.keep_link(peer, conn, profile, dialed, None);
-        // After the link, so my other devices get what its hello said (#438).
-        self.sync_contact(&id);
-        self.contacts
-            .get(&id)
-            .ok_or_else(|| CoreError::not_found("contact"))
+        Ok(id)
     }
 
-    /// Holds `conn` as `peer`'s presence link until it closes. A link this
-    /// device `dialed` also gets the request loop accepted ones have.
+    /// Records that a known Contact was heard on an older protocol so the UI
+    /// prompts the owner to update Waft on that device.
+    pub(crate) fn mark_older_contact(&self, peer: EndpointId) {
+        let id = ContactId(peer.to_string());
+        if self.contacts.get(&id).is_some_and(|c| !c.blocked) {
+            let _ = self.contacts.update(&id, |c| {
+                if c.last_seen_ms.is_none() {
+                    c.last_seen_ms = Some(now_ms());
+                }
+                if c.protocol >= PROTOCOL_VERSION {
+                    c.protocol = PROTOCOL_VERSION - 1;
+                }
+            });
+        }
+    }
+
+    /// Holds `presence` as `peer`'s presence link until it closes.
     fn keep_link(
         self: &Arc<Self>,
         peer: EndpointId,
-        conn: Connection,
+        presence: Presence,
         profile: Profile,
         dialed: bool,
         sent: Option<Profile>,
     ) {
+        let conn = presence.conn().clone();
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
         let before = (self.contacts.by_peer(peer)).map(|c| (c.holds, c.own_name));
+        // Paired over PeerDrop, which tells only a name: its profile comes now.
+        let unheard = (self.contacts.by_peer(peer)).is_some_and(|c| c.protocol == 0);
         let linked = self
             .contacts
-            .connected(peer, conn.clone(), profile, lower_dialed);
+            .connected(peer, presence.clone(), profile, lower_dialed);
+        // After the profile, so my other devices get what it said (#438).
+        if unheard && (self.contacts.by_peer(peer)).is_some_and(|c| c.protocol != 0) {
+            self.sync_contact(&ContactId(peer.to_string()));
+        }
         // My device switched holding on or off, or was renamed: contacts
         // choose holders from the list this device shares (decision 6), and
         // name it from there, so they must hear the change.
@@ -806,14 +831,10 @@ impl Inner {
             return;
         }
         if let Some(sent) = sent {
-            self.resend_if_changed(conn.clone(), sent);
+            self.resend_if_changed(presence, sent);
         }
         let inner = Arc::downgrade(self);
-        if dialed {
-            n0_future::task::spawn(crate::control::serve(inner.clone(), conn.clone()));
-        }
-        // Once per online stretch: a crossed dial's second link would greet
-        // twice, and a call on the first goes again on it (`Inner::on_link`).
+        // Once per online stretch: a crossed dial's second link would greet twice.
         if linked == Linked::Online
             && let Some(contact) = self.contacts.by_peer(peer)
         {
@@ -856,79 +877,75 @@ impl Inner {
         });
     }
 
-    /// Handles `Hello` (presence for contacts) and `Probe` (a Nearby look-up,
-    /// which carries no profile).
-    pub(crate) async fn on_hello(
+    /// Who `peer` is, and the profile it is told in answer to `Hello` (`said`
+    /// is its profile) or `Probe` (`None`): a Contact gets the full one, with
+    /// the push ID; a stranger the rest, only while this device is visible to
+    /// everyone; a blocked contact nothing.
+    fn answer_hello(
         self: &Arc<Self>,
-        conn: Connection,
-        profile: Option<Profile>,
-        mut send: SendStream,
-    ) {
-        let peer = conn.remote_id();
+        peer: EndpointId,
+        said: Option<&Profile>,
+    ) -> (Option<Contact>, Option<Profile>) {
         let contact = self
             .contacts
             .by_peer(peer)
-            .or_else(|| self.introduced(peer, profile.as_ref()?));
+            .or_else(|| self.introduced(peer, said?));
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
-        let reply = match &contact {
-            Some(c) if !c.blocked => Reply::Hello(self.contact_profile()),
-            None if visible => Reply::Hello(self.profile()),
-            _ => Reply::Refused,
-        };
-        let sent = match &reply {
-            Reply::Hello(p) => Some(p.clone()),
+        let answer = match &contact {
+            Some(c) if !c.blocked => Some(self.contact_profile()),
+            None if visible => Some(self.profile()),
             _ => None,
         };
-        #[cfg(not(target_family = "wasm"))]
-        let (ok, probe) = (sent.is_some(), profile.is_none());
-        // Where a stranger's Probe came from, to dial it back: it may be in
-        // no address lookup.
-        #[cfg(not(target_family = "wasm"))]
-        let back = iroh::EndpointAddr::from_parts(
-            peer,
-            conn.paths().iter().map(|p| p.remote_addr().clone()),
-        );
-        if wire::write(&mut send, &reply).await.is_err() {
-            return;
-        }
-        let _ = send.finish();
-        if contact.is_some()
-            && let (Some(profile), Some(sent)) = (profile, sent)
-        {
-            self.keep_link(peer, conn, profile, false, Some(sent));
-        }
-        // A stranger's Probe means it heard this device on the network, so it
-        // is nearby too: look it up in turn. Some networks pass multicast one
-        // way only (a PC's never reached a phone), and pairing from Nearby
-        // needs each device to list the other.
-        // shortcut: a device listed this way leaves Nearby only when mDNS
-        // expires it or the app restarts; track last-seen if that shows.
-        #[cfg(not(target_family = "wasm"))]
-        if ok && probe && contact.is_none() && !self.nearby.lists(peer) {
-            let id = peer.to_string();
-            if self.nearby.start_lookup(&id) {
-                let inner = self.clone();
-                n0_future::task::spawn(async move {
-                    inner.clone().look_up(back).await;
-                    inner.nearby.end_lookup(&id);
-                });
-            }
-        }
+        (contact, answer)
     }
 
-    /// Sends `request` (`Hello` or `Probe`) and returns the peer's profile, or
-    /// `None` if it refused.
-    pub(crate) async fn ask_profile(
-        &self,
+    /// Answers `x-waft-profile` from `conn`'s peer: `Hello` (presence for
+    /// contacts) or `Probe` (a Nearby look-up, carrying no profile). `session`
+    /// is the one it came on, where this device accepted it.
+    pub(crate) fn on_waft_profile(
+        self: &Arc<Self>,
         conn: &Connection,
-        request: &Request,
-    ) -> Result<Option<Profile>> {
-        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
-        wire::write(&mut send, request).await?;
-        Ok(match wire::read(&mut recv).await? {
-            Reply::Hello(profile) => Some(profile),
-            _ => None,
-        })
+        session: Option<peerdrop::v2::Persistent>,
+        body: serde_json::Map<String, serde_json::Value>,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let peer = conn.remote_id();
+        let said = crate::waft_profile::profile(body);
+        let (contact, sent) = self.answer_hello(peer, said.as_ref());
+        let sent = sent?;
+        match (contact, said) {
+            (Some(_), Some(profile)) => {
+                // A new profile on a link kept already, or a new link.
+                let kept = (self.contacts.presence(peer))
+                    .filter(|p| p.conn().stable_id() == conn.stable_id());
+                let presence = kept.or_else(|| Some(Presence(conn.clone(), session?)));
+                if let Some(presence) = presence {
+                    self.keep_link(peer, presence, profile, false, Some(sent.clone()));
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            (None, None) => self.look_back(heard_from(conn)),
+            _ => {}
+        }
+        Some(crate::waft_profile::body(Some(&sent)))
+    }
+
+    /// A stranger at `back` asked who this device is, so it heard this one on
+    /// the network and is nearby too: look it up in turn. Some networks pass
+    /// multicast one way only (a PC's never reached a phone), and pairing from
+    /// Nearby needs each device to list the other.
+    // shortcut: a device listed this way leaves Nearby only when mDNS expires
+    // it or the app restarts; track last-seen if that shows.
+    #[cfg(not(target_family = "wasm"))]
+    fn look_back(self: &Arc<Self>, back: iroh::EndpointAddr) {
+        let id = back.id.to_string();
+        if self.nearby.lists(back.id) || !self.nearby.start_lookup(&id) {
+            return;
+        }
+        let inner = self.clone();
+        n0_future::task::spawn(async move {
+            inner.clone().look_up(back).await;
+            inner.nearby.end_lookup(&id);
+        });
     }
 
     /// Tells every contact online now this device's new name or photo; the
@@ -936,21 +953,21 @@ impl Inner {
     pub(crate) fn announce_to_contacts(self: &Arc<Self>) {
         let links = self.contacts.live_links();
         log::debug!("telling {} online contacts the new profile", links.len());
-        for conn in links {
-            self.tell_profile(conn, None);
+        for presence in links {
+            self.tell_profile(presence, None);
         }
     }
 
-    /// A setting changed after our profile went out on `conn` but before the
-    /// link was kept, so `announce_to_contacts` couldn't see it: say it again.
-    fn resend_if_changed(self: &Arc<Self>, conn: Connection, sent: Profile) {
-        self.tell_profile(conn, Some(sent));
+    /// A setting changed after our profile went out on `presence` but before
+    /// the link was kept, so `announce_to_contacts` couldn't see it: say it again.
+    fn resend_if_changed(self: &Arc<Self>, presence: Presence, sent: Profile) {
+        self.tell_profile(presence, Some(sent));
     }
 
-    /// Sends this device's profile on `conn` (unless it is still `sent`),
+    /// Sends this device's profile on `presence` (unless it is still `sent`),
     /// then again while it changed meanwhile: two quick changes go as two
     /// Hellos that can arrive out of order, and the last one must be current.
-    fn tell_profile(self: &Arc<Self>, conn: Connection, mut sent: Option<Profile>) {
+    fn tell_profile(self: &Arc<Self>, presence: Presence, mut sent: Option<Profile>) {
         let inner = self.clone();
         n0_future::task::spawn(async move {
             // A few rounds settle any burst of changes; a later change starts its own.
@@ -959,7 +976,7 @@ impl Inner {
                 if sent.as_ref() == Some(&now) {
                     return;
                 }
-                if let Err(e) = inner.ask_profile(&conn, &Request::Hello(now.clone())).await {
+                if let Err(e) = presence.hello(&now).await {
                     log::debug!("a contact missed the new profile: {e}");
                     return;
                 }
@@ -968,39 +985,108 @@ impl Inner {
         });
     }
 
+    /// Dials `peer` for presence over PeerDrop v2.
     async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
-        let conn = timeout(DIAL_TIMEOUT, self.node.endpoint.connect(peer, CONTROL_ALPN))
-            .await
-            .map_err(|_| CoreError::network("offline"))?
-            .map_err(CoreError::network)?;
+        let (conn, session) = match self.waft_session(peer.into(), true).await {
+            Ok(Some(pair)) => pair,
+            Ok(None) => return Err(CoreError::network("offline")),
+            Err(e) if is_older_waft(&e) => {
+                self.mark_older_contact(peer);
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        let presence = Presence(conn, session);
         let sent = self.contact_profile();
-        let hello = Request::Hello(sent.clone());
-        let reply = self.ask_profile(&conn, &hello).await;
+        let reply = presence.hello(&sent).await;
         // Still holding the old link, the peer closed this one: not a failed
         // dial, so no backoff; presence dials again in a moment (#423).
-        if closed_as_duplicate(&conn) {
+        if closed_as_duplicate(presence.conn()) {
             self.contacts.redial_soon();
             return Ok(());
         }
         match reply? {
             Some(profile) => {
-                self.keep_link(peer, conn, profile, true, Some(sent));
+                self.keep_link(peer, presence, profile, true, Some(sent));
                 Ok(())
             }
             None => Err(CoreError::network("refused")),
         }
     }
 
-    /// Blocking or forgetting: cut every live connection and revoke access.
+    /// A PeerDrop v2 session with `addr` on which both sides list
+    /// `x-waft-profile`. `None`: `addr` takes none, so it is no Waft device
+    /// of this version. `named`: this side's `hello` names this device, as
+    /// for a Contact; a Nearby look-up doesn't, as `Probe` didn't.
+    pub(crate) async fn waft_session(
+        self: &Arc<Self>,
+        addr: iroh::EndpointAddr,
+        named: bool,
+    ) -> Result<Option<(Connection, peerdrop::v2::Persistent)>> {
+        self.peer_session(addr, named, Some(crate::waft_profile::X_WAFT_PROFILE))
+            .await
+    }
+
+    /// An open experiment such as x-hold does not require a Waft profile.
+    pub(crate) async fn peer_session(
+        self: &Arc<Self>,
+        addr: iroh::EndpointAddr,
+        named: bool,
+        required: Option<&str>,
+    ) -> Result<Option<(Connection, peerdrop::v2::Persistent)>> {
+        use peerdrop::v2;
+        let options =
+            iroh::endpoint::ConnectOptions::new().with_transport_config(net::peerdrop_transport());
+        let connecting = async {
+            let endpoint = &self.node.endpoint;
+            let connecting = endpoint
+                .connect_with_opts(addr, v2::ALPN, options)
+                .await
+                .map_err(|_| CoreError::network("offline"))?;
+            connecting.await.map_err(|err| {
+                if net::is_alpn_mismatch(&err) {
+                    CoreError::invalid(OLDER_WAFT)
+                } else {
+                    CoreError::network("offline")
+                }
+            })
+        };
+        let conn = timeout(DIAL_TIMEOUT, connecting)
+            .await
+            .map_err(|_| CoreError::network("offline"))??;
+        let us = named.then(|| crate::transfer::peerdrop_profile(self));
+        let me = self.node.device_id();
+        let experiments = crate::transfer::WAFT_EXPERIMENTS;
+        let opened = v2::Session::open_with(conn.clone(), me, us.as_ref(), &experiments);
+        let session = opened.await.map_err(CoreError::network)?;
+        if required.is_some_and(|kind| !session.negotiated().has(kind)) {
+            session.close();
+            return Ok(None);
+        }
+        let host = crate::transfer::peerdrop_host(self.clone(), conn.clone());
+        let session = session.keep(host).map_err(CoreError::network)?;
+        Ok(Some((conn, session)))
+    }
+
+    /// Blocking or forgetting: cut every live connection and cancel transfers.
     pub(crate) fn drop_peer(&self, id: &ContactId) {
         let Ok(peer) = net::parse_id(&id.0) else {
             return;
         };
         self.contacts.drop_link(peer);
-        self.node.guests.revoke_everywhere(peer);
         self.transfers.cancel_with(peer);
         self.outbox.forget_unsure(id);
     }
+}
+
+/// Where `conn`'s peer is, to dial it back: it may be in no address lookup.
+#[cfg(not(target_family = "wasm"))]
+fn heard_from(conn: &Connection) -> iroh::EndpointAddr {
+    let paths = conn.paths();
+    iroh::EndpointAddr::from_parts(
+        conn.remote_id(),
+        paths.iter().map(|p| p.remote_addr().clone()),
+    )
 }
 
 /// How long this device's addresses must hold still before a change counts:

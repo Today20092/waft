@@ -5,10 +5,13 @@
 # Env: WAFT_DEVICE=<adb serial or ip:port> picks the phone when several are attached.
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored).
 #      WAFT_TARGET=x86_64 builds for an emulator (default aarch64, a phone).
+#      WAFT_DEV=1 builds and drives Waft Dev (app.usewaft.android.dev), beside the real Waft.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 PKG=app.usewaft.android
+if [ -n "${WAFT_DEV:-}" ]; then PKG=$PKG.dev; fi
+ACTIVITY="$PKG/app.usewaft.android.MainActivity"
 APK=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 LOGS=${WAFT_LOGS:-.waft-logs}
 mkdir -p "$LOGS"
@@ -24,15 +27,28 @@ build() {
 }
 
 # From the home screen: Samsung kills Waft if it is in front during install (#45).
-install() {
+install() (
+	# Both builds share the output path. Install exactly the bytes we checked.
+	local sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$LOCALAPPDATA/Android/Sdk}} aapt actual dir
+	dir=$(mktemp -d) || exit 1
+	trap 'rm -f "$dir/waft.apk"; rmdir "$dir"' EXIT
+	cp "$APK" "$dir/waft.apk" || exit 1
+	for aapt in "$sdk"/build-tools/*/aapt{,.exe}; do
+		if [ -x "$aapt" ]; then break; fi
+	done
+	actual=$("$aapt" dump badging "$dir/waft.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p") || exit 1
+	if [ "$actual" != "$PKG" ]; then
+		echo "Expected $PKG, found ${actual:-unknown package}. Rebuild with the intended WAFT_DEV setting." >&2
+		exit 1
+	fi
 	adb shell input keyevent KEYCODE_HOME
-	adb install -r "$APK"
-}
+	adb install -r "$dir/waft.apk"
+)
 
 run() {
 	adb logcat -c
 	adb shell am force-stop "$PKG"
-	adb shell am start -n "$PKG/.MainActivity" >/dev/null
+	adb shell am start -n "$ACTIVITY" >/dev/null
 	echo "launched; pid $(adb shell pidof "$PKG" || echo '?')"
 }
 
@@ -45,7 +61,7 @@ smoke() {
 	install
 	adb logcat -b all -c || true
 	adb shell am force-stop "$PKG"
-	adb shell am start -W -n "$PKG/.MainActivity"
+	adb shell am start -W -n "$ACTIVITY"
 	pid=$(adb shell pidof "$PKG" | tr -d '\r' || true)
 	for _ in $(seq 10); do
 		sleep 3

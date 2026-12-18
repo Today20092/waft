@@ -1,29 +1,29 @@
 import { IS_TAURI } from '@/lib/platform'
 
-// Must match the core's CODE_ALPHABET (contacts.rs): no 0/O, 1/I/L or U.
-const CODE_CHARS = /[23456789ABCDEFGHJKMNPQRSTVWXYZ]/g
-const CODE_LENGTH = 8
+// A PeerDrop code (v2 §11.2): a number from 1 to 999, then three words.
+const CODE = /^[1-9]\d{0,2}(-[a-z]+){3}$/
 
 const looksLikeLink = (text: string) => /pair#|:\/\/|usewaft\.app/i.test(text)
 
 /**
  * What the invite field shows for what was typed or pasted: a link as is, or
- * a code shaped like the one on the other screen (ABCD-EFGH). Lowercase is
- * raised, characters a code never has are dropped, the dash goes in by itself.
+ * a code shaped like the one on the other screen (417-apple-river-stone).
+ * Capitals are lowered, spaces become dashes, other characters are dropped.
  */
 export function formatInvite(input: string): string {
-	const text = input.trim()
-	if (looksLikeLink(text)) return text
-	const chars = (text.toUpperCase().match(CODE_CHARS) ?? [])
-		.join('')
-		.slice(0, CODE_LENGTH)
-	return chars.length > 4 ? `${chars.slice(0, 4)}-${chars.slice(4)}` : chars
+	const text = input.trimStart()
+	if (looksLikeLink(text)) return text.trim()
+	return text
+		.toLowerCase()
+		.replace(/[^a-z0-9\s-]/g, '')
+		.replace(/[\s-]+/g, '-')
+		.replace(/^-/, '')
 }
 
 /** A complete code or a pairing link: ready to send. */
 export function inviteKind(value: string): 'code' | 'link' | null {
 	if (looksLikeLink(value)) return value.includes('pair#') ? 'link' : null
-	return value.replace('-', '').length === CODE_LENGTH ? 'code' : null
+	return CODE.test(value) ? 'code' : null
 }
 
 /**
@@ -53,6 +53,6 @@ export async function clipboardInvite(quiet: boolean): Promise<string | null> {
 	const text = await readClipboard(quiet)
 	// A long copied text that merely contains a code isn't an invite.
 	if (!text || text.length > 2000) return null
-	const value = formatInvite(text)
+	const value = formatInvite(text.trim())
 	return inviteKind(value) ? value : null
 }

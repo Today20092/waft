@@ -55,22 +55,32 @@ export function AddContactSheet({
 	const contacts = useContacts().data
 	const devices = contacts ?? []
 	const [invite, setInvite] = useState<InviteLink | null>(null)
+	const inviteRequest = useRef(0)
 	// Why the last invite failed (a browser waits for its relay and can time out); null while one is on its way.
 	const [inviteError, setInviteError] = useState<string | null>(null)
 	// Set when a fallback button opened a tab, so its focus doesn't vanish.
 	const [focusTab, setFocusTab] = useState(false)
 
 	const makeInvite = useCallback(() => {
+		const request = ++inviteRequest.current
 		setInviteError(null)
-		client.createInviteLink().then(setInvite, (e) => {
-			setInvite(null)
-			setInviteError(errorMessage(e))
-		})
+		client.createInviteLink().then(
+			(next) => {
+				if (request === inviteRequest.current) setInvite(next)
+			},
+			(e) => {
+				if (request !== inviteRequest.current) return
+				setInvite(null)
+				setInviteError(errorMessage(e))
+			}
+		)
 	}, [client])
 
 	// Joining needs the host window open; open it while the sheet is up.
 	useEffect(() => {
 		if (!open) {
+			inviteRequest.current++
+			setInvite(null)
 			known.current = null
 			setAdded(null)
 			return
@@ -122,28 +132,28 @@ export function AddContactSheet({
 						url={invite.url}
 						note={t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
 					/>
-					<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
-						<div className="flex items-center justify-between gap-3">
-							<div className="min-w-0">
-								<p className="text-muted-foreground text-xs">
-									{t('contacts.add.codeTitle')}
-								</p>
-								<p
-									className="font-mono text-2xl tracking-widest"
-									translate="no"
-								>
-									{invite.code}
-								</p>
+					{/* No code where it can't be found: a browser has no local network. */}
+					{invite.code && (
+						<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
+							<div className="flex items-center justify-between gap-3">
+								<div className="min-w-0">
+									<p className="text-muted-foreground text-xs">
+										{t('contacts.add.codeTitle')}
+									</p>
+									<p className="break-words font-mono text-xl" translate="no">
+										{invite.code}
+									</p>
+								</div>
+								<CopyButton
+									text={invite.code}
+									label={t('contacts.add.copyCode')}
+								/>
 							</div>
-							<CopyButton
-								text={invite.code}
-								label={t('contacts.add.copyCode')}
-							/>
-						</div>
-						<p className="text-muted-foreground text-xs">
-							{t('contacts.add.codeNote')}
-						</p>
-					</section>
+							<p className="text-muted-foreground text-xs">
+								{t('contacts.add.codeNote')}
+							</p>
+						</section>
+					)}
 				</>
 			) : inviteError ? (
 				<StatusNotice
@@ -214,7 +224,12 @@ export function AddContactSheet({
 									/>
 								)}
 								{tab === 'link' && (
-									<LinkTab onSent={() => onOpenChange(false)} />
+									<LinkTab
+										invite={invite}
+										error={inviteError}
+										retry={makeInvite}
+										onSent={() => onOpenChange(false)}
+									/>
 								)}
 							</motion.div>
 						</>
@@ -261,26 +276,22 @@ function AddTabs({
 }
 
 /** One-time 10-minute invite links; both sides confirm before pairing. */
-function LinkTab({ onSent }: { onSent: () => void }) {
+function LinkTab({
+	invite,
+	error,
+	retry,
+	onSent,
+}: {
+	invite: InviteLink | null
+	error: string | null
+	retry: () => void
+	onSent: () => void
+}) {
 	const { t } = useTranslation()
-	const [link, setLink] = useState<string | null>(null)
-	const [busy, setBusy] = useState(false)
+	// A second invite would invalidate the spoken code on the QR tab.
+	const [revealed, setRevealed] = useState(false)
+	const link = revealed && invite?.url
 	const client = useClient()
-
-	const create = async () => {
-		setBusy(true)
-		try {
-			setLink((await client.createInviteLink()).url)
-		} catch (error) {
-			toastManager.add({
-				title: t('contacts.failed'),
-				description: errorMessage(error),
-				type: 'error',
-			})
-		} finally {
-			setBusy(false)
-		}
-	}
 
 	// Throws to InviteField, which shows why under the field.
 	const accept = async (entered: string) => {
@@ -294,12 +305,33 @@ function LinkTab({ onSent }: { onSent: () => void }) {
 	return (
 		<>
 			{link ? (
-				<ShareLink url={link} note={t('contacts.add.linkNote')} />
+				<ShareLink
+					url={link}
+					note={t('contacts.add.linkNote')}
+					expiresAtMs={invite?.expiresAtMs}
+				/>
+			) : error ? (
+				<StatusNotice
+					tone="warning"
+					title={t('contacts.failed')}
+					action={
+						<Button
+							onClick={() => {
+								setRevealed(true)
+								retry()
+							}}
+						>
+							{t('contacts.add.retryCode')}
+						</Button>
+					}
+				>
+					{error}
+				</StatusNotice>
 			) : (
 				<Button
 					className="rounded-full"
-					disabled={busy}
-					onClick={() => void create()}
+					disabled={!invite}
+					onClick={() => setRevealed(true)}
 				>
 					{t('contacts.add.createLink')}
 				</Button>

@@ -1,10 +1,10 @@
 # 0019: An open, neutral peer-to-peer transfer protocol (`peerdrop`) alongside `waft/control/1`
 
-Status: accepted (2026-12-12).
+Status: superseded by ADR 0022 (2026-12-16). Accepted 2026-12-12.
 
 ## Context
 
-Waft already talks to LocalSend v2.2 (LAN) and Magic Wormhole v1 (short codes), and accepts bare `iroh-blobs` (`sendme`) tickets on receive (ADR 0009). Primary-source research ([p2p-transfer-protocols-landscape.md](../research/p2p-transfer-protocols-landscape.md)) found that no open, multi-app file-transfer protocol exists on iroh above pull-only `iroh-blobs` (`/iroh-bytes/4`): every iroh app with discovery, push offers, or pairing defines a private, incompatible ALPN — including Waft's `waft/control/1` (`crates/waft-core/src/wire.rs`).
+Waft already talks to LocalSend v2.2 (LAN) and Magic Wormhole v1 (short codes), and accepts bare `iroh-blobs` (`sendme`) tickets on receive (ADR 0009). Primary-source research ([p2p-transfer-protocols-landscape.md](../research/p2p-transfer-protocols-landscape.md)) found that no open, multi-app file-transfer protocol exists on iroh above pull-only `iroh-blobs` (`/iroh-bytes/4`): every iroh app with discovery, push offers, or pairing defines a private, incompatible ALPN — including Waft's `waft/control/1` (formerly `wire.rs`).
 
 Opening `waft/control/1` directly would tie third-party apps, CLIs, and embedded senders to Waft's internal product model (Contacts, My Devices, Synced rules, Drop folders, Sealed sends, Holders, and an `iroh-blobs` store) and create brand friction for independent apps. At the same time, people want to transfer files end-to-end across LAN and the internet — including from browsers and lightweight tools — without central servers or twenty incompatible apps.
 
@@ -12,7 +12,7 @@ Meanwhile, transport pipes like Tailscale's `tailcat` (Go/WireGuard/DERP + brows
 
 ## Decision
 
-Define and support **`peerdrop`** — a minimal, neutral, serverless peer-to-peer file-transfer protocol specified in [peerdrop-v1.md](../protocol/peerdrop-v1.md) — spoken by Waft alongside `waft/control/1`.
+Define and support **`peerdrop`** — a minimal, neutral, serverless peer-to-peer file-transfer protocol specified in [peerdrop-v1.md](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) — spoken by Waft alongside `waft/control/1`.
 
 1. **Two-layer, single-data-plane design:**
    - **Layer 1 (transport-agnostic wire protocol):** One bidirectional control stream (big-endian `u32` length-prefixed UTF-8 JSON, unknown fields ignored) plus raw unidirectional data streams for file bytes — no `iroh-blobs` store required. Supports files, directory trees, short UTF-8 text drops, selective accept, byte-offset resume that checks the whole file, a trailing BLAKE3 digest on every file so senders still stream in a single pass, both push (`Offer`) and pull (`Fetch`), and clean cancellation.

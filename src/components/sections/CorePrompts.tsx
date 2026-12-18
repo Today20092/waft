@@ -115,7 +115,8 @@ export function CorePrompts() {
 			<PairRequestSheet
 				request={{
 					who: {
-						name: pair.name,
+						// A code's device says no name until it's paired.
+						name: pair.name || t('contacts.request.unnamed'),
 						photo: pair.photo ?? undefined,
 						seed: pair.deviceId,
 					},

@@ -28,6 +28,13 @@ val keystoreProperties = Properties().apply {
 fun signingValue(name: String): String? =
     providers.environmentVariable(name).orNull?.ifEmpty { null } ?: keystoreProperties.getProperty(name)
 
+// Waft Dev (docs/android.md): WAFT_DEV=1 makes the debug build a second app, app.usewaft.android.dev,
+// that installs beside Waft with its own data, no push and no App Links. Never a release build.
+val waftDev = !providers.environmentVariable("WAFT_DEV").orNull.isNullOrEmpty()
+if (waftDev && gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }) {
+    throw GradleException("WAFT_DEV=1 builds Waft Dev, which is debug only: unset it for a release build.")
+}
+
 android {
     compileSdk = 37
     // Strips the native libraries and collects their symbols; keep it equal to the NDK in
@@ -36,11 +43,13 @@ android {
     namespace = "app.usewaft.android"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.usewaft.android"
+        // Tauri removes applicationIdSuffix during Android builds.
+        applicationId = if (waftDev) "app.usewaft.android.dev" else "app.usewaft.android"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        buildConfigField("boolean", "WAFT_DEV", "false")
     }
     signingConfigs {
         signingValue("WAFT_KEYSTORE_PATH")?.let { path ->
@@ -58,6 +67,9 @@ android {
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
+            if (waftDev) {
+                buildConfigField("boolean", "WAFT_DEV", "true")
+            }
         }
         getByName("release") {
             signingConfig = signingConfigs.findByName("release")
@@ -93,11 +105,15 @@ androidComponents {
     // its symbols is neither stripped nor given a symbol file.
     onVariants(selector().withBuildType("debug")) { variant ->
         variant.packaging.jniLibs.keepDebugSymbols.add("**/*.so")
+        if (waftDev) variant.sources.manifests.addStaticManifestFile("src/dev/AndroidManifest.xml")
     }
     onVariants { variant ->
         if (!playBundle) variant.sources.manifests.addStaticManifestFile("src/selfUpdate/AndroidManifest.xml")
     }
 }
+
+// google-services.json registers only app.usewaft.android, so Waft Dev builds without Firebase (no push).
+if (waftDev) tasks.matching { it.name.startsWith("process") && it.name.endsWith("DebugGoogleServices") }.configureEach { enabled = false }
 
 kotlin {
     compilerOptions {
