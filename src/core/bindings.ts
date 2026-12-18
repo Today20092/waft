@@ -199,12 +199,16 @@ export type AppTokenLink = AppTokenLink_Serialize | AppTokenLink_Deserialize;
 export type AppTokenLink_Deserialize = {
 	token: AppToken_Deserialize,
 	link: string,
+	/**  Same credential for apps that only understand v1 links. */
+	legacyLink: string,
 };
 
 /**  A new token, and the link that holds its secret. */
 export type AppTokenLink_Serialize = {
 	token: AppToken_Serialize,
 	link: string,
+	/**  Same credential for apps that only understand v1 links. */
+	legacyLink: string,
 };
 
 /**  A token, without its secret. */
@@ -300,7 +304,7 @@ export type Contact_Deserialize = {
 	 *  save folder. An accepted Drop folder's own place still wins.
 	 */
 	saveDir?: string | null,
-	/**  The `waft/control/1` level its profile gave; 0 for v0.10.0 and older. */
+	/**  The Waft protocol level its profile gave; 0 for v0.10.0 and older. */
 	protocol?: number,
 	/**  The app version its profile gave; `None` for v0.10.0 and older. */
 	appVersion?: string | null,
@@ -368,7 +372,7 @@ export type Contact_Serialize = {
 	 *  save folder. An accepted Drop folder's own place still wins.
 	 */
 	saveDir: string | null,
-	/**  The `waft/control/1` level its profile gave; 0 for v0.10.0 and older. */
+	/**  The Waft protocol level its profile gave; 0 for v0.10.0 and older. */
 	protocol: number,
 	/**  The app version its profile gave; `None` for v0.10.0 and older. */
 	appVersion: string | null,
@@ -1020,7 +1024,9 @@ export type IncomingOffer_Serialize = {
 
 /**
  *  A one-time invitation to pair with this device, valid for 10 minutes: a link
- *  (also shown as a QR code) and a short code to type in person.
+ *  (also shown as a QR code) and a short code to say in person, such as
+ *  `417-apple-river-stone` (PeerDrop's `x-pake-pair`). The code is empty where
+ *  this device takes none: a headless holder, or a browser.
  */
 export type InviteLink = {
 	url: string,
@@ -1490,6 +1496,10 @@ export type PairRequestId = string;
 export type PairRequest_Deserialize = {
 	id: PairRequestId,
 	deviceId: string,
+	/**
+	 *  Empty when this device joined by code: the other one says its name
+	 *  only once both confirmed.
+	 */
 	name: string,
 	photo?: string | null,
 	/**  The code both screens show; `None` when they redeemed an invite link. */
@@ -1510,6 +1520,10 @@ export type PairRequest_Deserialize = {
 export type PairRequest_Serialize = {
 	id: PairRequestId,
 	deviceId: string,
+	/**
+	 *  Empty when this device joined by code: the other one says its name
+	 *  only once both confirmed.
+	 */
 	name: string,
 	photo: string | null,
 	/**  The code both screens show; `None` when they redeemed an invite link. */

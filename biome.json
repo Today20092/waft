@@ -11,8 +11,6 @@
 			"**",
 			"!src/core/bindings.ts",
 			"!docs/brand",
-			"!docs/protocol/fixtures",
-			"!crates/peerdrop-cli/skill",
 			"!src-tauri/icons",
 			"!src-tauri/gen",
 			"!README.md",

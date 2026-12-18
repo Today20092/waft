@@ -19,6 +19,8 @@ Dependabot doesn't cover these crates, because two of them are vendored forks.
 
 Both forks are wired in by `[patch.crates-io]` in the root `Cargo.toml`.
 
+`waft-core` also takes the `peerdrop` library from [PeerDrop's repository](https://github.com/Today20092/peerdrop), pinned to a commit, and that library depends on iroh too. Both repositories keep one iroh version and the same `vendor/swarm-discovery`: move iroh there first, then move the pin here in the same PR as the iroh update, and copy its `vendor/swarm-discovery` if it changed.
+
 ## Recipe
 
 1. Bump the versions in `crates/waft-core/Cargo.toml` (`iroh-blobs` appears twice: native and

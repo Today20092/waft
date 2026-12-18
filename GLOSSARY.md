@@ -14,7 +14,7 @@
 
 **Devices map**: People's picture of My devices and contacts' devices, with each link marked direct, relay or offline (`Contact.route`).
 
-**Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005, `0005-pake-pairing.md`). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
+**Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key over PeerDrop v2 (`x-pake-pair` and `x-short-code`; ADR 0005, ADR 0022). Started by spoken code (on the same Wi-Fi), invite link or QR code (from anywhere), or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
 
 **Invite link**: a one-time, expiring link that starts Pairing with this device. Not the same as a Link share, which sends files.
 
@@ -24,7 +24,7 @@
 
 **LocalSend device**: a Nearby device running LocalSend. It can send and receive, never be paired; its offers always ask. In code: `NearbyApp::LocalSend`.
 
-**PeerDrop app**: a program that speaks PeerDrop, Waft's open protocol (ADR 0019, `docs/protocol/`). It is never paired. Without an app token it can only offer, from the local network, and always asks. In code: `NearbyApp::PeerDrop`.
+**PeerDrop app**: a program that speaks PeerDrop, the open protocol Waft speaks (ADR 0022, `docs/protocol/`). It is never paired. Without an app token it can only offer, from the local network, and always asks. In code: `NearbyApp::PeerDrop`.
 
 **App token**: what lets one program do one thing: send into one folder here, or fetch one file or folder. The owner makes it under Settings > App access and can remove it, which also stops what it is running. The program holds it as a link. In code: `AppToken`, `app_tokens.rs`.
 
@@ -40,7 +40,7 @@
 
 **Leg**: one Recipient's part of a send (or a receive's one sender). A Transfer to three Contacts runs three legs at once; their ends decide its outcome.
 
-**Carrier**: the protocol that moves one leg's bytes: iroh (Contacts, Nearby Waft devices, Links), PeerDrop, LocalSend or Magic Wormhole (ADR 0009). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
+**Carrier**: the protocol that moves one leg's bytes: PeerDrop (Contacts, Nearby Waft devices, Request links, Holders and other PeerDrop apps), iroh (Link shares and `sendme` tickets), LocalSend or Magic Wormhole (ADR 0009, ADR 0022). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 

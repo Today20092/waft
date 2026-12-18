@@ -3,10 +3,10 @@
 layout: ../layouts/ProseLayout.astro
 title: PeerDrop for developers
 description: Send files between programs, or between a program and Waft. No server, no account. A command for scripts and AI agents, a Rust library, and an open spec.
-updated: 13 December 2026
+updated: 17 December 2026
 ---
 
-PeerDrop is an open protocol that lets any program send files straight to another, or fetch them, with no server and no account. Scripts, AI agents, editor plugins and small servers can use it with each other, and with [Waft](/) from version 0.15.0. Neither side needs Waft.
+PeerDrop is an open protocol that lets any program send files straight to another, or fetch them, with no server and no account. Waft runs on PeerDrop v2 directly to talk to Waft and other PeerDrop apps, and still answers PeerDrop v1 for older PeerDrop apps. Scripts, AI agents, editor plugins and small servers can use PeerDrop with each other and with [Waft](/). Neither side needs Waft.
 
 Every file is encrypted on the way and checked when it arrives. The sender learns whether it was really saved, and a transfer that was cut off goes on without a second copy.
 
@@ -16,16 +16,16 @@ AI agents: this page is also [plain Markdown](/peerdrop.md).
 
 - **Move files from a script or a terminal:** [the `peerdrop` command](#install-the-command).
 - **Let an AI agent do it:** [the skill](#give-it-to-an-ai-agent) that comes with the command.
-- **Build it into a Rust program:** [the library](https://github.com/Today20092/waft/tree/main/crates/peerdrop).
-- **Write your own, in any language:** [the spec](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md) and [its test cases](#write-your-own).
-- **Report a problem:** [the issue tracker](https://github.com/Today20092/waft/issues).
+- **Build it into a Rust program:** [the library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop).
+- **Write your own, in any language:** [the PeerDrop v2 spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), [its extensions](#extensions) and [its test cases](#write-your-own).
+- **Report a problem:** [the issue tracker](https://github.com/Today20092/peerdrop/issues).
 
 ## Install the command
 
 You need [Rust](https://rustup.rs). Then:
 
 ```sh
-cargo install --locked --git https://github.com/Today20092/waft peerdrop-cli
+cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
 ```
 
 Every command prints one JSON object and exits when it knows how the transfer ended. Act on `ok`, `reason` and `next`: `next` holds the commands that go on from there.
@@ -128,7 +128,7 @@ peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 
 ## Give it to an AI agent
 
-The command carries a [skill](https://github.com/Today20092/waft/blob/main/crates/peerdrop-cli/skill/SKILL.md) that matches its version. Put it in your agent's folder of skills:
+The command carries a [skill](https://github.com/Today20092/peerdrop/blob/main/crates/peerdrop-cli/skill/SKILL.md) that matches its version. Put it in your agent's folder of skills:
 
 ```sh
 peerdrop skill --into ~/.claude/skills
@@ -138,19 +138,45 @@ Give the agent the name of a link file, not the link. The command refuses a secr
 
 ## Write your own
 
-[The spec](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md) is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
+[The PeerDrop v2 spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md) builds on [version 1](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) and is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
 
-- [The test cases](https://github.com/Today20092/waft/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/waft/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
-- [A small Python version](https://github.com/Today20092/waft/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
+- [The test cases](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
+- [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
+
+## Extensions
+
+Waft adds two groups of extensions on top of PeerDrop v2 core. Both sides list the extensions they support during `hello`, so any program that does not list an extension still sends and receives files normally.
+
+### Open extensions
+
+Any PeerDrop v2 app can implement these from their specs:
+
+- **`x-pake-pair` and `x-short-code`:** device pairing from the [PeerDrop v2 spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), turned on in Waft. Pair with an invite link, QR code or spoken code. Spoken pairing codes work on the same Wi-Fi; invite links and QR codes work from anywhere.
+- **[`x-text`](https://github.com/Today20092/waft/blob/main/docs/protocol/x-text.md):** send short text ahead of its file, so the receiver shows the words ready to copy.
+- **[`x-drop-folder`](https://github.com/Today20092/waft/blob/main/docs/protocol/x-drop-folder.md):** name a watched Drop folder, so the receiver can take its future sends without asking each time.
+- **[`x-hold`](https://github.com/Today20092/waft/blob/main/docs/protocol/x-hold.md):** hand a sealed send to an always-on holder, such as `waft-holder`, to deliver when the recipient comes back online. The holder cannot read the files or names.
+
+### Waft extensions (`x-waft-*`)
+
+Waft-only extensions run between Waft devices on a persistent PeerDrop v2 session. Other PeerDrop apps ignore them and transfer files normally.
+
+- **`x-waft-profile`:** carries device name, face, discoverability and push wake-up IDs.
+- **My devices sync (`x-waft-*`):** keeps your device group, contacts, rules and faces in step.
+- **`x-waft-taken`:** withdraws extra offers when one of a person's devices accepts a send.
 
 ## What works today
 
 - **The command and the Rust library:** Windows, macOS and Linux.
-- **Waft on a computer or Android:** sends and receives, by link or on the same network, and lets programs in through App access. The Android app has been tested on an emulator, not yet on a phone.
-- **Waft in a browser:** opens a program's link to send or receive. It has no App access and can't find programs on the network. Large files are slow, because a browser always goes through a relay.
+- **Waft on a computer or Android:** sends and receives over PeerDrop v2, by link or on the same network, and lets programs in through **Settings > App access**.
+- **Waft in a browser:** sends, receives and pairs over PeerDrop v2 by link. It has no App access and cannot find devices or programs on the local network. Large files are slow, because a browser always goes through a relay.
 - **iPhone:** there is no app yet.
 
-Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).
+### Compatibility and updating
+
+- **PeerDrop v2 and v1:** Waft speaks PeerDrop v2 (`/peerdrop/2`) to Waft and other PeerDrop v2 apps, and still answers PeerDrop v1 (`/peerdrop/1`) for older PeerDrop programs. Version 1 is frozen. Programs built on the draft (version 0) cannot connect. [How to update one](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).
+- **Older Waft versions:** Waft on PeerDrop v2 replaces Waft's old private protocol (`waft/control/1`). Older Waft versions (0.15.0 and earlier) need to update before they can send to or pair with a PeerDrop v2 Waft. When an older Waft connects, Waft asks it to update.
+- **Existing Waft data:** when you update an existing install, your Contacts, My devices, History, Drop folders, rules and held sends carry over automatically on first launch.
+- **Pairing reach:** spoken pairing codes (a number and three words) work on the same Wi-Fi. Invite links and QR codes work from anywhere.
 
 ## Without PeerDrop
 

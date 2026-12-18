@@ -35,6 +35,7 @@ pub fn attach(app: AppHandle, core: Arc<Core>, platform: Arc<AppPlatform>) {
     let _ = PLATFORM.set(platform);
     let _ = CORE.set(core.clone());
     core.set_in_view(FOREGROUND.load(Ordering::Relaxed));
+    core.set_backgrounded(STOPPED.load(Ordering::Relaxed));
 }
 
 fn plugin() -> waft_core::Result<&'static PluginHandle<Wry>> {
@@ -661,6 +662,21 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeLinkOpened(
 /// Whether the app is on screen, from `WaftPlugin`'s resume and pause
 /// (tao reports neither visibility nor focus on Android).
 static FOREGROUND: AtomicBool = AtomicBool::new(false);
+
+// An Android permission dialog pauses the activity but does not stop it.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_MainActivity_nativeBackgrounded(
+    _env: JNIEnv,
+    _this: JObject,
+    stopped: jni::sys::jboolean,
+) {
+    STOPPED.store(stopped != 0, Ordering::Relaxed);
+    if let Some(core) = CORE.get() {
+        core.set_backgrounded(stopped != 0);
+    }
+}
 
 /// Called by `WaftPlugin` when the app comes on screen or leaves it.
 #[unsafe(no_mangle)]

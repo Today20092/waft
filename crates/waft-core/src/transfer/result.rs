@@ -3,7 +3,7 @@
 //! notifications count and word these (`src/i18n/outcome.ts`,
 //! `notification_text.rs`), so none of them decides success again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -129,24 +129,6 @@ pub(crate) fn tally_items(offered: u32, accepted: &[u32], reports: &[ItemEnd]) -
         }
     }
     tally
-}
-
-/// The items a receiver that took all `offered` says failed, counted as
-/// [`tally_items`] does.
-pub(super) fn failed_items(offered: u32, reports: &[ItemEnd]) -> Vec<u32> {
-    if reports.iter().any(|r| r.item >= offered) {
-        return Vec::new();
-    }
-    let mut ends: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
-    for r in reports {
-        let (times, saved) = ends.entry(r.item).or_default();
-        *times += 1;
-        *saved |= r.saved;
-    }
-    (ends.into_iter())
-        .filter(|(_, end)| *end == (1, false))
-        .map(|(item, _)| item)
-        .collect()
 }
 
 impl From<ItemTally> for RecipientResult {
@@ -339,8 +321,6 @@ mod tests {
             }
         );
         assert_eq!(RecipientResult::from(tally).delivery, Delivery::Partial);
-        assert_eq!(failed_items(10, &ends(0..7, &[7])), [7]);
-        assert!(failed_items(10, &ends(0..7, &[6, 12])).is_empty());
     }
 
     #[test]

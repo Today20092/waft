@@ -3484,7 +3484,8 @@ export const flows: Flow[] = [
 					<SheetPreview title="Give this link to the app" behind={sendIdle}>
 						<AppLink
 							name="Backup script"
-							link="peerdrop://v1/ae58ff8833241ac8?m=push#t=sample"
+							link="peerdrop://v2/ae58ff8833241ac8?m=push#t=sample"
+							legacyLink="peerdrop://v1/ae58ff8833241ac8?m=push#t=sample"
 						/>
 						{P('Done')}
 					</SheetPreview>

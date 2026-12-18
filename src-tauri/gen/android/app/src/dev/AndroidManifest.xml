@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into Waft Dev only (WAFT_DEV=1, app/build.gradle.kts): its own name, and no
+     usewaft.app App Links, which stay with the real app. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:label="Waft Dev"
+        tools:replace="android:label">
+        <activity
+            android:name="app.usewaft.android.MainActivity"
+            android:label="Waft Dev"
+            tools:replace="android:label">
+            <intent-filter android:autoVerify="true" tools:node="remove">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="usewaft.app" android:path="/receive" />
+                <data android:path="/pair" />
+                <data android:path="/request" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

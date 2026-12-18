@@ -11,9 +11,9 @@ use iroh::EndpointId;
 use super::{Consent, OfferSender, OfferSlot, ReceiveSink, SaveFolderMissing};
 use crate::Inner;
 use crate::contacts::{Contact, ContactId, ContactKind};
+use crate::drop_folder::DropTag;
 use crate::event::CoreEvent;
 use crate::settings::Discoverability;
-use crate::wire::{DropTag, OfferMsg};
 
 /// Who the device offering is to this one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,12 +132,6 @@ pub(super) fn gate(f: &Facts) -> Gate {
     }
 }
 
-/// Whether a direct offer's sealed header may stand: it must be the sender's
-/// own. A held send's signer was checked by [`gate`].
-pub(super) fn sealed_by_sender(from: From, sealed_by_peer: Option<bool>) -> bool {
-    from == From::Signer || sealed_by_peer != Some(false)
-}
-
 /// A Drop folder a sender named with its offer (#159).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DropFolder {
@@ -223,8 +217,15 @@ pub(super) fn save_in(
 }
 
 impl Inner {
-    /// Gathers the facts about `offer` from `peer` and decides with [`gate`].
-    pub(super) fn gate_offer(&self, peer: EndpointId, offer: &OfferMsg) -> Gate {
+    pub(super) fn gate_delivery(
+        &self,
+        peer: EndpointId,
+        held: bool,
+        request: Option<&str>,
+        target: Option<&String>,
+        header: Option<&crate::seal::Sealed>,
+        root: &str,
+    ) -> Gate {
         let contact = |id: &EndpointId| self.contacts.get(&ContactId(id.to_string()));
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
         let peer_is = match contact(&peer) {
@@ -233,14 +234,14 @@ impl Inner {
             None if visible && self.nearby.lists(peer) => Peer::Listed,
             None => Peer::Stranger,
         };
-        let link = match offer.request.as_deref() {
-            _ if offer.held => Link::None,
+        let link = match request {
+            _ if held => Link::None,
             None => Link::None,
-            Some(t) if self.transfers.request_open(t) => Link::Open,
+            Some(t) if self.request_open(t) => Link::Open,
             Some(_) => Link::Stale,
         };
         let me = self.node.device_id();
-        let for_device = match &offer.for_device {
+        let for_device = match target {
             None => ForDevice::Me,
             Some(t) if *t != me && self.group.is_member(t) => {
                 // Its name now; the group keeps the one it joined with.
@@ -255,13 +256,13 @@ impl Inner {
             Some(_) => ForDevice::Foreign,
         };
         let secret = self.node.endpoint.secret_key();
-        let signer = match offer.sealed.as_deref() {
-            _ if !offer.held => Signer::NotHeld,
+        let signer = match header {
+            _ if !held => Signer::NotHeld,
             None => Signer::Unreadable,
             Some(sealed) => match crate::seal::open(secret, sealed) {
                 Err(e) if crate::seal::outdated(&e) => Signer::Outdated,
                 Err(_) => Signer::Unreadable,
-                Ok(o) if offer.root.parse().ok() != Some(o.root) => Signer::Unreadable,
+                Ok(o) if root.parse().ok() != Some(o.root) => Signer::Unreadable,
                 Ok(o) => match contact(&o.sender) {
                     Some(c) if c.blocked => Signer::Blocked,
                     Some(_) => Signer::Contact,
@@ -271,7 +272,7 @@ impl Inner {
         };
         gate(&Facts {
             peer: peer_is,
-            held: offer.held,
+            held,
             link,
             for_device,
             signer,
@@ -457,15 +458,6 @@ mod tests {
             ..held(Peer::Stranger, Signer::Contact, ForDevice::Me)
         };
         assert_eq!(gate(&linked), open(From::Signer, false, None));
-    }
-
-    #[test]
-    fn a_direct_sealed_send_must_be_the_senders_own() {
-        assert!(sealed_by_sender(From::Contact, None));
-        assert!(sealed_by_sender(From::Contact, Some(true)));
-        assert!(!sealed_by_sender(From::Contact, Some(false)));
-        assert!(!sealed_by_sender(From::Nearby, Some(false)));
-        assert!(sealed_by_sender(From::Signer, Some(false)));
     }
 
     fn rules(contact: Option<ContactKind>) -> Rules {

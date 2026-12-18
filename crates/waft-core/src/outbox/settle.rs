@@ -3,8 +3,8 @@
 
 use super::{OutboxEntry, OutboxId, OutboxState, PendingCancel};
 use crate::error::CoreError;
+use crate::held::{HeldOutcome, Receipt};
 use crate::transfer::TransferOutcome;
-use crate::wire::{HeldOutcome, Receipt};
 
 /// A holder's word (or the recipient's own receipt) that a held send ended.
 pub(crate) struct Word<'a> {

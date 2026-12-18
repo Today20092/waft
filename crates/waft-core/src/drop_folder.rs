@@ -25,9 +25,43 @@ use crate::contacts::{Contact, ContactId};
 use crate::event::{CoreEvent, EventBus};
 use crate::outbox::OutboxEntry;
 use crate::platform::{Storage, load_json, lock, save_json};
+use crate::text;
 use crate::transfer::{ReceiveSink, TransferId};
-use crate::wire::DropTag;
 use crate::{CoreError, DeviceKind, Inner, Result};
+
+/// Which Drop folder a send comes from: its stable id and its name, shown in
+/// "Sara wants to keep sending you files from Scans". Cleaned when received.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "UncheckedDropTag")]
+pub(crate) struct DropTag {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+struct UncheckedDropTag {
+    id: String,
+    name: String,
+}
+
+impl From<UncheckedDropTag> for DropTag {
+    fn from(raw: UncheckedDropTag) -> Self {
+        let name = text::clean_name(&raw.name);
+        Self {
+            id: raw
+                .id
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .take(64)
+                .collect(),
+            name: if name.is_empty() {
+                "Drop folder".into()
+            } else {
+                name
+            },
+        }
+    }
+}
 
 const KEY: &str = "drop_folders";
 const SENT_KEY: &str = "drop_folders_sent";

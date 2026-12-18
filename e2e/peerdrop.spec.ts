@@ -75,9 +75,14 @@ async function open(page: Page, path: string) {
 		}
 	})
 	await page.goto(path)
-	const cdp = await page.context().newCDPSession(page)
+	// Firefox exposes the WASM memory but not Chromium's heap profiler.
+	const cdp =
+		test.info().project.use.browserName === 'firefox'
+			? undefined
+			: await page.context().newCDPSession(page)
 	let peak = 0
 	const timer = setInterval(async () => {
+		if (!cdp) return
 		// Array buffers live outside the JS heap, so they are counted too.
 		const heap = await cdp
 			.send('Runtime.getHeapUsage')
@@ -95,12 +100,18 @@ async function open(page: Page, path: string) {
 				(window as { wasmMemory?: WebAssembly.Memory }).wasmMemory?.buffer
 					.byteLength ?? 0
 		)
-		return { wasmMB: Math.round(wasm / 1e6), pageMB: Math.round(peak / 1e6) }
+		return {
+			wasmMB: Math.round(wasm / 1e6),
+			pageMB: cdp ? Math.round(peak / 1e6) : null,
+		}
 	}
 }
 
 /** The core's memory never grows with the file. */
-function bounded(memory: { wasmMB: number; pageMB: number }, way: string) {
+function bounded(
+	memory: { wasmMB: number; pageMB: number | null },
+	way: string
+) {
 	console.log(`${way} ${MB} MB: ${JSON.stringify(memory)}`)
 	test.info().annotations.push({
 		type: way,
@@ -115,8 +126,26 @@ test('a browser sends a file to a PeerDrop program', async ({ page }) => {
 	const memory = await open(page, '/receive')
 	await page.getByRole('textbox', { name: 'Link or code' }).fill(to)
 	await page.getByRole('button', { name: 'Choose files to send' }).click()
-	const chooser = page.waitForEvent('filechooser')
 	const sheet = page.getByRole('dialog', { name: /^Send to/ })
+	if (test.info().project.use.browserName === 'firefox') {
+		// Playwright's Firefox picker fires cancel before setFiles delivers change.
+		await page.evaluate(() => {
+			const click = HTMLInputElement.prototype.click
+			HTMLInputElement.prototype.click = function () {
+				HTMLInputElement.prototype.click = click
+				this.addEventListener(
+					'cancel',
+					(event) => event.stopImmediatePropagation(),
+					{
+						capture: true,
+						once: true,
+					}
+				)
+				click.call(this)
+			}
+		})
+	}
+	const chooser = page.waitForEvent('filechooser')
 	await sheet.getByRole('button', { name: 'Files', exact: true }).click()
 	await (await chooser).setFiles(at('big.bin'))
 	// It goes by itself after the seconds Undo stays on screen.

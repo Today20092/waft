@@ -56,5 +56,17 @@ run(bindgen, [
 	'public/wasm',
 	join(targetDir, target, dev ? 'debug' : 'release', 'waft_web.wasm'),
 ])
+// Optimize after bindgen so the pass sees only the exports the browser uses.
+if (!dev) {
+	const wasm = 'public/wasm/waft_web_bg.wasm'
+	run(process.execPath, [
+		'node_modules/binaryen/bin/wasm-opt',
+		'--all-features',
+		'-Oz',
+		wasm,
+		'-o',
+		wasm,
+	])
+}
 // pnpm bench measures only a release build.
 writeFileSync('public/wasm/profile.txt', dev ? 'dev' : 'release')

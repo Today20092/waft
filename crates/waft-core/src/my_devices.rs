@@ -11,17 +11,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::contacts::{Contact, ContactId, ContactKind, Contacts};
-use crate::control::Dial;
 use crate::error::{CoreError, Result};
+use crate::held::HeldOutcome;
 use crate::history::{now_ms, peer_ms};
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::wire::{self, Reply, Request};
 use crate::{DeviceKind, Inner, net, text};
+
+pub(crate) mod x_waft;
+use x_waft::{Reply, Request};
 
 const KEY: &str = "my_devices";
 /// Set once this device has left a group: it still shares its (empty) list.
@@ -371,13 +372,13 @@ impl Inner {
         }
         // This device was removed: what it holds for the group goes.
         if self.group.entries().is_empty() {
-            let removed = Some(wire::HeldOutcome::Removed);
+            let removed = Some(HeldOutcome::Removed);
             self.held.end_soon(crate::held::Which::MyDevices, removed);
         }
         // A device removed from the group: what this device holds for it goes.
         for entry in self.group.entries() {
             if !entry.member && changed.contains(&entry.id) {
-                let removed = Some(wire::HeldOutcome::Removed);
+                let removed = Some(HeldOutcome::Removed);
                 self.held
                     .end_soon(crate::held::Which::Device(&entry.id), removed);
             }
@@ -512,9 +513,39 @@ impl Inner {
         }
     }
 
-    /// [`Inner::call`] to an online contact.
-    pub(crate) async fn call_contact(&self, id: &ContactId, request: &Request) -> Result<Reply> {
-        self.call(net::parse_id(&id.0)?, Dial::Live, request).await
+    /// Asks an online contact over its PeerDrop presence link (ADR 0022).
+    pub(crate) async fn call_contact(
+        self: &Arc<Self>,
+        id: &ContactId,
+        request: &Request,
+    ) -> Result<Reply> {
+        let peer = net::parse_id(&id.0)?;
+        let Some(presence) = self.contacts.presence(peer) else {
+            return Err(CoreError::network("offline"));
+        };
+        let Some((kind, body)) = x_waft::message(request) else {
+            return Ok(Reply::Unsupported);
+        };
+        if !presence.session().negotiated().has(kind) {
+            return Ok(Reply::Unsupported);
+        }
+        x_waft::call(presence.session(), kind, body).await
+    }
+
+    /// Answers an `x-waft-…` message of My devices from `peer`; `None` refuses.
+    pub(crate) fn on_x_waft(
+        self: &Arc<Self>,
+        peer: &str,
+        kind: &str,
+        body: serde_json::Map<String, serde_json::Value>,
+        parts: &Mutex<x_waft::Parts>,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let contact = (self.contacts.get(&ContactId(peer.into()))).filter(|c| !c.blocked)?;
+        if kind == x_waft::X_WAFT_PART {
+            return lock(parts).add(&body).map(|()| serde_json::Map::new());
+        }
+        let body = lock(parts).body(body)?;
+        x_waft::answer(&self.answer(&contact, x_waft::request(kind, body)?))
     }
 
     /// Sends in the background; an offline device hears on its next connect.
@@ -545,25 +576,6 @@ impl Inner {
                 n0_future::time::sleep(wait).await;
             }
         });
-    }
-
-    /// Answers the My devices requests (see [`Request`]).
-    pub(crate) async fn on_my_devices(
-        self: &Arc<Self>,
-        conn: Connection,
-        request: Request,
-        mut send: SendStream,
-        _recv: RecvStream,
-    ) {
-        let peer = conn.remote_id();
-        let id = ContactId(peer.to_string());
-        let reply = match self.contacts.get(&id) {
-            Some(contact) if !contact.blocked => self.answer(&contact, request),
-            _ => Reply::Refused,
-        };
-        if wire::write(&mut send, &reply).await.is_ok() {
-            let _ = send.finish();
-        }
     }
 
     fn answer(self: &Arc<Self>, contact: &Contact, request: Request) -> Reply {

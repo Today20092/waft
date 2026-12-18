@@ -66,7 +66,7 @@ pub(crate) struct KeptReceives {
     storage: Arc<dyn Storage>,
     all: Mutex<Vec<Kept>>,
     /// Content and folder of the receives working on a record now.
-    live: Mutex<Vec<(String, Option<String>)>>,
+    live: Arc<Mutex<Vec<PartKey>>>,
 }
 
 impl KeptReceives {
@@ -75,21 +75,24 @@ impl KeptReceives {
         Self {
             storage,
             all: Mutex::new(all),
-            live: Mutex::default(),
+            live: Arc::default(),
         }
     }
 
     /// Makes this receive the only one that records or carries on `root` in
     /// `folder`, or `None` while another one does: two appending to one part
     /// would mix their bytes.
-    pub(crate) fn claim(&self, root: Hash, folder: Option<String>) -> Option<Claim<'_>> {
+    pub(crate) fn claim(&self, root: Hash, folder: Option<String>) -> Option<Claim> {
         let key = (root.to_string(), folder);
         let mut live = lock(&self.live);
         if live.contains(&key) {
             return None;
         }
         live.push(key.clone());
-        Some(Claim { all: self, key })
+        Some(Claim {
+            live: self.live.clone(),
+            key,
+        })
     }
 
     pub(crate) fn find(&self, root: Hash, folder: Option<&str>) -> Option<Kept> {
@@ -144,15 +147,17 @@ impl KeptReceives {
     }
 }
 
-/// One receive's hold on a record, given up when dropped.
-pub(crate) struct Claim<'a> {
-    all: &'a KeptReceives,
-    key: (String, Option<String>),
+type PartKey = (String, Option<String>);
+
+/// A PeerDrop writer may outlive the callback which claimed the part.
+pub(crate) struct Claim {
+    live: Arc<Mutex<Vec<PartKey>>>,
+    key: PartKey,
 }
 
-impl Drop for Claim<'_> {
+impl Drop for Claim {
     fn drop(&mut self) {
-        lock(&self.all.live).retain(|k| k != &self.key);
+        lock(&self.live).retain(|k| k != &self.key);
     }
 }
 
@@ -272,7 +277,7 @@ pub(crate) struct StreamedReceive<'a> {
     folder: Option<String>,
     key: Option<ContentKey>,
     /// Only a sink that keeps parts, and one receive at a time, records.
-    claim: Option<Claim<'a>>,
+    claim: Option<Claim>,
     keeping: Option<Keeping<'a>>,
     /// Where the cut-off file carries on, once [`Self::reopen`] opened it.
     resumed: Option<Resumed>,

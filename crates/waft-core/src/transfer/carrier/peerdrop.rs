@@ -1,10 +1,11 @@
-//! The PeerDrop adapter (ADR 0019): files to and from apps that aren't Waft,
-//! over `crates/peerdrop`. That crate owns the protocol; this decides who may
-//! send or fetch, and turns its reports into Transfer's.
+//! The PeerDrop adapter (ADR 0022): files to and from apps that aren't Waft,
+//! over the `peerdrop` library (`Today20092/peerdrop`). It speaks v2, and v1
+//! to a peer that only has that. The library owns the protocol; this decides
+//! who may send or fetch, and turns its reports into Transfer's.
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
@@ -13,13 +14,14 @@ use ::iroh::protocol::{AcceptError, ProtocolHandler};
 use ::iroh::{EndpointAddr, EndpointId};
 use n0_future::boxed::BoxFuture;
 use n0_future::time::timeout;
-use peerdrop::link::{Link, Mode};
+use peerdrop::link::{BadLink, Link, Mode};
 use peerdrop::state::State;
 use peerdrop::token::{Grant, Policy, Secret, Token};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile, Status};
 use peerdrop::{
-    Accepted, Canceller, Destination, Event, Events, Host, Incoming, ItemWriter, Outgoing,
-    ReceiveReport, SendEnd, SendOptions, SendReport, Session, Source, SourceReader,
+    Accepted, Answer, Canceller, Destination, Event, Events, FetchOptions, Host, Incoming, Intent,
+    ItemWriter, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, Source,
+    SourceReader, v2,
 };
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -33,6 +35,7 @@ use crate::platform::{DeviceKind, FileSink, ItemData, lock};
 use crate::settings::Discoverability;
 use crate::transfer::content::SourceFile;
 use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
+use crate::transfer::kept::{Claim, Kept};
 use crate::transfer::target::Target;
 use crate::transfer::{
     CONNECT_TIMEOUT, Consent, Content, Direction, ItemSource, ItemSummary, ItemTally, OfferSender,
@@ -42,6 +45,16 @@ use crate::transfer::{
 };
 use crate::{Inner, net};
 
+#[cfg(not(target_family = "wasm"))]
+mod folder;
+mod holding;
+mod waft;
+
+#[cfg(not(target_family = "wasm"))]
+use folder::WaftFolder;
+
+pub(crate) use waft::WAFT_EXPERIMENTS;
+
 /// How Waft names itself to other apps.
 pub(crate) const APP: &str = "Waft";
 
@@ -49,6 +62,8 @@ pub(crate) const APP: &str = "Waft";
 pub(in crate::transfer) struct Peer {
     addr: EndpointAddr,
     token: Option<Secret>,
+    /// It speaks PeerDrop v2; else only v1.
+    v2: bool,
 }
 
 impl Peer {
@@ -56,7 +71,7 @@ impl Peer {
         self.addr.id
     }
 
-    fn of(link: Link) -> Result<Self> {
+    fn of(link: Link, v2: bool) -> Result<Self> {
         let damaged = || CoreError::invalid("that PeerDrop link is damaged");
         let mut addr = EndpointAddr::new(link.peer.parse().map_err(|_| damaged())?);
         for relay in &link.relays {
@@ -65,9 +80,12 @@ impl Peer {
         for ip in link.addrs {
             addr = addr.with_ip_addr(ip);
         }
+        // shortcut: a v2 link's host names (`h=`) are left out, as Waft never
+        // looks names up; resolve them once an app gives out such links.
         Ok(Self {
             addr,
             token: link.token,
+            v2,
         })
     }
 }
@@ -77,15 +95,60 @@ pub(in crate::transfer) fn is_link(text: &str) -> bool {
     text.trim().starts_with("peerdrop://")
 }
 
+/// A link of either version, and whether it is v2's.
+fn parse_link(text: &str) -> Result<(Link, bool)> {
+    let read = match Link::parse(text) {
+        Err(BadLink::Version) => v2::link::parse(text).map(|link| (link, true)),
+        read => read.map(|link| (link, false)),
+    };
+    read.map_err(|e| CoreError::invalid(e.to_string()))
+}
+
 /// Who the link to send to names.
 pub(in crate::transfer) fn push_link(text: &str) -> Result<Peer> {
-    match Link::parse(text).map_err(|e| CoreError::invalid(e.to_string()))? {
-        link if link.mode == Mode::Push => Peer::of(link),
+    match parse_link(text)? {
+        (link, v2) if link.mode == Mode::Push => Peer::of(link, v2),
         _ => Err(CoreError::invalid("that link is to receive from")),
     }
 }
 
-fn profile(inner: &Inner) -> Profile {
+/// A connection with a PeerDrop app, greeted, in the version they share.
+enum Greeted {
+    // Boxed: both are large, and far apart in size.
+    V1(Box<Session>),
+    V2(Box<v2::Session>),
+}
+
+impl Greeted {
+    async fn send(
+        self,
+        items: Vec<Outgoing>,
+        token: Option<&Secret>,
+        options: SendOptions,
+    ) -> std::result::Result<SendReport, peerdrop::Error> {
+        match self {
+            Self::V1(session) => (*session).send(items, token, options).await,
+            Self::V2(session) => (*session).send(items, token, options).await,
+        }
+    }
+
+    async fn check(&mut self, id: &str) -> std::result::Result<Answer, peerdrop::Error> {
+        match self {
+            Self::V1(session) => session.check(id).await,
+            Self::V2(session) => session.check(id).await,
+        }
+    }
+
+    fn close(self) {
+        match self {
+            Self::V1(session) => (*session).close(),
+            Self::V2(session) => (*session).close(),
+        }
+    }
+}
+
+/// How this device shows itself to PeerDrop peers.
+pub(crate) fn profile(inner: &Inner) -> Profile {
     use peerdrop::wire::DeviceKind as Kind;
     Profile {
         app: APP.into(),
@@ -104,32 +167,47 @@ fn profile(inner: &Inner) -> Profile {
 impl Inner {
     pub(in crate::transfer) fn peerdrop_nearby(&self, device_id: &str) -> Result<Peer> {
         let id = peerdrop_id(device_id).ok_or_else(|| CoreError::not_found("nearby device"))?;
-        let known = self.nearby.peerdrop_addr(device_id);
+        let (addr, v2) = match self.nearby.peerdrop_addr(device_id) {
+            Some((addr, v2)) => (addr, v2),
+            None => (EndpointAddr::new(net::parse_id(id)?), true),
+        };
         Ok(Peer {
-            addr: known.unwrap_or(EndpointAddr::new(net::parse_id(id)?)),
+            addr,
             token: None,
+            v2,
         })
     }
 
-    async fn peerdrop_session(&self, peer: &Peer) -> Result<(Session, Connection)> {
+    async fn peerdrop_connect(&self, peer: &Peer) -> Result<Connection> {
         let options = ::iroh::endpoint::ConnectOptions::new()
             .with_transport_config(net::peerdrop_transport());
         let endpoint = &self.node.endpoint;
+        let alpn = if peer.v2 { v2::ALPN } else { peerdrop::ALPN };
         let connecting = async {
             endpoint
-                .connect_with_opts(peer.addr.clone(), peerdrop::ALPN, options)
+                .connect_with_opts(peer.addr.clone(), alpn, options)
                 .await
                 .map_err(CoreError::network)?
                 .await
                 .map_err(CoreError::network)
         };
-        let conn = timeout(CONNECT_TIMEOUT, connecting)
+        timeout(CONNECT_TIMEOUT, connecting)
             .await
-            .map_err(|_| CoreError::network("the device didn't answer"))??;
-        let opened = Session::open(conn.clone(), self.node.device_id()).await;
-        let mut session = opened.map_err(error)?;
-        session.greet(&profile(self)).await.map_err(error)?;
-        Ok((session, conn))
+            .map_err(|_| CoreError::network("the device didn't answer"))?
+    }
+
+    async fn peerdrop_session(&self, peer: &Peer) -> Result<(Greeted, Connection)> {
+        let conn = self.peerdrop_connect(peer).await?;
+        let (me, us) = (self.node.device_id(), profile(self));
+        let greeted = if peer.v2 {
+            let opened = v2::Session::open(conn.clone(), me, Some(&us)).await;
+            Greeted::V2(Box::new(opened.map_err(error)?))
+        } else {
+            let mut session = Session::open(conn.clone(), me).await.map_err(error)?;
+            session.greet(&us).await.map_err(error)?;
+            Greeted::V1(Box::new(session))
+        };
+        Ok((greeted, conn))
     }
 
     /// Sends `content` to a PeerDrop app, streaming each file from where it is.
@@ -141,27 +219,65 @@ impl Inner {
         cancel: &watch::Receiver<bool>,
         report: &Reporter,
     ) -> Ended {
-        report.report(Step::Connecting);
-        let opened = async {
-            let files = self.list_files(&content.sources).await?;
-            Ok::<_, End>((files, self.peerdrop_session(&peer).await?))
+        let files = match &content.files {
+            Some(files) => files.clone(),
+            None => {
+                until_cancelled(cancel.clone(), async {
+                    Ok(self.list_files(&content.sources).await?)
+                })
+                .await?
+            }
         };
-        let (files, (session, conn)) = until_cancelled(cancel.clone(), opened).await?;
         self.history.remember_files(id, files.len());
         let items = item_of_each(files.iter().map(|f| f.name.as_str()));
-        report.report(Step::Waiting);
-        let canceller = Canceller::default();
-        let options = SendOptions {
-            // Its attempts share it, so a receiver never saves one twice.
-            delivery_id: Some((content.delivery.clone()).unwrap_or_else(|| id.0.clone())),
-            cancel: canceller.token(),
-            events: events(report.clone(), content.total),
-            ..SendOptions::default()
-        };
-        let outgoing = self.outgoing(files);
-        let sending = session.send(outgoing, peer.token.as_ref(), options);
-        let ended = self.with_route(&conn, report, canceller, cancel, sending);
-        sent(&ended.await.map_err(error)?, &items, report)
+        let (outgoing, changed) = self.outgoing_checked(files);
+        loop {
+            let (session, conn) = self.connect_in_view(&peer, cancel, report).await?;
+            report.report(Step::Waiting);
+            let canceller = Canceller::default();
+            let options = SendOptions {
+                // Its attempts share it, so a receiver never saves one twice.
+                delivery_id: Some((content.delivery.clone()).unwrap_or_else(|| id.0.clone())),
+                cancel: canceller.token(),
+                events: events(report.clone(), content.total),
+                ..SendOptions::default()
+            };
+            let sending = session.send(outgoing.clone(), peer.token.as_ref(), options);
+            let (result, paused) = self
+                .with_route(&conn, report, canceller, cancel, peer.v2, sending)
+                .await;
+            if paused
+                && (matches!(&result, Err(peerdrop::Error::Paused))
+                    || result
+                        .as_ref()
+                        .is_ok_and(|r| r.items.iter().any(|i| i.end == SendEnd::Paused)))
+            {
+                continue;
+            }
+            let ended = sent(&result.map_err(error)?.into(), &items, report);
+            if changed.load(Ordering::SeqCst) && matches!(ended, Err(End::Failed(_))) {
+                return Err(End::Failed(CoreError::invalid(
+                    "a file changed while it was being sent — send it again",
+                )));
+            }
+            return ended;
+        }
+    }
+
+    async fn connect_in_view(
+        &self,
+        peer: &Peer,
+        cancel: &watch::Receiver<bool>,
+        report: &Reporter,
+    ) -> Ended<(Greeted, Connection)> {
+        until_cancelled(cancel.clone(), async {
+            if peer.v2 {
+                let _ = self.backgrounded.subscribe().wait_for(|away| !*away).await;
+            }
+            report.report(Step::Connecting);
+            Ok(self.peerdrop_session(peer).await?)
+        })
+        .await
     }
 
     /// Runs `work` to its end, showing the route; a cancel is passed on, and
@@ -172,8 +288,9 @@ impl Inner {
         report: &Reporter,
         canceller: Canceller,
         cancel: &watch::Receiver<bool>,
+        can_resume: bool,
         work: impl Future<Output = T>,
-    ) -> T {
+    ) -> (T, bool) {
         let route = net::watch_route(conn, &self.node.endpoint, |route| {
             report.report(Step::Route(route));
         });
@@ -181,9 +298,15 @@ impl Inner {
         let mut work = std::pin::pin!(work);
         let mut route = std::pin::pin!(route);
         let (mut stopped, mut routed) = (false, false);
+        let mut background = self.backgrounded.subscribe();
+        let mut paused = false;
         loop {
             tokio::select! {
-                done = &mut work => return done,
+                done = &mut work => return (done, paused),
+                _ = background.wait_for(|away| *away), if can_resume && !stopped && !paused => {
+                    paused = true;
+                    canceller.pause(v2::PauseReason::Backgrounded);
+                }
                 () = &mut route, if !routed => routed = true,
                 () = cancelled(&mut cancel), if !stopped => {
                     stopped = true;
@@ -194,27 +317,48 @@ impl Inner {
     }
 
     fn outgoing(self: &Arc<Self>, files: Vec<SourceFile>) -> Vec<Outgoing> {
+        self.outgoing_checked(files).0
+    }
+
+    fn outgoing_checked(
+        self: &Arc<Self>,
+        files: Vec<SourceFile>,
+    ) -> (Vec<Outgoing>, Arc<AtomicBool>) {
+        let changed = Arc::new(AtomicBool::new(false));
         let one = |file: SourceFile| {
             let (inner, source) = (Arc::downgrade(self), file.source);
+            #[cfg(not(target_family = "wasm"))]
+            let stamp = file.stamp.or_else(|| source_stamp(&source));
+            let changed = changed.clone();
             Outgoing {
                 item: Item {
-                    // A later attempt at only some of them names them the same.
-                    id: blake3::hash(file.name.as_bytes()).to_hex()[..16].to_owned(),
+                    id: item_id(&file.name),
                     kind: ItemKind::File,
                     path: Some(file.name),
                     size: file.size,
                     mime: None,
                     modified_ms: file.modified_ms,
-                    blake3: None,
-                    text: None,
+                    ..Item::default()
                 },
                 source: Some(Source::new(move || {
-                    let (inner, source) = (inner.clone(), source.clone());
-                    Box::pin(async move { read(inner, source).await })
+                    let (inner, source, changed) = (inner.clone(), source.clone(), changed.clone());
+                    #[cfg(not(target_family = "wasm"))]
+                    let stamp = stamp;
+                    Box::pin(async move {
+                        #[cfg(not(target_family = "wasm"))]
+                        {
+                            read_checked(inner, source, stamp, changed).await
+                        }
+                        #[cfg(target_family = "wasm")]
+                        {
+                            let _ = changed;
+                            read(inner, source).await
+                        }
+                    })
                 })),
             }
         };
-        files.into_iter().map(one).collect()
+        (files.into_iter().map(one).collect(), changed)
     }
 
     /// Asks a PeerDrop app how the delivery `sent` ended there.
@@ -226,33 +370,176 @@ impl Inner {
         let (mut session, _conn) = self.peerdrop_session(&peer).await?;
         let answer = session.check(&sent.id).await;
         session.close();
-        let results = match answer {
-            Ok(peerdrop::Answer::Ended(results)) => results,
-            Ok(peerdrop::Answer::Active) => return Ok((DeliveryCheck::Saving, None)),
-            Ok(peerdrop::Answer::Unknown) => return Ok((DeliveryCheck::Unknown, None)),
-            Err(peerdrop::Error::Unsupported(_)) => {
-                return Ok((DeliveryCheck::Unsupported, None));
-            }
-            Err(e) => return Err(error(e)),
-        };
-        // shortcut: only a delivery that arrived whole is settled. Its ids are
-        // of files, and a History row has only items; ask the person otherwise.
-        // An app leaves out the files it can't speak for (§3.7).
-        let all = sent.files > 0 && results.len() >= sent.files;
-        if !all || !results.iter().all(ItemResult::arrived) {
-            return Ok((DeliveryCheck::Unknown, None));
+        checked(sent, answer)
+    }
+}
+
+/// What a device's answer to a delivery check says of `sent`.
+fn checked(
+    sent: &SentDelivery,
+    answer: std::result::Result<Answer, peerdrop::Error>,
+) -> Result<(DeliveryCheck, Option<RecipientResult>)> {
+    let results = match answer {
+        Ok(Answer::Ended(results)) => results,
+        Ok(Answer::Active) => return Ok((DeliveryCheck::Saving, None)),
+        Err(peerdrop::Error::Unsupported(_)) => {
+            return Ok((DeliveryCheck::Unsupported, None));
         }
-        let saved = results.iter().all(|r| r.status == Status::Saved);
-        let delivery = if saved {
-            crate::Delivery::Delivered
-        } else {
-            crate::Delivery::Received
-        };
-        Ok((DeliveryCheck::Settled, Some(delivery.into())))
+        // `Unknown`, and whatever a later version says.
+        Ok(_) => return Ok((DeliveryCheck::Unknown, None)),
+        Err(e) => return Err(error(e)),
+    };
+    // shortcut: only a delivery that arrived whole is settled. Its ids are
+    // of files, and a History row has only items; ask the person otherwise.
+    // An app leaves out the files it can't speak for (§3.7).
+    let all = sent.files > 0 && results.len() >= sent.files;
+    if !all || !results.iter().all(ItemResult::arrived) {
+        return Ok((DeliveryCheck::Unknown, None));
+    }
+    let saved = results.iter().all(|r| r.status == Status::Saved);
+    let delivery = if saved {
+        crate::Delivery::Delivered
+    } else {
+        crate::Delivery::Received
+    };
+    Ok((DeliveryCheck::Settled, Some(delivery.into())))
+}
+
+#[cfg(not(target_family = "wasm"))]
+type FileStamp = (u64, Option<std::time::SystemTime>);
+
+#[cfg(not(target_family = "wasm"))]
+fn source_stamp(source: &ItemSource) -> Option<FileStamp> {
+    let ItemSource::Path { path } = source else {
+        return None;
+    };
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn stamp_matches(path: &std::path::Path, stamp: Option<FileStamp>) -> bool {
+    let Some((len, modified)) = stamp else {
+        return true;
+    };
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        // A file removed after offering fails as missing, not changed mid-send.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    meta.len() == len && meta.modified().ok() == modified
+}
+
+#[cfg(not(target_family = "wasm"))]
+const SMALL_READ_LIMIT: u64 = 256 * 1024;
+
+/// One extra byte detects growth without following a file being appended to.
+#[cfg(not(target_family = "wasm"))]
+fn read_small(reader: impl std::io::Read, expected: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(expected as usize + 1);
+    reader.take(expected + 1).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn meta_matches(meta: &std::fs::Metadata, stamp: Option<FileStamp>) -> bool {
+    let Some((len, modified)) = stamp else {
+        return true;
+    };
+    meta.len() == len && meta.modified().ok() == modified
+}
+
+/// Opens what `source` holds, checking that a file on disk did not change while
+/// it was being read.
+#[cfg(not(target_family = "wasm"))]
+async fn read_checked(
+    inner: Weak<Inner>,
+    source: ItemSource,
+    stamp: Option<FileStamp>,
+    changed: Arc<AtomicBool>,
+) -> std::io::Result<SourceReader> {
+    let other = std::io::Error::other::<CoreError>;
+    let gone = || std::io::Error::other("Waft is closing");
+    let inner = inner.upgrade().ok_or_else(gone)?;
+    Ok(match inner.open_item(source).await.map_err(other)? {
+        ItemData::Bytes(bytes) => Box::pin(std::io::Cursor::new(bytes)),
+        ItemData::Chunks { chunks, .. } => Box::pin(Chunks {
+            chunks,
+            rest: bytes::Bytes::new(),
+        }),
+        ItemData::File(file) => Box::pin(tokio::fs::File::from_std(file)),
+        ItemData::Path(path) => {
+            // Small files: open, verify stamp, read whole, and re-verify in one
+            // blocking call so thousands of small files avoid 3x pool hops each.
+            if let Some((expected_len, _)) = stamp.filter(|(len, _)| *len <= SMALL_READ_LIMIT) {
+                let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+                    let file = std::fs::File::open(&path)?;
+                    let meta = file.metadata()?;
+                    if !meta_matches(&meta, stamp) {
+                        changed.store(true, Ordering::SeqCst);
+                        return Err(std::io::Error::other("file changed"));
+                    }
+                    let buf = read_small(&file, expected_len)?;
+                    let after = file.metadata()?;
+                    if buf.len() as u64 != expected_len || !meta_matches(&after, stamp) {
+                        changed.store(true, Ordering::SeqCst);
+                        return Err(std::io::Error::other("file changed"));
+                    }
+                    Ok(buf)
+                })
+                .await
+                .map_err(std::io::Error::other)??;
+                return Ok(Box::pin(std::io::Cursor::new(bytes)));
+            }
+            if !stamp_matches(&path, stamp) {
+                changed.store(true, Ordering::SeqCst);
+                return Err(std::io::Error::other("file changed"));
+            }
+            let file = tokio::fs::File::open(&path).await?;
+            Box::pin(CheckedFile {
+                file,
+                path,
+                stamp,
+                changed,
+            })
+        }
+        _ => return Err(std::io::Error::other("not a file")),
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct CheckedFile {
+    file: tokio::fs::File,
+    path: std::path::PathBuf,
+    stamp: Option<FileStamp>,
+    changed: Arc<AtomicBool>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AsyncRead for CheckedFile {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        match Pin::new(&mut self.file).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) if buf.filled().len() == before => {
+                if !stamp_matches(&self.path, self.stamp) {
+                    self.changed.store(true, Ordering::SeqCst);
+                    return Poll::Ready(Err(std::io::Error::other("file changed")));
+                }
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
     }
 }
 
 /// Opens what `source` holds, from its start.
+#[cfg(target_family = "wasm")]
 async fn read(inner: Weak<Inner>, source: ItemSource) -> std::io::Result<SourceReader> {
     let other = std::io::Error::other::<CoreError>;
     let gone = || std::io::Error::other("Waft is closing");
@@ -263,10 +550,6 @@ async fn read(inner: Weak<Inner>, source: ItemSource) -> std::io::Result<SourceR
             chunks,
             rest: bytes::Bytes::new(),
         }),
-        #[cfg(not(target_family = "wasm"))]
-        ItemData::File(file) => Box::pin(tokio::fs::File::from_std(file)),
-        #[cfg(not(target_family = "wasm"))]
-        ItemData::Path(path) => Box::pin(tokio::fs::File::open(path).await?),
         _ => return Err(std::io::Error::other("not a file")),
     })
 }
@@ -297,27 +580,69 @@ impl AsyncRead for Chunks {
 }
 
 fn events(report: Reporter, total: u64) -> Events {
-    Events::new(move |event| match event {
+    let resumed = AtomicU64::new(0);
+    Events::new(move |event| on_event(&report, total, &resumed, event))
+}
+
+fn on_event(report: &Reporter, total: u64, resumed: &AtomicU64, event: Event) {
+    match event {
         Event::Accepted => report.report(Step::Transferring),
-        Event::Progress { done, total: of } => report.report(Step::Progress {
-            done,
-            total: of.unwrap_or(total).max(done),
-        }),
+        Event::Resumed(offset) if offset > 0 => {
+            let done = resumed.fetch_add(offset, Ordering::Relaxed) + offset;
+            report.report(Step::Progress {
+                done,
+                total: total.max(done),
+            });
+        }
+        Event::Progress { done, total: of } => {
+            let base = resumed.load(Ordering::Relaxed);
+            let done = base + done;
+            if done == 0 {
+                return;
+            }
+            let total = of.map(|t| base + t).unwrap_or(total).max(done);
+            report.report(Step::Progress { done, total });
+        }
         _ => {}
-    })
+    }
+}
+
+/// An item's id: a later attempt at only some of the files names them the same.
+fn item_id(name: &str) -> String {
+    blake3::hash(name.as_bytes()).to_hex()[..16].to_owned()
+}
+
+/// What a send's report says, as [`sent`] reads it. The library makes
+/// reports, so tests make this instead.
+struct Said {
+    declined: Option<DeclineReason>,
+    ends: Vec<SendEnd>,
+    cancelled: bool,
+    error: Option<peerdrop::Error>,
+}
+
+impl From<SendReport> for Said {
+    fn from(report: SendReport) -> Self {
+        Self {
+            declined: report.declined,
+            ends: report.items.iter().map(|i| i.end).collect(),
+            cancelled: report.cancelled,
+            error: report.error,
+        }
+    }
 }
 
 /// How a send ended, from what is known of each file. `items` is the item
 /// each file belongs to.
-fn sent(sent: &SendReport, items: &[u32], report: &Reporter) -> Ended {
+fn sent(sent: &Said, items: &[u32], report: &Reporter) -> Ended {
     if let Some(reason) = sent.declined {
         return match reason {
             DeclineReason::UserDeclined => Ok(End::Declined),
             reason => Err(End::Failed(declined(reason))),
         };
     }
-    let ends: Vec<SendEnd> = sent.items.iter().map(|i| i.end).collect();
-    let items = tally(&ends, items);
+    let ends = &sent.ends;
+    let items = tally(ends, items);
     if items.delivered == items.total {
         if ends.contains(&SendEnd::Received) {
             report.report(Step::ReceivedOnly);
@@ -361,9 +686,11 @@ fn tally(ends: &[SendEnd], items: &[u32]) -> ItemTally {
     let rank = |end: SendEnd| match end {
         SendEnd::Saved | SendEnd::Received => 0,
         SendEnd::Skipped => 1,
-        SendEnd::Cancelled => 2,
-        SendEnd::Failed(_) | SendEnd::NotDelivered => 3,
+        // Waft never pauses a send, so a pause there is a stop.
+        SendEnd::Cancelled | SendEnd::Paused => 2,
         SendEnd::Unconfirmed => 4,
+        // `Failed`, `NotDelivered`, and whatever a later version says.
+        _ => 3,
     };
     for (end, item) in ends.iter().zip(items) {
         let so_far = &mut worst[*item as usize];
@@ -379,9 +706,9 @@ fn tally(ends: &[SendEnd], items: &[u32]) -> ItemTally {
         *match end {
             SendEnd::Saved | SendEnd::Received => &mut tally.delivered,
             SendEnd::Skipped => &mut tally.skipped,
-            SendEnd::Cancelled => &mut tally.cancelled,
-            SendEnd::Failed(_) | SendEnd::NotDelivered => &mut tally.failed,
+            SendEnd::Cancelled | SendEnd::Paused => &mut tally.cancelled,
             SendEnd::Unconfirmed => &mut tally.unconfirmed,
+            _ => &mut tally.failed,
         } += 1;
     }
     tally
@@ -398,7 +725,10 @@ fn declined(reason: DeclineReason) -> CoreError {
         R::DeliveryConflict => CoreError::FilesChanged,
         R::Busy => CoreError::Busy,
         R::TooLarge | R::StorageFull => not_saved(),
-        R::Unsupported => CoreError::invalid("that app can't take or give these files"),
+        R::Unsupported | R::ManifestInvalid => {
+            CoreError::invalid("that app can't take or give these files")
+        }
+        R::RoutePolicy => CoreError::network("that app takes nothing over this kind of route"),
         R::Internal => CoreError::network("the other app had a problem"),
     }
 }
@@ -445,11 +775,7 @@ impl ProtocolHandler for Handler {
             return Ok(());
         }
         let me = inner.node.device_id();
-        let serving = Serving {
-            state: inner.app_state.clone(),
-            inner,
-            ended: Mutex::default(),
-        };
+        let serving = Serving::new(inner, conn.clone());
         let server = self.server.clone();
         // A task, because a browser's futures can't move between threads and the
         // router asks for one that can. It ends with this call.
@@ -466,55 +792,265 @@ impl ProtocolHandler for Handler {
 /// How an offer this device took ended.
 type Outcome = std::result::Result<ReceiveReport, DeclineReason>;
 
+/// The destination owns the sender so a dropped operation wakes its waiter
+/// even if other operations keep the connection alive.
+struct Completion(Mutex<Option<oneshot::Sender<Outcome>>>);
+
+impl Completion {
+    fn channel() -> (Arc<Self>, oneshot::Receiver<Outcome>) {
+        let (tx, rx) = oneshot::channel();
+        (Arc::new(Self(Mutex::new(Some(tx)))), rx)
+    }
+
+    fn send(&self, outcome: Outcome) {
+        if let Some(tx) = lock(&self.0).take() {
+            let _ = tx.send(outcome);
+        }
+    }
+}
+
+/// Host::refused has no delivery id. Capture the error here, where we
+/// still know which of the concurrent offers failed to reserve space.
+struct Receiving {
+    inner: Box<dyn Destination>,
+    ended: Arc<Completion>,
+}
+
+impl Destination for Receiving {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<std::result::Result<(), DeclineReason>> {
+        let prepared = self.inner.prepare(items);
+        let ended = self.ended.clone();
+        Box::pin(async move {
+            prepared
+                .await
+                .inspect_err(|reason| ended.send(Err(*reason)))
+        })
+    }
+
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        self.inner.partial(item)
+    }
+
+    fn open(
+        &self,
+        item: &Item,
+        offset: u64,
+    ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
+        self.inner.open(item, offset)
+    }
+
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<peerdrop::Opened>> {
+        self.inner.parts(item, keep)
+    }
+
+    fn reuse(&self, item: &Item) -> BoxFuture<bool> {
+        self.inner.reuse(item)
+    }
+
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.inner.dir(item)
+    }
+
+    fn link(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.inner.link(item)
+    }
+
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.inner.text(item)
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        self.inner.discard_partials()
+    }
+
+    fn finish(&self, whole: bool) -> BoxFuture<std::result::Result<(), FailReason>> {
+        self.inner.finish(whole)
+    }
+}
+
+/// The host of a PeerDrop session this device opened with `conn`.
+pub(crate) fn host(inner: Arc<Inner>, conn: Connection) -> Arc<dyn Host> {
+    Arc::new(Serving::new(inner, conn))
+}
+
 /// One connection's host. Dropped with the connection, which ends the receive.
 struct Serving {
     inner: Arc<Inner>,
     state: Arc<State>,
-    /// Tells the running receive how it ended.
-    ended: Mutex<Option<oneshot::Sender<Outcome>>>,
+    conn: Connection,
+    holds: Mutex<holding::Holds>,
+    /// The session, where this device accepted it: a contact's `x-waft-profile`
+    /// keeps it as the presence link. Never where this device opened it: the
+    /// session holds its host, and would never end.
+    session: Mutex<Option<v2::Persistent>>,
+    /// Tells each running receive, by its delivery id, how it ended. A v2
+    /// connection may carry more than one.
+    receiving: Mutex<HashMap<String, Weak<Completion>>>,
+    /// What the peer said of its deliveries before their offers.
+    told: Arc<Mutex<waft::Told>>,
+    /// What a peer pairing over this connection claims to be, once this
+    /// device said yes, until PeerDrop stored it.
+    pairing: Arc<Mutex<Option<crate::waft_profile::Profile>>>,
+    /// Pieces of My devices' messages still to come (#646).
+    parts: Mutex<crate::my_devices::x_waft::Parts>,
 }
 
 impl Serving {
-    fn end(&self, outcome: Outcome) {
-        if let Some(ended) = lock(&self.ended).take() {
-            let _ = ended.send(outcome);
+    fn new(inner: Arc<Inner>, conn: Connection) -> Self {
+        Self {
+            state: inner.app_state.clone(),
+            holds: Mutex::default(),
+            inner,
+            conn,
+            session: Mutex::default(),
+            receiving: Mutex::default(),
+            told: Arc::default(),
+            pairing: Arc::default(),
+            parts: Mutex::default(),
         }
     }
 }
 
 impl Host for Serving {
+    fn connected(&self, session: v2::Persistent) {
+        *lock(&self.session) = Some(session);
+    }
+
+    /// A contact's session stays open: it is its presence link.
+    fn keeps(&self, peer: &str) -> bool {
+        let contact = self.inner.contacts.get(&crate::ContactId(peer.into()));
+        contact.is_some_and(|c| !c.blocked)
+    }
+
+    fn experiments(&self) -> Vec<String> {
+        WAFT_EXPERIMENTS.map(Into::into).to_vec()
+    }
+
+    fn extension(
+        &self,
+        peer: &str,
+        kind: &str,
+        body: serde_json::Map<String, serde_json::Value>,
+    ) -> BoxFuture<Option<serde_json::Map<String, serde_json::Value>>> {
+        if let Some(answer) = lock(&self.holds).extension(&self.inner, peer, kind, &body) {
+            return answer;
+        }
+        let answer = match kind {
+            crate::waft_profile::X_WAFT_PROFILE => {
+                let session = lock(&self.session).clone();
+                self.inner.on_waft_profile(&self.conn, session, body)
+            }
+            kind if crate::my_devices::x_waft::KINDS.contains(&kind) => {
+                self.inner.on_x_waft(peer, kind, body, &self.parts)
+            }
+            kind if crate::holding::x_hold::KINDS.contains(&kind) => {
+                let (inner, peer, kind) = (self.inner.clone(), peer.to_owned(), kind.to_owned());
+                return Box::pin(async move { inner.on_x_hold(&peer, &kind, body).await });
+            }
+            kind => (lock(&self.told).hear(kind, &body)).map(|()| serde_json::Map::new()),
+        };
+        Box::pin(async move { answer })
+    }
+
     fn state(&self) -> &Arc<State> {
         &self.state
     }
 
-    fn profile(&self, _peer: &str, conn: &Connection) -> Option<Profile> {
+    /// Short codes and pairing are on in Waft (ADR 0022).
+    fn short_code(&self) -> bool {
+        true
+    }
+
+    fn pairing_for(&self, peer: &str) -> Option<v2::PairBy> {
+        self.inner.pairing_for(peer)
+    }
+
+    fn pair(
+        &self,
+        request: v2::PairRequest,
+    ) -> BoxFuture<std::result::Result<(Profile, v2::PairAs), DeclineReason>> {
+        let (inner, pairing) = (self.inner.clone(), self.pairing.clone());
+        Box::pin(async move {
+            let peer = request.peer.clone();
+            let claimed = inner.answer_pair(request).await?;
+            *lock(&pairing) = Some(claimed);
+            // Under its id: two devices with one name stay two contacts.
+            let how = v2::PairAs {
+                label: Some(peer),
+                replace: None,
+            };
+            Ok((profile(&inner), how))
+        })
+    }
+
+    fn paired(&self, peer: v2::PairedPeer) {
+        if let Some(claimed) = lock(&self.pairing).take() {
+            self.inner.paired_by_peerdrop(&peer.peer, &claimed);
+        }
+    }
+
+    fn profile(&self, _peer: &str, nearby: bool) -> Option<Profile> {
         self.inner
-            .open_to_strangers(conn)
+            .open_to_strangers(nearby || is_custom_transport(&self.conn))
             .then(|| profile(&self.inner))
     }
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
-        if offer.token.is_none() && !self.inner.open_to_strangers(&offer.conn) {
+        let hold = lock(&self.holds).take(&offer.delivery_id);
+        if let Some(holding::Next::Store(msg)) = hold {
+            return holding::store(self.inner.clone(), offer, msg);
+        }
+        let contact = self.inner.waft_contact(&offer.peer).is_some();
+        // A Waft device that isn't a contact offers only while listed in Nearby.
+        let unlisted = offer.sender.app == APP
+            && !(offer.peer.parse().ok()).is_some_and(|p| self.inner.nearby.lists(p));
+        let nearby = offer.is_nearby() || is_custom_transport(&offer.conn);
+        let stranger = unlisted || !self.inner.open_to_strangers(nearby);
+        if hold.is_none() && !contact && offer.token.is_none() && stranger {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let (answer, mut answered) = mpsc::channel(1);
-        let (ended, outcome) = oneshot::channel();
-        *lock(&self.ended) = Some(ended);
+        let (ended, outcome) = Completion::channel();
+        let mut receiving = lock(&self.receiving);
+        receiving.retain(|_, ended| ended.strong_count() != 0);
+        if receiving.contains_key(&offer.delivery_id) {
+            return Box::pin(async { Err(DeclineReason::Busy) });
+        }
+        receiving.insert(offer.delivery_id.clone(), Arc::downgrade(&ended));
+        drop(receiving);
+        let mut told = lock(&self.told);
+        let heard = Heard {
+            texts: (told.texts.remove(&offer.delivery_id)).unwrap_or_default(),
+            folder: told.folders.remove(&offer.delivery_id),
+            told: self.told.clone(),
+        };
+        drop(told);
         let inner = self.inner.clone();
         Box::pin(async move {
             n0_future::task::spawn(async move {
-                inner.take_peerdrop(offer, answer, outcome).await;
+                match hold {
+                    Some(holding::Next::Receive(msg, receipt)) => {
+                        inner
+                            .take_held(offer, answer, outcome, heard, msg, receipt)
+                            .await
+                    }
+                    _ => inner.take_peerdrop(offer, answer, outcome, heard).await,
+                }
             });
-            answered.recv().await.unwrap_or(Err(DeclineReason::Busy))
+            let mut accepted = answered.recv().await.ok_or(DeclineReason::Busy)??;
+            accepted.destination = Box::new(Receiving {
+                inner: accepted.destination,
+                ended,
+            });
+            Ok(accepted)
         })
     }
 
-    fn refused(&self, reason: DeclineReason) {
-        self.end(Err(reason));
-    }
-
     fn received(&self, report: ReceiveReport) {
-        self.end(Ok(report));
+        let ended = lock(&self.receiving).remove(&report.delivery_id);
+        if let Some(ended) = ended.and_then(|end| end.upgrade()) {
+            ended.send(Ok(report));
+        }
     }
 
     fn share(
@@ -542,6 +1078,25 @@ impl Host for Serving {
     fn shared(&self, peer: String, report: SendReport) {
         self.inner.record_share(&peer, &report);
     }
+}
+
+/// Whether `conn` carries a path over an iroh custom transport (ADR 0018, e.g.
+/// offline peer-to-peer Wi-Fi): `peerdrop`'s IP-based local check doesn't
+/// count custom transports as nearby.
+fn is_custom_transport(conn: &Connection) -> bool {
+    conn.paths()
+        .iter()
+        .any(|p| matches!(p.remote_addr(), ::iroh::TransportAddr::Custom(_)))
+}
+
+/// What a receive heard beside its offer.
+struct Heard {
+    /// The words of its texts, by item id.
+    texts: HashMap<String, String>,
+    /// The Drop folder it comes from, by its sender's word.
+    folder: Option<crate::drop_folder::DropTag>,
+    /// What its connection was told, such as that another device took it.
+    told: Arc<Mutex<waft::Told>>,
 }
 
 /// One offered item: its id, and the path it is shown and counted under.
@@ -572,17 +1127,24 @@ impl Offered {
 impl Inner {
     /// Whether a device nobody here knows may see this one and offer it files:
     /// only on the same network, while this device is visible to everyone.
-    fn open_to_strangers(&self, conn: &Connection) -> bool {
-        self.settings.get().discoverability == Discoverability::Everyone
-            && peerdrop::is_nearby(conn)
+    fn open_to_strangers(&self, nearby: bool) -> bool {
+        self.settings.get().discoverability == Discoverability::Everyone && nearby
     }
 
-    /// Registers a receive from `from` of `items`.
+    /// The Contact that the PeerDrop peer `peer` is, unless blocked.
+    fn waft_contact(&self, peer: &str) -> Option<crate::Contact> {
+        let contact = self.contacts.get(&crate::ContactId(peer.into()))?;
+        (!contact.blocked).then_some(contact)
+    }
+
+    /// Registers a receive from `from` of `items`, whose texts' words came
+    /// ahead in `texts`, by item id.
     fn begin_peerdrop(
         &self,
         from: Recipient,
         name: &str,
         items: &[Item],
+        texts: &HashMap<String, String>,
     ) -> Result<(Receive, Vec<Offered>)> {
         let offered: Vec<Offered> = items.iter().map(Offered::of).collect();
         let (mut shown, _) = top_level(offered.iter().map(|o| (o.path.as_str(), o.size)))
@@ -593,8 +1155,15 @@ impl Inner {
             if item.kind == ItemKind::Dir && !path.contains('/') {
                 folders.insert(path.clone());
             }
+            let text = match item.kind {
+                ItemKind::Text => item.text.as_ref(),
+                // Its words, only where they are the file.
+                _ => texts
+                    .get(&item.id)
+                    .filter(|t| Some(t.len() as u64) == item.size),
+            };
             // A text in a file's place would hide that file's name.
-            if let (ItemKind::Text, Some(text)) = (item.kind, &item.text)
+            if let Some(text) = text
                 && at(path) == 1
                 && let Some(summary) = shown.iter_mut().find(|s| s.name == *path)
             {
@@ -612,16 +1181,25 @@ impl Inner {
     /// An app offers files. Asks the person, unless its token says otherwise,
     /// answers on `answer`, and follows the receive to its `outcome`.
     /// Dropping `answer`'s receiver means the sender gave up.
+    /// A Contact's offer is treated by its rules, as over `waft/control/1`.
     async fn take_peerdrop(
         self: Arc<Self>,
         offer: Incoming,
         answer: mpsc::Sender<std::result::Result<Accepted, DeclineReason>>,
         outcome: oneshot::Receiver<Outcome>,
+        heard: Heard,
     ) {
         let refuse = |reason| {
             let _ = answer.try_send(Err(reason));
         };
-        let from = crate::nearby::peerdrop_device(&offer.peer);
+        let contact = self.waft_contact(&offer.peer);
+        // A Waft device is listed under its own id, any other app under its own.
+        let waft = (offer.peer.parse().ok()).is_some_and(|p| self.nearby.lists(p));
+        let from = match &contact {
+            Some(_) => offer.peer.clone(),
+            None if waft => offer.peer.clone(),
+            None => crate::nearby::peerdrop_device(&offer.peer),
+        };
         let Some(slot) = self.transfers.reserve_offer(&from) else {
             return refuse(DeclineReason::Busy);
         };
@@ -631,11 +1209,20 @@ impl Inner {
         let mut claims = claims.into_iter().map(|c| crate::text::clean_name(c));
         let name = label.or_else(|| claims.find(|c| !c.is_empty()));
         let name = name.unwrap_or_default();
-        let recipient = Recipient::Nearby { device_id: from };
-        let Ok((receive, offered)) = self.begin_peerdrop(recipient.clone(), &name, &offer.items)
-        else {
+        let recipient = match &contact {
+            Some(c) => Recipient::Contact { id: c.id.clone() },
+            None => Recipient::Nearby { device_id: from },
+        };
+        // History names a Contact by its own name.
+        let named = if contact.is_some() { "" } else { name.as_str() };
+        let begun = self.begin_peerdrop(recipient.clone(), named, &offer.items, &heard.texts);
+        let Ok((receive, offered)) = begun else {
             return refuse(DeclineReason::Busy);
         };
+        let same_guard = (contact.is_some() && offer.token.is_none()).then(|| {
+            let key = format!("same {} {}", offer.conn.remote_id(), offer.delivery_id);
+            self.held_receives.mark(&key)
+        });
         let id = &receive.id.clone();
         // A token opens one folder, whoever says yes.
         let folder = offer.token.as_ref().map(|t| match &t.grant {
@@ -644,8 +1231,28 @@ impl Inner {
             },
             _ => crate::transfer::default_sink(),
         });
+        // The Drop folder a yes approves, and whether it saves where one chose.
+        let (mut approving, mut drop_folder) = (None, false);
+        // Few receives at once go unasked (#483).
+        let auto = (offer.token.as_ref())
+            .filter(|t| t.policy == Policy::AutoAccept)
+            .and_then(|_| self.transfers.auto_slot());
         let consent = match (&offer.token, &folder) {
-            (Some(token), Some(folder)) if token.policy == Policy::AutoAccept => {
+            (None, _) if let Some(c) = &contact => {
+                let sender = OfferSender {
+                    name: c.name.clone(),
+                    photo: c.photo.clone(),
+                    known: true,
+                    app: None,
+                };
+                let tag = heard.folder.clone();
+                let (consent, approves, _) =
+                    self.consent(slot, Some(c), false, tag, Some(sender), None);
+                drop_folder = matches!(consent, Consent::Given(_)) || approves.is_some();
+                approving = approves;
+                consent
+            }
+            (Some(_), Some(folder)) if auto.is_some() => {
                 drop(slot);
                 Consent::Given(folder.clone())
             }
@@ -655,21 +1262,42 @@ impl Inner {
                     name,
                     photo: None,
                     known: false,
-                    app: offer.token.as_ref().map(|t| AppAccess::from(&t.grant)),
+                    // A request link's token is no app's.
+                    app: (offer.token.as_ref())
+                        .filter(|t| !crate::app_tokens::is_request(t))
+                        .map(|t| AppAccess::from(&t.grant)),
                 }),
                 instead_of: None,
                 drop_folder: None,
             },
         };
         let (inner, answer, recipient) = (&self, &answer, &recipient);
-        let (offer, offered) = (&offer, &offered);
+        let (offer, offered, contact, told) = (&offer, &offered, &contact, &heard.told);
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
+            if let (Some(sink), Some(tag), Some(c)) = (&sink, approving, contact) {
+                inner.accept_drop_folder(&c.id, tag, sink.clone());
+            }
             let Some(sink) = sink.map(|sink| folder.unwrap_or(sink)) else {
+                // Another of my person's devices took it (#309): no row here.
+                if lock(told).taken.contains(&offer.delivery_id) {
+                    inner.history.forget(id);
+                }
                 let _ = answer.try_send(Err(DeclineReason::UserDeclined));
                 return End::Cancelled;
             };
+            let sink = match contact {
+                Some(c) => inner.sender_sink(Some(c), sink, drop_folder).await,
+                None => sink,
+            };
             let leg = |report: Reporter| async move {
-                let place = inner.place(&sink, &offer.peer, &offer.delivery_id, offer.items.len());
+                let check_existing = contact.is_some() && offer.token.is_none();
+                let place = inner.place(
+                    &sink,
+                    &offer.peer,
+                    &offer.delivery_id,
+                    offer.items.len(),
+                    check_existing,
+                );
                 let place = match place.await {
                     Ok(place) => place,
                     Err(e) => {
@@ -684,30 +1312,40 @@ impl Inner {
                 }
                 let canceller = Canceller::default();
                 let total = offered.iter().map(|o| o.size).sum();
-                let accepted = Accepted {
-                    items: None,
-                    destination: place.destination(),
-                    cancel: canceller.token(),
-                    events: events(report.clone(), total),
-                };
+                let mut accepted = Accepted::new(place.destination(), canceller.token());
+                accepted.events = events(report.clone(), total);
                 if answer.try_send(Ok(accepted)).is_err() {
                     return Err(End::Cancelled);
                 }
-                let outcome = inner
-                    .with_route(&offer.conn, &report, canceller, &cancel, outcome)
+                // Only an offer's sender can restart it. Keep receiving with
+                // the Android service rather than stranding an incoming push.
+                let (outcome, _) = inner
+                    .with_route(&offer.conn, &report, canceller, &cancel, false, outcome)
                     .await;
                 let received = match outcome {
                     Ok(Ok(received)) => received,
-                    Ok(Err(reason)) => return Err(no_room(reason).into()),
+                    Ok(Err(reason)) => {
+                        let e = place.room_error().unwrap_or_else(|| no_room(reason));
+                        return Err(e.into());
+                    }
                     Err(_) => return Err(CoreError::network("the sender left").into()),
                 };
-                inner.ended(id, &place, received, offered, &report).await
+                inner
+                    .ended(id, &place, received, offered, offer.already_here, &report)
+                    .await
             };
-            inner.transfers.run_leg(id, recipient, leg).await
+            let end = inner.transfers.run_leg(id, recipient, leg).await;
+            if end == End::Done
+                && let Some(direct) = same_guard
+            {
+                direct.got_direct();
+            }
+            end
         };
         self.transfers
             .run_receive(receive, consent, answer.closed(), carry)
             .await;
+        drop(auto);
     }
 
     /// Fetches what a PeerDrop link shares. Opening it is the consent.
@@ -716,13 +1354,13 @@ impl Inner {
         link: &str,
         sink: ReceiveSink,
     ) -> Result<TransferId> {
-        let link = Link::parse(link).map_err(|e| CoreError::invalid(e.to_string()))?;
+        let (link, v2) = parse_link(link)?;
         if link.mode != Mode::Pull {
             return Err(CoreError::invalid(
                 "that link is to send to: pick your files first, then open it",
             ));
         }
-        let peer = Peer::of(link)?;
+        let peer = Peer::of(link, v2)?;
         let (session, conn) = self.peerdrop_session(&peer).await?;
         // The sender's list starts the receive; until then this call waits.
         let (started, start) = oneshot::channel();
@@ -739,7 +1377,7 @@ impl Inner {
 
     async fn fetch_peerdrop(
         self: Arc<Self>,
-        session: Session,
+        session: Greeted,
         conn: Connection,
         peer: Peer,
         sink: ReceiveSink,
@@ -749,27 +1387,47 @@ impl Inner {
         let canceller = Canceller::default();
         let (reporter, mut steps) = Reporter::new();
         let (begun, beginning) = oneshot::channel();
-        let choose = async |offer: &peerdrop::wire::Offer, items: Vec<Item>| {
-            let from = Recipient::Link;
-            let sender = offer.sender.clone().unwrap_or_default().cleaned();
+        let (this, from) = (self.clone(), peer.id().to_string());
+        // The sender's name, the delivery, and the items it offers.
+        let choose = move |name: String, delivery: String, items: Vec<Item>| async move {
             let internal = |_| DeclineReason::Internal;
-            let begin = inner.begin_peerdrop(from, &sender.device_name, &items);
+            let begin = this.begin_peerdrop(Recipient::Link, &name, &items, &HashMap::new());
             let (receive, offered) = begin.map_err(internal)?;
-            let peer = peer.id().to_string();
-            let place = inner.place(&sink, &peer, offer.delivery(), items.len());
-            let place = place.await;
+            let place = this
+                .place(&sink, &from, &delivery, items.len(), false)
+                .await;
             let destination = place.as_ref().map(Place::destination).ok();
-            let _ = begun.send((receive, offered, place));
+            let _ = begun.send((receive, offered, place, delivery));
             Ok((items, destination.ok_or(DeclineReason::Internal)?))
         };
-        let options = peerdrop::FetchOptions {
+        let options = FetchOptions {
             carry_on: true,
             cancel: canceller.token(),
             events: events(reporter.clone(), 0),
             ..Default::default()
         };
-        let fetching = session.fetch(&inner.app_state, peer.token.as_ref(), options, choose);
-        let mut fetching = std::pin::pin!(fetching);
+        let (state, token) = (inner.app_state.clone(), peer.token.clone());
+        let mut fetching: BoxFuture<std::result::Result<ReceiveReport, peerdrop::Error>> =
+            match session {
+                Greeted::V1(session) => Box::pin(async move {
+                    let choose = async |offer: &peerdrop::wire::Offer, items| {
+                        let sender = offer.sender.clone().unwrap_or_default().cleaned();
+                        choose(sender.device_name, offer.delivery().into(), items).await
+                    };
+                    (*session)
+                        .fetch(&state, token.as_ref(), options, choose)
+                        .await
+                }),
+                Greeted::V2(session) => Box::pin(async move {
+                    let choose = move |offer: Incoming| -> BoxFuture<v2::Chosen> {
+                        let name = offer.sender.device_name;
+                        Box::pin(choose(name, offer.delivery_id, offer.items))
+                    };
+                    (*session)
+                        .fetch(&state, token.as_ref(), options, choose)
+                        .await
+                }),
+            };
         let mut beginning = std::pin::pin!(beginning);
         // Until the sender's list is here there is no transfer to show.
         let mut early = None;
@@ -781,7 +1439,7 @@ impl Inner {
                 beginning.await.ok()
             }
         };
-        let Some((receive, offered, place)) = begun else {
+        let Some((receive, offered, place, delivery)) = begun else {
             let e = match early {
                 Some(Err(e)) => error(e),
                 // It had it all already, from an earlier try.
@@ -808,9 +1466,42 @@ impl Inner {
                         }
                     }
                 };
-                let fetched = inner.with_route(&conn, &report, canceller, &cancel, work);
-                let fetched = fetched.await.map_err(error)?;
-                inner.ended(id, &place, fetched, offered, &report).await
+                let mut attempt = inner
+                    .with_route(&conn, &report, canceller, &cancel, peer.v2, work)
+                    .await;
+                loop {
+                    let (result, paused) = attempt;
+                    let resume = paused
+                        && (matches!(&result, Err(peerdrop::Error::Paused))
+                            || result.as_ref().is_ok_and(|r| {
+                                r.items.iter().any(|i| i.result.status == Status::Paused)
+                            }));
+                    if !resume {
+                        return inner
+                            .ended(id, &place, result.map_err(error)?, offered, 0, &report)
+                            .await;
+                    }
+                    let (session, conn) = inner.connect_in_view(&peer, &cancel, &report).await?;
+                    let Greeted::V2(session) = session else {
+                        unreachable!()
+                    };
+                    let canceller = Canceller::default();
+                    let options = FetchOptions {
+                        delivery_id: Some(delivery.clone()),
+                        cancel: canceller.token(),
+                        events: events(report.clone(), 0),
+                        ..Default::default()
+                    };
+                    let destination = place.destination();
+                    let choose = move |offer: Incoming| -> BoxFuture<v2::Chosen> {
+                        Box::pin(async move { Ok((offer.items, destination)) })
+                    };
+                    let work =
+                        (*session).fetch(&inner.app_state, peer.token.as_ref(), options, choose);
+                    attempt = inner
+                        .with_route(&conn, &report, canceller, &cancel, true, work)
+                        .await;
+                }
             };
             inner.transfers.run_leg(id, &Recipient::Link, leg).await
         };
@@ -830,6 +1521,7 @@ impl Inner {
         place: &Place,
         received: ReceiveReport,
         offered: &[Offered],
+        prior: usize,
         report: &Reporter,
     ) -> Ended {
         let results: HashMap<_, _> = (received.items.iter())
@@ -843,7 +1535,15 @@ impl Inner {
             .map(|(index, _)| index)
             .collect();
         if arrived.len() == offered.len() {
-            report.report(Step::Saved(place.saved(id, offered).await));
+            if !offered.is_empty() && place.all_already_here(offered) {
+                self.history.mark_already_here(id);
+            }
+            let saved = place.saved(id, offered, prior).await;
+            // Only handed to a browser's downloads: nothing says it was kept (#586).
+            if saved.is_none() && results.values().any(|r| r.status == Status::Received) {
+                report.report(Step::ReceivedOnly);
+            }
+            report.report(Step::Saved(saved));
             return Ok(End::Done);
         }
         if received.cancelled {
@@ -869,6 +1569,7 @@ impl Inner {
         peer: &str,
         delivery: &str,
         files: usize,
+        check_existing: bool,
     ) -> Result<Place> {
         match self.target(into, files).await? {
             #[cfg(not(target_family = "wasm"))]
@@ -879,20 +1580,39 @@ impl Inner {
                 });
                 let opened = opened.await.map_err(CoreError::platform)?;
                 let opened = opened.map_err(CoreError::storage)?;
-                Ok(Place::Folder(opened.delivery(peer, delivery), folder))
+                Ok(Place::Folder(WaftFolder::new(
+                    &opened,
+                    folder,
+                    peer,
+                    delivery,
+                    check_existing,
+                    self.intent_batcher.clone(),
+                )))
             }
             Target::Host { sink, folder } => Ok(Place::Host(ToHost(Arc::new(Hosted {
+                inner: Arc::downgrade(self),
+                delivery: format!("peerdrop/{peer}/{delivery}/"),
                 room: Mutex::default(),
+                room_error: Mutex::default(),
                 check_room: {
                     let (inner, into) = (Arc::downgrade(self), into.clone());
-                    Box::new(move |bytes| inner.upgrade()?.check_room_streamed(&into, bytes).ok())
+                    Box::new(move |bytes| {
+                        let inner = inner
+                            .upgrade()
+                            .ok_or_else(|| CoreError::storage(UNWRITTEN))?;
+                        inner.check_room_streamed(&into, bytes)
+                    })
                 },
                 keeps: sink.can_resume(),
+                check_existing,
                 sink,
                 folder,
                 turn: Arc::default(),
+                keys: Mutex::default(),
                 names: Mutex::default(),
                 places: Mutex::default(),
+                same: Mutex::default(),
+                already_here: Mutex::default(),
                 open: AtomicUsize::new(0),
             })))),
             #[cfg(target_family = "wasm")]
@@ -959,7 +1679,7 @@ fn no_room(reason: DeclineReason) -> CoreError {
 /// Where one delivery goes: a folder the crate writes, or the platform's.
 enum Place {
     #[cfg(not(target_family = "wasm"))]
-    Folder(peerdrop::FolderDelivery, std::path::PathBuf),
+    Folder(WaftFolder),
     Host(ToHost),
 }
 
@@ -967,29 +1687,48 @@ impl Place {
     fn destination(&self) -> Box<dyn Destination> {
         match self {
             #[cfg(not(target_family = "wasm"))]
-            Self::Folder(delivery, _) => Box::new(delivery.clone()),
+            Self::Folder(folder) => Box::new(folder.clone()),
             Self::Host(to) => Box::new(to.clone()),
+        }
+    }
+
+    fn room_error(&self) -> Option<CoreError> {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Folder(_) => None,
+            Self::Host(to) => lock(&to.0.room_error).take(),
+        }
+    }
+
+    fn all_already_here(&self, offered: &[Offered]) -> bool {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Folder(folder) => folder.all_already_here(offered.iter().map(|o| o.id.as_str())),
+            Self::Host(to) => {
+                let here = lock(&to.0.already_here);
+                offered.iter().all(|o| here.contains_key(&o.id))
+            }
         }
     }
 
     /// What History can show: the one file, or the folder they are in. `None`
     /// when nothing says the page's browser kept them.
-    async fn saved(&self, id: &TransferId, offered: &[Offered]) -> Option<String> {
+    async fn saved(&self, id: &TransferId, offered: &[Offered], prior: usize) -> Option<String> {
         match self {
             #[cfg(not(target_family = "wasm"))]
-            Self::Folder(delivery, folder) => {
-                let at = match offered {
-                    [one] => delivery.saved().remove(&one.id),
+            Self::Folder(folder) => {
+                let at = match (offered, prior) {
+                    ([one], 0) => folder.saved_single(&one.id),
                     _ => None,
                 };
-                let at = at.unwrap_or_else(|| folder.clone());
+                let at = at.unwrap_or_else(|| folder.folder().to_path_buf());
                 Some(plain(&at.to_string_lossy()).to_owned())
             }
             Self::Host(to) => {
                 let landed = to.0.sink.landed(id).await;
                 let mut places = std::mem::take(&mut *lock(&to.0.places));
-                match offered {
-                    [_] if places.len() == 1 => places.pop(),
+                match (offered, prior) {
+                    ([_], 0) if places.len() == 1 => places.pop(),
                     _ => to.0.folder.clone(),
                 }
                 .or(landed)
@@ -1007,33 +1746,55 @@ fn plain(path: &str) -> &str {
     }
 }
 
-type CheckRoom = Box<dyn Fn(u64) -> Option<Room> + Send + Sync>;
+type CheckRoom = Box<dyn Fn(u64) -> Result<Room> + Send + Sync>;
 
 /// Files for a destination the platform writes: the page, an Android folder.
 /// It takes one file at a time, so the others wait their turn.
-// shortcut: a cut-off file starts over, while one in a folder of this
-// computer carries on. Keep the part (`FileSink::resume`) if that costs people.
 #[derive(Clone)]
 struct ToHost(Arc<Hosted>);
 
 struct Hosted {
+    inner: Weak<Inner>,
+    delivery: String,
     sink: Arc<dyn FileSink>,
     /// A folder the platform named; `None` for a page.
     folder: Option<String>,
     /// Each file it closes stays. A page hands them over together, at the end.
     keeps: bool,
+    /// Whether an existing byte-identical file may be skipped for a Contact.
+    check_existing: bool,
     turn: Arc<tokio::sync::Mutex<()>>,
+    /// Kept keys opened for this delivery, so cancel drops their parts.
+    keys: Mutex<Vec<iroh_blobs::Hash>>,
     /// The name each item gets, free when the receive started.
     names: Mutex<HashMap<String, String>>,
     places: Mutex<Vec<String>>,
+    /// Existing-file candidates matching a Contact's offered file size.
+    same: Mutex<HashMap<String, String>>,
+    /// Items confirmed byte-for-byte identical to a file already in place.
+    already_here: Mutex<HashMap<String, String>>,
     open: AtomicUsize,
     /// Finds room on the disk, and holds it until dropped.
     check_room: CheckRoom,
     /// The room this delivery holds, and the bytes still to come.
     room: Mutex<Option<(Room, u64)>>,
+    /// The exact storage error when `check_room` refused this delivery.
+    room_error: Mutex<Option<CoreError>>,
 }
 
 impl Hosted {
+    fn key(&self, item: &Item) -> iroh_blobs::Hash {
+        iroh_blobs::Hash::new(format!("{}{}", self.delivery, item.id).as_bytes())
+    }
+
+    fn forget(&self, key: iroh_blobs::Hash) {
+        if self.keeps
+            && let Some(inner) = self.inner.upgrade()
+        {
+            inner.kept.remove(key, self.folder.as_deref());
+        }
+    }
+
     fn name(&self, item: &Item) -> std::result::Result<String, FailReason> {
         (lock(&self.names).get(&item.id).cloned()).ok_or(FailReason::NotSaved)
     }
@@ -1080,13 +1841,51 @@ impl Destination for ToHost {
     fn prepare(&self, items: &[Item]) -> BoxFuture<std::result::Result<(), DeclineReason>> {
         let (to, items) = (self.0.clone(), items.to_vec());
         Box::pin(async move {
-            let mut sizes = items.iter().map(|i| i.size.unwrap_or(0));
-            let total = sizes.try_fold(0u64, |sum, size| sum.checked_add(size));
-            let total = total.ok_or(DeclineReason::TooLarge)?;
-            let room = (to.check_room)(total).ok_or(DeclineReason::StorageFull)?;
-            *lock(&to.room) = Some((room, total));
+            let inner = to.inner.upgrade();
+            let mut needed = 0u64;
+            for item in &items {
+                let size = item.size.unwrap_or(0);
+                let held = if to.keeps
+                    && let Some(inner) = inner.as_ref()
+                    && let Some(old) = inner.kept.find(to.key(item), to.folder.as_deref())
+                {
+                    if old.saved_bytes > 0 {
+                        old.saved_bytes.min(size)
+                    } else if let (Some(name), Some(part)) = (old.names.first(), old.part.as_ref())
+                    {
+                        let _turn = to.turn.lock().await;
+                        match to.sink.resume(name.clone(), Some(part.clone())).await {
+                            Ok((held, uri)) if held > 0 && uri == *part => {
+                                let _ = to.sink.keep().await;
+                                held.min(size)
+                            }
+                            Ok(_) => {
+                                let _ = to.sink.abort().await;
+                                0
+                            }
+                            Err(_) => 0,
+                        }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                needed = needed
+                    .checked_add(size - held)
+                    .ok_or(DeclineReason::TooLarge)?;
+            }
+            let room = match (to.check_room)(needed) {
+                Ok(room) => room,
+                Err(e) => {
+                    *lock(&to.room_error) = Some(e);
+                    return Err(DeclineReason::StorageFull);
+                }
+            };
+            *lock(&to.room) = Some((room, needed));
             let mut taken = std::collections::HashSet::new();
             for item in items.iter().filter(|i| i.kind != ItemKind::Dir) {
+                lock(&to.keys).push(to.key(item));
                 let path = shown_path(item);
                 let (mut name, mut n) = (path.clone(), 2);
                 let there = |name: String| {
@@ -1104,23 +1903,143 @@ impl Destination for ToHost {
         })
     }
 
-    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
-        Box::pin(async { None })
+    fn reuse(&self, item: &Item) -> BoxFuture<bool> {
+        let (to, item) = (self.0.clone(), item.clone());
+        Box::pin(async move {
+            if !to.check_existing || !to.keeps || item.kind != ItemKind::File {
+                return false;
+            }
+            let Some(size) = item.size.filter(|&s| s > 0) else {
+                return false;
+            };
+            let key = to.key(&item);
+            if let Some(inner) = to.inner.upgrade()
+                && inner.kept.find(key, to.folder.as_deref()).is_some()
+            {
+                return false;
+            }
+            let Ok(Some(existing)) = to.sink.existing(shown_path(&item)).await else {
+                return false;
+            };
+            if existing.len != size {
+                return false;
+            }
+            lock(&to.same).insert(item.id.clone(), existing.at);
+            true
+        })
+    }
+
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        #[cfg(target_family = "wasm")]
+        return {
+            let _ = item;
+            Box::pin(async { None })
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (to, item) = (self.0.clone(), item.clone());
+            let key = to.key(&item);
+            Box::pin(async move {
+                if !to.keeps {
+                    return None;
+                }
+                let _turn = to.turn.lock().await;
+                let inner = to.inner.upgrade()?;
+                if let Some(old) = inner.kept.find(key, to.folder.as_deref()) {
+                    let _claim = inner.kept.claim(key, to.folder.clone())?;
+                    let (held, uri) = to
+                        .sink
+                        .resume(old.names.first()?.clone(), Some(old.part.clone()?))
+                        .await
+                        .ok()?;
+                    if held == 0 || old.part.as_ref() != Some(&uri) {
+                        let _ = to.sink.abort().await;
+                        to.forget(key);
+                        return None;
+                    }
+                    let reader = to.sink.written().await;
+                    to.sink.keep().await.ok()?;
+                    let reader = reader.ok()?;
+                    return Some((held, stream_sync_reader(reader)));
+                }
+                if lock(&to.same).contains_key(&item.id) {
+                    let existing = to.sink.existing(shown_path(&item)).await.ok()??;
+                    return Some((existing.len, stream_sync_reader(existing.bytes)));
+                }
+                None
+            })
+        }
     }
 
     fn open(
         &self,
         item: &Item,
-        _: u64,
+        offset: u64,
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
+        if offset > 0
+            && item.size == Some(offset)
+            && let Some(at) = lock(&self.0.same).get(&item.id).cloned()
+        {
+            let writer: Box<dyn ItemWriter> = Box::new(HostExistingWriter {
+                id: item.id.clone(),
+                at,
+                to: self.0.clone(),
+            });
+            return Box::pin(async move { Ok(writer) });
+        }
+        lock(&self.0.same).remove(&item.id);
         let (to, name) = (self.0.clone(), self.0.name(item));
+        let key = to.key(item);
         let sized = item.size.is_some();
         Box::pin(async move {
             let name = name?;
             let turn = to.turn.clone().lock_owned().await;
-            (to.begin(name).await).map_err(|_| FailReason::NotSaved)?;
+            let claim = if to.keeps {
+                let inner = to.inner.upgrade().ok_or(FailReason::NotSaved)?;
+                let claim = inner
+                    .kept
+                    .claim(key, to.folder.clone())
+                    .ok_or(FailReason::NotSaved)?;
+                let mut part = inner
+                    .kept
+                    .find(key, to.folder.as_deref())
+                    .and_then(|old| old.part);
+                if offset == 0
+                    && let Some(stale) = part.take()
+                {
+                    to.sink
+                        .discard(stale)
+                        .await
+                        .map_err(|_| FailReason::NotSaved)?;
+                    to.forget(key);
+                }
+                let (held, uri) = to
+                    .sink
+                    .resume(name.clone(), part)
+                    .await
+                    .map_err(|_| FailReason::NotSaved)?;
+                if held != offset {
+                    let _ = to.sink.abort().await;
+                    to.forget(key);
+                    return Err(FailReason::NotSaved);
+                }
+                let mut kept = Kept::new(key, to.folder.clone(), vec![name.clone()]);
+                kept.part = Some(uri);
+                kept.saved_bytes = offset;
+                inner.kept.put(&kept);
+                Some(claim)
+            } else {
+                to.begin(name.clone())
+                    .await
+                    .map_err(|_| FailReason::NotSaved)?;
+                None
+            };
             to.open.fetch_add(1, Ordering::Relaxed);
             let writer: Box<dyn ItemWriter> = Box::new(HostWriter {
+                key,
+                name,
+                written: Arc::new(AtomicU64::new(offset)),
+                _claim: claim,
                 to,
                 sized,
                 _turn: turn,
@@ -1154,7 +2073,25 @@ impl Destination for ToHost {
     }
 
     fn discard_partials(&self) -> BoxFuture<()> {
-        Box::pin(async {})
+        let to = self.0.clone();
+        Box::pin(async move {
+            if !to.keeps {
+                return;
+            }
+            let Some(inner) = to.inner.upgrade() else {
+                return;
+            };
+            let _turn = to.turn.lock().await;
+            let keys = std::mem::take(&mut *lock(&to.keys));
+            for key in keys {
+                if let Some(old) = inner.kept.find(key, to.folder.as_deref()) {
+                    if let Some(part) = old.part {
+                        let _ = to.sink.discard(part).await;
+                    }
+                    to.forget(key);
+                }
+            }
+        })
     }
 
     fn finish(&self, whole: bool) -> BoxFuture<std::result::Result<(), FailReason>> {
@@ -1172,33 +2109,135 @@ impl Destination for ToHost {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn stream_sync_reader(mut reader: Box<dyn std::io::Read + Send>) -> SourceReader {
+    let (send, chunks) = mpsc::channel(2);
+    tokio::task::spawn_blocking(move || {
+        loop {
+            let mut bytes = vec![0; 256 * 1024];
+            match reader.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => {
+                    bytes.truncate(n);
+                    if send.blocking_send(Ok(bytes)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = send.blocking_send(Err(error));
+                    break;
+                }
+            }
+        }
+    });
+    Box::pin(Chunks {
+        chunks,
+        rest: bytes::Bytes::new(),
+    })
+}
+
+struct HostExistingWriter {
+    id: String,
+    at: String,
+    to: Arc<Hosted>,
+}
+
+impl ItemWriter for HostExistingWriter {
+    fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
+        let ok = bytes.is_empty();
+        Box::pin(async move { ok.then_some(()).ok_or(FailReason::NotSaved) })
+    }
+
+    fn commit(self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
+        lock(&self.to.places).push(self.at.clone());
+        lock(&self.to.already_here).insert(self.id.clone(), self.at);
+        let arrived = self.to.arrived();
+        Box::pin(async move { ItemResult::new("", arrived) })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+}
+
 struct HostWriter {
+    key: iroh_blobs::Hash,
+    name: String,
+    written: Arc<AtomicU64>,
+    _claim: Option<Claim>,
     to: Arc<Hosted>,
     sized: bool,
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
+impl HostWriter {
+    fn record_kept_bytes(&self) {
+        if self.to.keeps
+            && let Some(inner) = self.to.inner.upgrade()
+            && let Some(mut kept) = inner.kept.find(self.key, self.to.folder.as_deref())
+        {
+            kept.saved_bytes = self.written.load(Ordering::Relaxed);
+            inner.kept.put(&kept);
+        }
+    }
+}
+
 impl ItemWriter for HostWriter {
     fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
         let (to, sized) = (self.to.clone(), self.sized);
+        let len = bytes.len() as u64;
+        let written = self.written.clone();
         Box::pin(async move {
             // Room for a file of unknown length is found as it comes (§3.6).
-            let len = bytes.len() as u64;
-            if !sized && (to.check_room)(len).is_none() {
+            if !sized && (to.check_room)(len).is_err() {
                 return Err(FailReason::StorageFull);
             }
             if sized && let Some((room, left)) = lock(&to.room).as_mut() {
                 *left = left.saturating_sub(len);
                 room.left(*left);
             }
-            let written = to.sink.write_chunk(bytes.to_vec()).await;
-            written.map_err(|_| FailReason::NotSaved)
+            match to.sink.write_chunk(bytes.to_vec()).await {
+                Ok(()) => {
+                    written.fetch_add(len, Ordering::Relaxed);
+                    Ok(())
+                }
+                Err(_) => Err(FailReason::NotSaved),
+            }
         })
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    // shortcut: the platform's sink can't say which name a file gets before it
+    // closes, so `intent` hears nothing and a crash then leaves the file
+    // unknown; tell it once a sink can.
+    fn commit(self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
+            if self.to.keeps
+                && self
+                    .to
+                    .sink
+                    .exists(self.name.clone())
+                    .await
+                    .unwrap_or(false)
+            {
+                let mut n = 1;
+                let mut free = numbered(&self.name, n);
+                while self.to.sink.exists(free.clone()).await.unwrap_or(false) {
+                    n += 1;
+                    free = numbered(&self.name, n);
+                }
+                if self.to.sink.rename(free).await.is_err() {
+                    let _ = self.to.sink.abort().await;
+                    self.to.forget(self.key);
+                    return ItemResult::failed("", FailReason::NotSaved);
+                }
+            }
             // The crate fills in the id.
+            // A published URI must never be reopened for append or swept as a part.
+            self.to.forget(self.key);
             match self.to.close().await {
                 Ok(()) => ItemResult::new("", self.to.arrived()),
                 Err(_) => {
@@ -1210,12 +2249,19 @@ impl ItemWriter for HostWriter {
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {
-        self.discard()
+        if !self.to.keeps {
+            return self.discard();
+        }
+        self.record_kept_bytes();
+        Box::pin(async move {
+            let _ = self.to.sink.keep().await;
+        })
     }
 
     fn discard(self: Box<Self>) -> BoxFuture<()> {
         Box::pin(async move {
             let _ = self.to.sink.abort().await;
+            self.to.forget(self.key);
         })
     }
 }
@@ -1227,17 +2273,59 @@ mod loopback;
 mod tests {
     use super::*;
 
-    fn report(ends: &[SendEnd]) -> SendReport {
-        let items = ends.iter().enumerate().map(|(n, end)| peerdrop::Sent {
-            id: n.to_string(),
-            path: Some(n.to_string()),
-            end: *end,
-        });
-        SendReport {
-            transfer_id: "t".into(),
-            delivery_id: "d".into(),
-            items: items.collect(),
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn small_reads_expose_length_changes_and_stop_at_the_first_extra_byte() {
+        assert_eq!(read_small(&b""[..], 0).unwrap(), b"");
+        assert_eq!(read_small(&b"abc"[..], 3).unwrap(), b"abc");
+        assert_eq!(read_small(&b"ab"[..], 3).unwrap(), b"ab");
+        let mut growing = &b"abcdef"[..];
+        assert_eq!(read_small(&mut growing, 3).unwrap(), b"abcd");
+        assert_eq!(growing, b"ef");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn refusing_the_first_of_two_receives_does_not_end_the_second() {
+        use tokio::sync::oneshot::error::TryRecvError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let options = peerdrop::FolderOptions {
+            budget: Some(Arc::new(peerdrop::Budget::with_free_space(|_| Some(0)))),
+            ..Default::default()
+        };
+        let folder = peerdrop::Folder::open(dir.path(), options).unwrap();
+        let start = |id| {
+            let (ended, rx) = Completion::channel();
+            let inner = Box::new(folder.delivery("sender", id));
+            (Receiving { inner, ended }, rx)
+        };
+        let (first, mut one) = start("one");
+        let (second, mut two) = start("two");
+        let item = Item {
+            id: "1".into(),
+            kind: ItemKind::File,
+            path: Some("a".into()),
+            size: Some(42),
+            ..Default::default()
+        };
+        assert_eq!(
+            first.prepare(&[item]).await,
+            Err(DeclineReason::StorageFull)
+        );
+        assert!(matches!(
+            one.try_recv(),
+            Ok(Err(DeclineReason::StorageFull))
+        ));
+        assert!(matches!(two.try_recv(), Err(TryRecvError::Empty)));
+        drop(second);
+        assert!(matches!(two.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    fn report(ends: &[SendEnd]) -> Said {
+        Said {
             declined: None,
+            ends: ends.to_vec(),
             cancelled: false,
             error: None,
         }

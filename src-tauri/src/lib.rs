@@ -37,6 +37,10 @@ use waft_core::{
     UsageReport,
 };
 
+/// Waft Dev: built with `WAFT_DEV=1` (docs/android.md), a debug Android app beside the
+/// real Waft, which never asks the release feed or sends the daily count.
+const WAFT_DEV: bool = matches!(option_env!("WAFT_DEV"), Some(v) if !v.is_empty());
+
 type CoreState<'a> = State<'a, Arc<Core>>;
 type Result<T> = std::result::Result<T, CoreError>;
 

@@ -183,6 +183,62 @@ The far end is the `peerdrop` command, or the Python implementation written from
 | Local network and internet   | Android  | needs a phone: the same script, with the phone attached                                                                                                      | **not run**         |
 | Local network and internet   | iOS      | needs an iPhone                                                                                                                                              | **not run**         |
 
+### Waft ↔ PeerDrop v2 (#639, 2026-12-16)
+
+Waft on the standalone `peerdrop` library at commit 8eb7143, against the `peerdrop` command built from that commit, which speaks v2 by the links Waft and it give out, and PeerDrop's Python implementation, which reads v1 links only.
+
+| Path   | Waft    | What was run                                                                                                                                               | Result                                                                                                |
+| ------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| One PC | Windows | `node scripts/peerdrop-app-check.mjs` with `PEERDROP_PYTHON`: the command both ways by link and Nearby, folders both ways, 300 MB, App access, removing it | All 28 passed. Python sent a file and folder and fetched a folder using the v1 links from App access. |
+
+### PeerDrop v2 release checks (#651, 2026-12-17)
+
+Windows, with the standalone command and Waft both using PeerDrop `c40814b8`.
+The command sent a folder with two files, one inside a subfolder, to Waft
+and fetched it back over loopback. Both runs matched the paths and SHA-256
+hashes after each transfer. To repeat, set `PEERDROP` to the absolute path
+of the command and run
+`cargo test -p waft-core --lib peerdrop_cli_round_trip -- --ignored`.
+
+Chromium and Firefox each sent and received 2 MiB over the public relay.
+The browser tests checked SHA-256 after each transfer. The Firefox test
+suppresses a premature cancel event from Playwright's file chooser, so it
+doesn't verify native picker cancellation.
+
+Waft Dev from `7b276e6d` on a physical Samsung SM-S938U running Android 17
+fetched a random 2 MiB file from the Windows command and sent it back via
+the system file picker. Each direction used its own single-use v2 link.
+The installed APK matched the local build. The original, phone download
+and returned copy all had SHA-256
+`b500594c489b968779f9cc452dff96354cd6ade7a5de715a4a22ec45b9848592`.
+The connection route wasn't measured.
+
+On Linux loopback, the CI comparison for `e0385d49` measured 182.8 MiB/s
+for a large send versus 169.1 on main. Sending 10,000 files took 3,861 ms
+versus 4,278 ms overall. The wire portion took 1,906 ms versus 1,896 ms.
+These results cover one host. [PeerDrop #34](https://github.com/Today20092/peerdrop/issues/34)
+tracks the separate network and recovery benchmarks.
+
+On Windows, the optimized PeerDrop build passed its loopback control
+against itself, seven persistent-session tests and 24 recovery cases using
+25 MiB inputs. Paged metadata took 27 MiB of peak heap for 25,000 entries
+and 278 MiB for 250,000. This measured offers and answers without creating
+directories. Other builds were running. These checks don't measure
+competing transfers or recovery of a 50 GB file.
+
+### PeerDrop v2 recovery on Android (#640, 2026-12-16)
+
+Waft Dev (`app.usewaft.android.dev`, a debug build of 97d0727b) on a physical Samsung SM-S938U, Android 17, fetched a separate 320 MiB random file in each test from the Windows `peerdrop` command at 8eb7143. Each link allowed one delivery. A script drove the app over adb and its debugging port, and compared each saved file's SHA-256 with the original. Every row ended with one whole file, a matching SHA-256, and no hidden pending file or `.part` left beside it.
+
+| What happened mid-fetch        | How it was made to happen                                                  | Result                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The app went to the background | Home key at 25 %                                                           | Pass. Waft sends PeerDrop `pause` with reason `backgrounded` (the command reports "it was paused; what arrived is kept" but doesn't print the reason). No bytes moved while away. Reopening Waft Dev went on under the same delivery.                                                                                              |
+| Android killed the app         | `kill -9` at 27 %, so the process ID changed                               | Pass. The pending file stayed. Fetching the same link again went on from the 92 MB kept in it (the new fetch asked for 243,583,127 of 335,544,320 bytes) and published that same file.                                                                                                                                             |
+| Storage filled up              | Filler files in `/data/local/tmp` until the disk had 0 bytes free, at 25 % | Pass. Waft reported a storage failure and deleted its pending file. After the filler went, the same link fetched the file again from the start.                                                                                                                                                                                    |
+| Storage access was taken away  | A picked folder (`Download/R640Tree`) moved away at 25 %, then made again  | Pass, with a limit: Android 17 has no adb command to take back a folder grant, so this stands in for it. Waft reported a storage failure when it couldn't publish the file. After the folder came back, the same link fetched one whole file into it. The `.part` stayed in the moved-away folder, which Waft can no longer reach. |
+
+Before the fix in 71f48b24 the kill test left a 107,898,512-byte hidden pending file next to the saved one, because a fetch into Downloads always started a new file. `a_fetch_cut_off_by_a_restart_carries_on_in_its_part` in `crates/waft-core/src/transfer/carrier/peerdrop/loopback.rs` fails without that fix.
+
 ## Findings
 
 No Core bug turned up. The new tests passed on the first real run (one test-harness mistake of

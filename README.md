@@ -94,7 +94,7 @@ The desktop app updates itself: when a new version is out, it says so at launch 
   </picture>
 </p>
 
-Every device has its own key. Waft connects devices directly, even across different networks, using [iroh](https://github.com/n0-computer/iroh). Connections use QUIC with TLS 1.3, and every file is checked with BLAKE3, so nothing arrives corrupted.
+Every device has its own key. Waft talks to other Waft devices and other PeerDrop apps over [PeerDrop v2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md) on [iroh](https://github.com/n0-computer/iroh), and still answers PeerDrop v1 for older PeerDrop programs. Connections use QUIC with TLS 1.3, and every file is checked with BLAKE3, so nothing arrives corrupted. Spoken pairing codes work on the same Wi-Fi; invite links and QR codes work from anywhere.
 
 - **If a network blocks the direct path,** the data goes through a relay run by n0, the makers of iroh. The relay passes on encrypted data and keeps nothing.
 - **If they're offline,** the send is sealed to their devices first ([ADR 0012](docs/adr/0012-sealed-sends.md)), so the desktop that holds it can deliver it but never open it ([ADR 0013](docs/adr/0013-holder-hand-off.md)).
@@ -105,7 +105,7 @@ The website shows [who can see what](https://usewaft.app/how-it-works) along the
 
 Want a script, an app or an AI agent to exchange files with Waft? Start with [PeerDrop for developers](https://usewaft.app/peerdrop), or [Connect an app, script or agent to Waft](docs/protocol/README.md).
 
-- **PeerDrop**, from Waft 0.15.0: an open protocol for any program to send files straight to another, with no server or account. Use the [`peerdrop` command](crates/peerdrop-cli), the [Rust library](crates/peerdrop), or [the spec](docs/protocol/peerdrop-v1.md), which is free to use.
+- **PeerDrop v2** (with v1 still answered for older PeerDrop apps): the open protocol Waft runs on, for any program to send files straight to another with no server or account. Use the [`peerdrop` command](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop-cli), the [Rust library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop), [the spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md) and Waft's open extensions ([`x-text`](docs/protocol/x-text.md), [`x-drop-folder`](docs/protocol/x-drop-folder.md), [`x-hold`](docs/protocol/x-hold.md)). Older Waft versions (0.15.0 and earlier) need to update to talk to PeerDrop v2 Waft; existing data carries over automatically on first launch.
 - **With any version:** [Magic Wormhole](https://magic-wormhole.readthedocs.io) from any terminal, or [LocalSend](https://github.com/localsend/protocol) on the same network.
 
 ## Build from source

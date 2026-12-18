@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/peerdrop", "crates/peerdrop-cli", "crates/waft-core", "crates/waft-holder", "crates/waft-web", "src-tauri"]
+members = ["crates/waft-core", "crates/waft-holder", "crates/waft-web", "src-tauri"]
 exclude = ["vendor"]
 resolver = "3"
 
@@ -39,6 +39,15 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# A pairing code's password is scrypt over 32 MiB (PeerDrop v2 §11.2): about
+# 1.6 s per code unoptimised, which slows every test that pairs.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
 
 # Smaller shipped apps: optimise for size, link the whole program at once, drop symbols.
 # `pnpm bench net`: release speed for the timing tests, without the slow whole-program link.

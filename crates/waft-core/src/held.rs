@@ -1,7 +1,7 @@
 //! Held sends: what this desktop keeps for a device that is off (issue #128).
 //!
-//! The records persist here; the data lives in the serving store, held there
-//! by [`Blobs::hold`], so dropping a record and its hold lets GC remove it.
+//! Each held send is stored as numbered ciphertext files. Pre-PeerDrop-v2
+//! holds in the blob store are migrated to files on first launch (ADR 0022).
 //! A full holder refuses a new send; it never evicts an older one (decision 3).
 //! However a held send ends, [`HeldStore::end`] closes it in one call.
 
@@ -16,16 +16,78 @@ use crate::blobs::Blobs;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::platform::{DeviceKind, Platform, Storage, load_json, lock, save_json};
-use crate::wire::{HeldOutcome, Receipt};
+
+mod files;
+pub(crate) use files::Files;
+
+/// A recipient's signed word that it has a held send (#321): its device key
+/// signs the send's root and the device it was for. The sender closes a held
+/// send only on one that checks out, whoever passes it on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Receipt {
+    /// The device that has it: the one it was for, or another of the
+    /// recipient's that collected it (decision 8).
+    pub by: iroh::EndpointId,
+    pub sig: Vec<u8>,
+}
+
+const RECEIPT: &[u8] = b"waft/receipt/1\0";
+
+fn receipt_bytes(root: &str, for_device: &str) -> Vec<u8> {
+    [RECEIPT, root.as_bytes(), b"\0", for_device.as_bytes()].concat()
+}
+
+impl Receipt {
+    pub(crate) fn sign(me: &iroh::SecretKey, root: &str, for_device: &str) -> Self {
+        let sig = me.sign(&receipt_bytes(root, for_device));
+        Self {
+            by: me.public(),
+            sig: sig.to_bytes().to_vec(),
+        }
+    }
+
+    /// Whether `by` signed this for `root` and `for_device`.
+    pub(crate) fn checks_out(&self, root: &str, for_device: &str) -> bool {
+        let Ok(sig) = <[u8; iroh::Signature::LENGTH]>::try_from(self.sig.as_slice()) else {
+            return false;
+        };
+        let sig = iroh::Signature::from_bytes(&sig);
+        self.by
+            .verify(&receipt_bytes(root, for_device), &sig)
+            .is_ok()
+    }
+}
+
+/// How a held send ended, as its holder tells the sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum HeldOutcome {
+    Delivered,
+    Declined,
+    Expired,
+    /// The holder dropped it, or removed the sender or recipient.
+    Removed,
+    /// The recipient can't open its header: sealed by a Waft from before #377.
+    Outdated,
+}
+
+impl HeldOutcome {
+    /// It ended for every holder of the send, not only this one (decision 9).
+    pub(crate) fn is_last(self) -> bool {
+        matches!(self, Self::Delivered | Self::Declined | Self::Outdated)
+    }
+}
 
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
 const COPY_NOTICES: &str = "held_copy_notices";
+#[cfg(not(target_family = "wasm"))]
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The most sends a holder keeps at once, however small (#483).
+#[cfg(not(target_family = "wasm"))]
 const MAX_HELD: usize = 500;
 /// What each held send costs beside its files, against the storage limit: its
 /// record and listing, so empty sends can't pile up for free (#483).
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const OVERHEAD: u64 = 64 << 10;
 /// The most other holders a sender may name for one send.
 const MAX_COPIES: usize = 8;
@@ -76,6 +138,8 @@ pub struct Holding {
 struct Record {
     #[serde(flatten)]
     send: HeldSend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<Files>,
     #[serde(default)]
     header: Option<crate::seal::Sealed>,
     /// The recipient's other devices, which may collect it (decision 8).
@@ -126,6 +190,16 @@ pub(crate) enum Which<'a> {
     ExpiredBy(u64),
 }
 
+/// Metadata reserved along with the ciphertext. None of it may lag behind
+/// publishing the files, or a standby copy might be offered immediately.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct HandOff {
+    pub files: Files,
+    pub standby: bool,
+    pub relay: Option<String>,
+    pub push: Option<String>,
+}
+
 pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
     events: crate::event::EventBus,
@@ -171,14 +245,17 @@ impl HeldStore {
     }
 
     pub(crate) fn list(&self) -> Vec<HeldSend> {
-        lock(&self.items).iter().map(|r| r.send.clone()).collect()
+        lock(&self.items)
+            .iter()
+            .filter(|r| r.ready())
+            .map(|r| r.send.clone())
+            .collect()
     }
 
     pub(crate) fn used(&self) -> u64 {
         lock(&self.items).iter().map(|r| r.send.size).sum()
     }
 
-    /// The sealed header of a held send, to offer it with.
     /// Its sender cancelled `id` for `for_device`.
     pub(crate) fn mark_cancelled(&self, id: &str, for_device: &str) {
         lock(&self.cancelled).insert((id.to_owned(), for_device.to_owned()));
@@ -194,10 +271,22 @@ impl HeldStore {
         lock(&self.cancelled).retain(|(id, to)| keep(id, to));
     }
 
+    /// Includes a hand-off in progress. Its sender may cancel or release
+    /// the copy before it is ready for delivery.
+    pub(crate) fn find_from(&self, id: &str, target: &str, sender: &str) -> Option<HeldSend> {
+        lock(&self.items)
+            .iter()
+            .map(|r| &r.send)
+            .find(|h| h.id == id && h.for_device == target && h.from_device == sender)
+            .cloned()
+    }
+
+    /// The sealed header of a held send, to offer it with.
     pub(crate) fn header(&self, id: &str, for_device: &str) -> Option<crate::seal::Sealed> {
         lock(&self.items)
             .iter()
             .find(|r| r.send.id == id && r.send.for_device == for_device)
+            .filter(|r| r.ready())
             .and_then(|r| r.header.clone())
     }
 
@@ -209,6 +298,7 @@ impl HeldStore {
             .and_then(|r| r.push.clone())
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn set_push(&self, id: &str, for_device: &str, push: String) {
         self.edit(id, for_device, |r| r.push = Some(push));
     }
@@ -223,10 +313,7 @@ impl HeldStore {
     /// Sets whether a send from `from` waits beside its direct offer; false
     /// when it isn't held here for them.
     pub(crate) fn set_standby(&self, id: &str, for_device: &str, from: &str, on: bool) -> bool {
-        let theirs = self
-            .list()
-            .iter()
-            .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        let theirs = self.find_from(id, for_device, from).is_some();
         theirs && self.edit(id, for_device, |r| r.standby = on)
     }
 
@@ -258,10 +345,7 @@ impl HeldStore {
         from: &str,
         copies: Vec<String>,
     ) -> bool {
-        let theirs = self
-            .list()
-            .iter()
-            .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        let theirs = self.find_from(id, for_device, from).is_some();
         // Untrusted: only device ids, and few, so the holder dials no crowd.
         let copies = copies
             .into_iter()
@@ -431,6 +515,7 @@ impl HeldStore {
 
     /// Records a send to hold for `keep_days`, or refuses it when it would pass
     /// `limit` bytes. Nothing already held is ever dropped to make room.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn admit(
         &self,
@@ -443,6 +528,35 @@ impl HeldStore {
         limit: u64,
         header: Option<crate::seal::Sealed>,
         also: Vec<String>,
+    ) -> Result<HeldSend> {
+        self.admit_record(
+            id,
+            from_device,
+            for_device,
+            size,
+            group,
+            keep_days,
+            limit,
+            header,
+            also,
+            None,
+        )
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_record(
+        &self,
+        id: String,
+        from_device: String,
+        for_device: String,
+        size: u64,
+        group: HeldFor,
+        keep_days: u32,
+        limit: u64,
+        header: Option<crate::seal::Sealed>,
+        also: Vec<String>,
+        incoming: Option<HandOff>,
     ) -> Result<HeldSend> {
         let mut items = lock(&self.items);
         if self.moving.load(std::sync::atomic::Ordering::SeqCst) {
@@ -468,6 +582,15 @@ impl HeldStore {
             .into_iter()
             .take(crate::my_devices::MAX_DEVICES)
             .collect();
+        let (files, standby, copies, push) = match incoming {
+            Some(h) => (
+                Some(h.files),
+                h.standby,
+                h.relay.into_iter().collect(),
+                h.push,
+            ),
+            None => (None, false, Vec::new(), None),
+        };
         let held = HeldSend {
             id,
             from_device,
@@ -475,15 +598,16 @@ impl HeldStore {
             size,
             expires_at_ms: now_ms() + u64::from(keep_days) * DAY_MS,
             group,
-            copies: Vec::new(),
+            copies,
         };
         let mut next = items.clone();
         next.push(Record {
             send: held.clone(),
+            files,
             header,
             also,
-            push: None,
-            standby: false,
+            push,
+            standby,
         });
         self.commit(&mut items, next)?;
         Ok(held)
@@ -498,9 +622,7 @@ impl HeldStore {
         which: Which<'_>,
         notice: Option<HeldOutcome>,
     ) -> Result<Vec<HeldSend>> {
-        let ended = self.close(which, notice, None)?;
-        free(&self.blobs, &ended).await;
-        Ok(ended)
+        self.close(which, notice, None)
     }
 
     /// [`Self::end`] for a delivered send: its notices carry the recipient's
@@ -510,21 +632,13 @@ impl HeldStore {
         which: Which<'_>,
         receipt: Option<Receipt>,
     ) -> Result<Vec<HeldSend>> {
-        let ended = self.close(which, Some(HeldOutcome::Delivered), receipt.as_ref())?;
-        free(&self.blobs, &ended).await;
-        Ok(ended)
+        self.close(which, Some(HeldOutcome::Delivered), receipt.as_ref())
     }
 
-    /// [`Self::end`] for a caller that can't wait: the data is freed in the
-    /// background.
+    /// [`Self::end`] for a caller that can't wait.
     pub(crate) fn end_soon(&self, which: Which<'_>, notice: Option<HeldOutcome>) {
-        match self.close(which, notice, None) {
-            Ok(ended) if !ended.is_empty() => {
-                let blobs = self.blobs.clone();
-                n0_future::task::spawn(async move { free(&blobs, &ended).await });
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!("a held send didn't end: {e}"),
+        if let Err(e) = self.close(which, notice, None) {
+            tracing::warn!("a held send didn't end: {e}");
         }
     }
 
@@ -534,24 +648,24 @@ impl HeldStore {
         notice: Option<HeldOutcome>,
         receipt: Option<&Receipt>,
     ) -> Result<Vec<HeldSend>> {
-        let ended = match which {
+        let sends = match which {
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
             Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
             Which::MyDevices => self.remove(|h| h.group == HeldFor::MyDevices),
             Which::ExpiredBy(now) => self.remove(|h| h.expires_at_ms <= now),
         }?;
-        if ended.is_empty() {
-            return Ok(ended);
+        if sends.is_empty() {
+            return Ok(sends);
         }
         if let Some(outcome) = notice {
             let except = match which {
                 Which::Device(d) => vec![d],
                 _ => Vec::new(),
             };
-            self.tell(&ended, outcome, &except, receipt);
+            self.tell(&sends, outcome, &except, receipt);
         }
         self.wake.notify_one();
-        Ok(ended)
+        Ok(sends)
     }
 
     /// Drops what expired by `now`; its senders hear "Expired: not delivered".
@@ -595,13 +709,24 @@ impl HeldStore {
         if !removed.is_empty() {
             self.commit(&mut items, kept)?;
         }
-        Ok(removed.into_iter().map(|r| r.send).collect())
+        drop(items);
+        let mut sends = Vec::with_capacity(removed.len());
+        for r in removed {
+            if let Some(files) = r.files {
+                self.delete_files(&files);
+            }
+            sends.push(r.send);
+        }
+        Ok(sends)
     }
 
     fn commit(&self, items: &mut Vec<Record>, next: Vec<Record>) -> Result<()> {
         save_json(self.storage.as_ref(), KEY, &next)?;
         self.events.emit(crate::event::CoreEvent::Held(
-            next.iter().map(|r| r.send.clone()).collect(),
+            next.iter()
+                .filter(|r| r.ready())
+                .map(|r| r.send.clone())
+                .collect(),
         ));
         *items = next;
         Ok(())
@@ -609,20 +734,19 @@ impl HeldStore {
 }
 
 impl HeldStore {
-    /// Deletes held-send data whose record is gone: a tag delete that failed
-    /// or was cut off at shutdown, or a send that ended during a move.
-    /// Run at start, before any pull: a record whose pull was cut off (a
-    /// crash, a quit) points at incomplete data and goes too, so its sender
-    /// holds it again instead of it failing deliveries until it expires.
+    /// Migrates pre-PeerDrop-v2 held sends from the blob store into numbered
+    /// files, then deletes orphaned directories and records whose files are
+    /// incomplete (a pull cut off by a crash or quit).
     pub(crate) async fn sweep_orphans(&self) {
+        self.migrate_legacy(&self.blobs).await;
         // A missing folder's sends are all incomplete; they are dropped by a move.
         if !self.blobs.held_missing() {
             let mut broken = std::collections::HashSet::new();
-            for held in self.list() {
-                let whole = match held.id.parse() {
-                    Ok(root) => self.blobs.is_whole(root).await,
-                    Err(_) => false,
-                };
+            let records = lock(&self.items).clone();
+            self.sweep_files(&records);
+            for record in records {
+                let held = record.send;
+                let whole = record.files.as_ref().is_some_and(|f| self.whole(f));
                 if !whole {
                     broken.insert((held.id, held.for_device));
                 }
@@ -634,14 +758,6 @@ impl HeldStore {
                 }
             }
         }
-        let kept = || {
-            let items = lock(&self.items);
-            let ids = items
-                .iter()
-                .map(|r| (r.send.id.clone(), r.send.for_device.clone()));
-            ids.collect()
-        };
-        self.blobs.sweep_held(kept).await;
     }
 }
 
@@ -653,13 +769,6 @@ const NOTICES_KEEP: usize = 500;
 fn keep_last<T>(list: &mut Vec<T>, max: usize) {
     let extra = list.len().saturating_sub(max);
     list.drain(..extra);
-}
-
-/// Lets the blob store collect what the removed entries kept.
-async fn free(blobs: &Blobs, removed: &[HeldSend]) {
-    for held in removed {
-        blobs.unhold(&held.id, &held.for_device).await;
-    }
 }
 
 /// The store a move left behind, deleted once it is no longer the one in use.
@@ -703,7 +812,7 @@ impl HeldStore {
         // moved, until the restart opens the new store.
         {
             let _items = lock(&self.items);
-            if self.moving.swap(true, Ordering::SeqCst) {
+            if _items.iter().any(|r| !r.ready()) || self.moving.swap(true, Ordering::SeqCst) {
                 return Err(CoreError::invalid("held sends are moving already"));
             }
         }
@@ -720,9 +829,9 @@ impl HeldStore {
     }
 
     async fn copy_to(&self, target: PathBuf) -> Result<bool> {
-        let held = self.list().into_iter().map(|h| (h.id, h.for_device));
-        // Unsynced, the copies may not be there after the restart: stay put.
-        let lost = self.blobs.copy_held_to(target, held.collect()).await?;
+        let records = lock(&self.items).clone();
+        let mut lost = Vec::new();
+        self.copy_files(records, target, &mut lost).await?;
         for (id, for_device) in &lost {
             let which = Which::For(id, for_device);
             let _ = self.end(which, Some(HeldOutcome::Removed)).await;
@@ -787,20 +896,40 @@ mod tests {
         (load(storage.clone(), Blobs::memory()), storage)
     }
 
-    /// A store holding `a` from "phone" for "laptop" and a copy of its data.
-    async fn holding_data() -> (HeldStore, Blobs) {
-        let blobs = Blobs::memory();
-        let s = load(Arc::new(MemoryStorage::default()), blobs.clone());
-        admit(&s, "a", "laptop", 1).unwrap();
-        let data = blobs.serving().add_bytes(b"sealed".to_vec());
-        let data = data.temp_tag().await.unwrap();
-        blobs.hold("a", "laptop", data.hash()).await.unwrap();
-        (s, blobs)
-    }
-
-    async fn tags(blobs: &Blobs) -> usize {
-        use n0_future::StreamExt;
-        blobs.serving().tags().list().await.unwrap().count().await
+    /// A store on a desktop whose data folder is `dir`, holding `a` from
+    /// "phone" for "laptop" with a file on disk.
+    async fn holding_data(dir: &std::path::Path) -> (HeldStore, PathBuf) {
+        let blobs = Blobs::open(Some(dir.to_path_buf()), None).await.unwrap();
+        let s = HeldStore::load(
+            Arc::new(MemoryStorage::default()),
+            crate::event::EventBus::new(),
+            Arc::new(Desktop(Some(dir.to_path_buf()))),
+            blobs,
+        );
+        let files = Files::new();
+        let file_dir = s.directory(&files).unwrap();
+        std::fs::create_dir_all(&file_dir).unwrap();
+        std::fs::write(file_dir.join("0"), b"sealed").unwrap();
+        s.admit_record(
+            "a".into(),
+            "phone".into(),
+            "laptop".into(),
+            6,
+            HeldFor::MyDevices,
+            7,
+            10 * GB,
+            None,
+            Vec::new(),
+            Some(HandOff {
+                files: files.clone(),
+                standby: false,
+                relay: None,
+                push: None,
+            }),
+        )
+        .unwrap();
+        s.publish(&files, vec![6]).unwrap();
+        (s, file_dir)
     }
 
     fn admit(s: &HeldStore, id: &str, for_device: &str, size: u64) -> Result<HeldSend> {
@@ -911,8 +1040,9 @@ mod tests {
             HeldOutcome::Expired,
             HeldOutcome::Removed,
         ] {
-            let (s, blobs) = holding_data().await;
-            assert_eq!(tags(&blobs).await, 1);
+            let dir = tempfile::tempdir().unwrap();
+            let (s, file_dir) = holding_data(dir.path()).await;
+            assert!(file_dir.exists());
             let woken = s.wake.notified();
             let which = match outcome {
                 HeldOutcome::Expired => Which::ExpiredBy(u64::MAX),
@@ -920,7 +1050,7 @@ mod tests {
             };
             assert_eq!(s.end(which, Some(outcome)).await.unwrap().len(), 1);
             assert!(s.list().is_empty());
-            assert_eq!(tags(&blobs).await, 0, "{outcome:?} left its data");
+            assert!(!file_dir.exists(), "{outcome:?} left its data");
             let notice = Notice {
                 to: "phone".into(),
                 root: "a".into(),
@@ -933,61 +1063,85 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_secs(1), woken)
                 .await
                 .unwrap();
+            s.blobs.shutdown().await;
         }
     }
 
     #[tokio::test]
     async fn an_ending_the_sender_knows_of_tells_nobody() {
         // Cancelled by its sender, or failed to arrive.
-        let (s, blobs) = holding_data().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, file_dir) = holding_data(dir.path()).await;
         s.end(Which::For("a", "laptop"), None).await.unwrap();
         assert!(s.notices().is_empty());
-        assert_eq!(tags(&blobs).await, 0);
+        assert!(!file_dir.exists());
+        s.blobs.shutdown().await;
 
         // Its sender was removed: nobody to tell.
-        let (s, blobs) = holding_data().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, file_dir) = holding_data(dir.path()).await;
         let removed = Some(HeldOutcome::Removed);
         s.end(Which::Device("phone"), removed).await.unwrap();
         assert!(s.notices().is_empty());
-        assert_eq!(tags(&blobs).await, 0);
+        assert!(!file_dir.exists());
+        s.blobs.shutdown().await;
     }
 
     #[tokio::test]
     async fn a_delivered_send_tells_the_other_holder_too() {
-        let (s, _) = holding_data().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = holding_data(dir.path()).await;
         let desk = iroh::SecretKey::from_bytes(&[1; 32]).public().to_string();
         assert!(s.set_copies("a", "laptop", "phone", vec![desk.clone()]));
         let delivered = Some(HeldOutcome::Delivered);
         s.end(Which::For("a", "laptop"), delivered).await.unwrap();
         let to: Vec<_> = s.notices().into_iter().map(|n| n.to).collect();
         assert_eq!(to, ["phone".to_owned(), desk]);
+        s.blobs.shutdown().await;
     }
 
     /// A store on a desktop whose data folder is `dir`, holding one whole
-    /// send from "phone" for "laptop". Returns it and the send's id.
-    async fn holding_whole(dir: &std::path::Path) -> (HeldStore, String) {
-        let blobs = Blobs::memory();
+    /// file-backed send from "phone" for "laptop". Returns it, its storage, and its id.
+    async fn holding_whole(dir: &std::path::Path) -> (HeldStore, Arc<MemoryStorage>, String) {
+        let storage = Arc::new(MemoryStorage::default());
+        let blobs = Blobs::open(Some(dir.to_path_buf()), None).await.unwrap();
         let s = HeldStore::load(
-            Arc::new(MemoryStorage::default()),
+            storage.clone(),
             crate::event::EventBus::new(),
             Arc::new(Desktop(Some(dir.into()))),
-            blobs.clone(),
+            blobs,
         );
-        let mut collection = iroh_blobs::format::collection::Collection::default();
-        let data = blobs.serving().add_bytes(b"sealed".to_vec());
-        let data = data.temp_tag().await.unwrap();
-        collection.push("0".into(), data.hash());
-        let root = collection.store(blobs.serving()).await.unwrap().hash();
-        let id = root.to_string();
-        admit(&s, &id, "laptop", 1).unwrap();
-        blobs.hold(&id, "laptop", root).await.unwrap();
-        (s, id)
+        let id = iroh_blobs::Hash::new(b"sealed").to_string();
+        let files = Files::new();
+        let file_dir = s.directory(&files).unwrap();
+        std::fs::create_dir_all(&file_dir).unwrap();
+        std::fs::write(file_dir.join("0"), b"sealed").unwrap();
+        s.admit_record(
+            id.clone(),
+            "phone".into(),
+            "laptop".into(),
+            6,
+            HeldFor::MyDevices,
+            7,
+            10 * GB,
+            None,
+            Vec::new(),
+            Some(HandOff {
+                files: files.clone(),
+                standby: false,
+                relay: None,
+                push: None,
+            }),
+        )
+        .unwrap();
+        s.publish(&files, vec![6]).unwrap();
+        (s, storage, id)
     }
 
     #[tokio::test]
     async fn a_send_arriving_during_a_move_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let (s, id) = holding_whole(dir.path()).await;
+        let (s, storage, id) = holding_whole(dir.path()).await;
         let folder = dir.path().join("elsewhere");
         let (moved, arrived) = tokio::join!(s.move_to(folder.to_str()), async {
             admit(&s, "b", "laptop", 1)
@@ -997,23 +1151,33 @@ mod tests {
         // The old store stays in use until the restart: still refused.
         assert!(admit(&s, "c", "laptop", 1).is_err());
         assert_eq!(s.list().len(), 1);
+        s.blobs.shutdown().await;
 
         let data = Some(dir.path().join("data"));
         let to = Blobs::open(data, folder.to_str()).await.unwrap();
-        assert!(to.is_whole(id.parse().unwrap()).await);
+        let reloaded = HeldStore::load(
+            storage,
+            crate::event::EventBus::new(),
+            Arc::new(Desktop(Some(dir.path().into()))),
+            to.clone(),
+        );
+        let (moved_dir, sizes) = reloaded.files(&id, "laptop").unwrap();
+        assert_eq!(sizes, vec![6]);
+        assert_eq!(std::fs::read(moved_dir.join("0")).unwrap(), b"sealed");
         to.shutdown().await;
     }
 
     #[tokio::test]
     async fn a_failed_move_takes_sends_again() {
         let dir = tempfile::tempdir().unwrap();
-        let (s, _) = holding_whole(dir.path()).await;
+        let (s, _, _) = holding_whole(dir.path()).await;
         let folder = dir.path().join("elsewhere");
         std::fs::create_dir_all(&folder).unwrap();
         // A file where the store would go: it can't open.
         std::fs::write(folder.join(crate::blobs::HELD_STORE), b"").unwrap();
         assert!(s.move_to(folder.to_str()).await.is_err());
         admit(&s, "b", "laptop", 1).unwrap();
+        s.blobs.shutdown().await;
     }
 
     #[tokio::test]
@@ -1036,44 +1200,114 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn data_with_no_record_is_swept() {
+    async fn legacy_held_sends_migrate_to_files_and_broken_ones_are_swept() {
         let dir = tempfile::tempdir().unwrap();
-        let (s, id) = holding_whole(dir.path()).await;
-        let blobs = s.blobs.clone();
+        let blobs = Blobs::open(Some(dir.path().to_path_buf()), None)
+            .await
+            .unwrap();
         let store = blobs.serving();
-        let data = store.add_bytes(b"x".to_vec()).temp_tag().await.unwrap();
-        blobs.hold("gone", "laptop", data.hash()).await.unwrap();
-        let raw = iroh_blobs::HashAndFormat::raw(data.hash());
-        store.tags().set("not-held", raw).await.unwrap();
-        // A pull cut off by a crash: its record and tag stayed, a blob didn't arrive.
+        // A whole pre-PeerDrop-v2 held send in the blob store.
+        let mut collection = iroh_blobs::format::collection::Collection::default();
+        let data = store
+            .add_bytes(b"legacy ciphertext".to_vec())
+            .temp_tag()
+            .await
+            .unwrap();
+        collection.push("0".into(), data.hash());
+        let root = collection.store(store).await.unwrap().hash();
+        let id = root.to_string();
+        store
+            .tags()
+            .set(
+                format!("waft-held-{id}-laptop"),
+                iroh_blobs::HashAndFormat::hash_seq(root),
+            )
+            .await
+            .unwrap();
+        // An unrelated tag stays untouched.
+        store
+            .tags()
+            .set("not-held", iroh_blobs::HashAndFormat::raw(data.hash()))
+            .await
+            .unwrap();
+        // A legacy pull cut off by a crash: its blob never arrived.
         let seq: iroh_blobs::hashseq::HashSeq =
             std::iter::once(iroh_blobs::Hash::new(b"never pulled")).collect();
         let cut = store.add_bytes(seq.into_inner()).temp_tag().await.unwrap();
         let cut_id = cut.hash().to_string();
+        store
+            .tags()
+            .set(
+                format!("waft-held-{cut_id}-laptop"),
+                iroh_blobs::HashAndFormat::hash_seq(cut.hash()),
+            )
+            .await
+            .unwrap();
+
+        let storage = Arc::new(MemoryStorage::default());
+        let s = HeldStore::load(
+            storage,
+            crate::event::EventBus::new(),
+            Arc::new(Desktop(Some(dir.path().into()))),
+            blobs.clone(),
+        );
+        admit(&s, &id, "laptop", 17).unwrap();
         admit(&s, &cut_id, "laptop", 1).unwrap();
-        blobs.hold(&cut_id, "laptop", cut.hash()).await.unwrap();
-        assert_eq!(tags(&blobs).await, 4);
+
         s.sweep_orphans().await;
+
         let left: Vec<_> = {
             use n0_future::StreamExt;
             let list = store.tags().list().await.unwrap();
-            list.map(|t| t.unwrap().name.to_string()).collect().await
+            list.map(|t| String::from_utf8_lossy(t.unwrap().name.as_ref()).into_owned())
+                .collect()
+                .await
         };
-        assert_eq!(left.len(), 2, "{left:?}");
-        assert!(left.iter().any(|t| t.contains(&id)));
-        assert!(left.iter().any(|t| t.contains("not-held")));
+        assert_eq!(left, ["not-held"], "all legacy waft-held-* tags cleared");
         let ids: Vec<_> = s.list().into_iter().map(|h| h.id).collect();
-        assert_eq!(ids, [id], "the cut-off record stayed");
+        assert_eq!(
+            ids,
+            std::slice::from_ref(&id),
+            "only the whole legacy send carried over"
+        );
+        let (migrated_dir, sizes) = s.files(&id, "laptop").expect("migrated to files");
+        assert_eq!(sizes, vec![17]);
+        assert_eq!(
+            std::fs::read(migrated_dir.join("0")).unwrap(),
+            b"legacy ciphertext"
+        );
+        blobs.shutdown().await;
     }
 
     #[tokio::test]
     async fn the_copies_list_keeps_few_valid_ids() {
-        let (s, _) = holding_data().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = holding_data(dir.path()).await;
         let ids: Vec<String> = (0..12u8)
             .map(|i| iroh::SecretKey::from_bytes(&[i; 32]).public().to_string())
             .collect();
         let copies = std::iter::once("not an id".to_owned()).chain(ids.clone());
         assert!(s.set_copies("a", "laptop", "phone", copies.collect()));
         assert_eq!(s.list()[0].copies, ids[..MAX_COPIES]);
+        s.blobs.shutdown().await;
+    }
+
+    #[test]
+    fn a_receipt_checks_out_only_for_what_it_signed() {
+        let phone = iroh::SecretKey::generate();
+        let receipt = Receipt::sign(&phone, "root", "phone");
+        assert!(receipt.checks_out("root", "phone"));
+        assert!(!receipt.checks_out("other", "phone"));
+        assert!(!receipt.checks_out("root", "laptop"));
+        let forged = Receipt {
+            by: iroh::SecretKey::generate().public(),
+            ..receipt.clone()
+        };
+        assert!(!forged.checks_out("root", "phone"));
+        let cut = Receipt {
+            sig: receipt.sig[1..].to_vec(),
+            ..receipt
+        };
+        assert!(!cut.checks_out("root", "phone"));
     }
 }

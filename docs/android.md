@@ -28,6 +28,21 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 - The version name comes from `version` in `src-tauri/tauri.conf.json`, and the code from its `bundle.android.versionCode`, which `node scripts/release.mjs set` writes: major × 10^7 + minor × 10^4 + patch × 100 + rc, with 99 for a final release so it sorts after its release candidates (`docs/releasing.md`).
 - Afterwards delete the Gradle output under `src-tauri/gen/android`: `app/build`, `app/src/main/jniLibs`, `build`, `buildSrc/build`, `buildSrc/.gradle` and `.gradle`. Leave the shared `CARGO_TARGET_DIR`. `git clean -X` there also deletes `keystore.properties`, so delete those folders by name.
 
+## Waft Dev beside the real Waft
+
+`WAFT_DEV=1` turns the debug build into **Waft Dev**: package `app.usewaft.android.dev`, named "Waft Dev", installed beside the owner's Waft with its own data, device key and pairings. Use it for phone tests that must not touch the real install (#640). Every step of `scripts/android-debug.sh` takes it:
+
+```sh
+WAFT_DEV=1 scripts/android-debug.sh build
+WAFT_DEV=1 WAFT_DEVICE=<serial> scripts/android-debug.sh install   # then run, logs, pull
+```
+
+- Debug only: Gradle refuses a release task with `WAFT_DEV=1`, so the AAB and release APK never change.
+- No push: `google-services.json` registers only the real package, so Waft Dev builds without Firebase and never offers Wake by push; its presence service runs whenever it has Contacts or is discoverable.
+- No production links: it drops the `https://usewaft.app` App Links, never asks the release feed for an update (an update would replace the real Waft) and never sends the daily count.
+- Rebuild without `WAFT_DEV` before installing an ordinary debug build: both write the same APK path, and Cargo rebuilds the shell when the variable changes.
+- Still shared with Waft: the launcher icon, the `waft://` scheme (Android may ask which app opens a link) and the received-files folder in Downloads. Feedback and crash reports still go to api.usewaft.app when sent. A test update feed, a Developer section and CI builds are #539.
+
 ## On an emulator
 
 Check routine changes on an emulator and leave the owner's phone for what needs one: Nearby, the camera, Samsung's own behaviour, speed. CI's `android-smoke` job does the same on API 34, and uploads its log and screenshot.

@@ -1,11 +1,13 @@
 //! Nearby: Waft and LocalSend devices on the local network, and who may see
 //! this one.
 //!
-//! Two ways in, one list: a Waft device found by mDNS is listed once it answers
-//! `Probe` with its profile (devices set to `contactsOnly` or `off` refuse
-//! strangers, so they stay hidden); a LocalSend device is listed when its
-//! multicast announcement or `/register` arrives (see `localsend`). Nearby
-//! remembers which protocol reaches each id; the UI treats ids as opaque.
+//! Two ways in, one list: a device found by PeerDrop's local discovery is
+//! listed once it says who it is. A Waft device answers `x-waft-profile` with
+//! its profile, and is listed once, under its own id; another PeerDrop app
+//! answers `probe`. Devices set to `contactsOnly` or `off` refuse strangers, so
+//! they stay hidden. A LocalSend device is listed when its multicast
+//! announcement or `/register` arrives (see `localsend`). Nearby remembers which
+//! protocol reaches each id; the UI treats ids as opaque.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -68,6 +70,22 @@ pub(crate) fn peerdrop_id(id: &str) -> Option<&str> {
     id.strip_prefix(PEERDROP_PREFIX)
 }
 
+/// PeerDrop's mDNS details without a code's slot.
+#[cfg(not(target_family = "wasm"))]
+fn without_slot(details: &str) -> String {
+    let parts = details.split(' ').filter(|part| !part.starts_with("slot="));
+    parts.collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a PeerDrop app's mDNS details (`v=2 rev=…`) name v2 or later. One
+/// that names none speaks v1.
+#[cfg(not(target_family = "wasm"))]
+fn speaks_v2(details: Option<&str>) -> bool {
+    let mut parts = details.unwrap_or_default().split(' ');
+    let version = parts.find_map(|part| part.strip_prefix("v="));
+    version.and_then(|v| v.parse::<u32>().ok()).unwrap_or(1) >= 2
+}
+
 /// Why Nearby can't run here (multicast blocked, no network).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct NearbyUnavailable {
@@ -98,12 +116,11 @@ pub(crate) struct Nearby {
     asked: Mutex<HashMap<String, Option<String>>>,
     /// Lookups running now, so a burst of announcements dials once.
     asking: Mutex<HashSet<String>>,
-    /// Strangers mDNS reported and hasn't expired, with the profile token they
-    /// advertised: mDNS reports each once, so turning visible looks them up here.
-    #[cfg(not(target_family = "wasm"))]
-    heard: Mutex<HashMap<String, (iroh::EndpointAddr, Option<String>)>>,
-    /// Where each listed PeerDrop device was heard.
-    peerdrop: Mutex<HashMap<String, iroh::EndpointAddr>>,
+    /// Where each listed PeerDrop device was heard, and whether it speaks v2.
+    peerdrop: Mutex<HashMap<String, (iroh::EndpointAddr, bool)>>,
+    /// Where each listed Waft device was heard (from mDNS or `look_back`), so
+    /// offline links with one-way multicast still dial its direct address.
+    waft_addrs: Mutex<HashMap<iroh::EndpointId, iroh::EndpointAddr>>,
     /// How to reach each listed LocalSend device, and when it was last heard;
     /// `true` once the device proved its fingerprint.
     #[cfg(not(target_family = "wasm"))]
@@ -123,8 +140,7 @@ impl Nearby {
             asked: Mutex::new(HashMap::new()),
             asking: Mutex::new(HashSet::new()),
             peerdrop: Mutex::default(),
-            #[cfg(not(target_family = "wasm"))]
-            heard: Mutex::new(HashMap::new()),
+            waft_addrs: Mutex::default(),
             #[cfg(not(target_family = "wasm"))]
             localsend: Mutex::new(HashMap::new()),
             #[cfg(not(target_family = "wasm"))]
@@ -194,9 +210,14 @@ impl Nearby {
         lock(&self.devices).iter().any(|d| d.id == id)
     }
 
-    /// Where a listed PeerDrop device was heard.
-    pub(crate) fn peerdrop_addr(&self, id: &str) -> Option<iroh::EndpointAddr> {
+    /// Where a listed PeerDrop device was heard, and whether it speaks v2.
+    pub(crate) fn peerdrop_addr(&self, id: &str) -> Option<(iroh::EndpointAddr, bool)> {
         lock(&self.peerdrop).get(id).cloned()
+    }
+
+    /// Where a listed Nearby Waft device was heard, if its address is known.
+    pub(crate) fn waft_addr(&self, peer: iroh::EndpointId) -> Option<iroh::EndpointAddr> {
+        lock(&self.waft_addrs).get(&peer).cloned()
     }
 
     pub(crate) fn unavailable(&self) -> Option<NearbyUnavailable> {
@@ -234,7 +255,9 @@ impl Nearby {
 
 impl Inner {
     /// Applies Discoverability to mDNS: `off` still listens and resolves, so
-    /// contacts are found on the LAN, but doesn't advertise.
+    /// contacts are found on the LAN, but doesn't advertise. Strangers find
+    /// this device through PeerDrop's discovery, only while it is visible to
+    /// everyone.
     pub(crate) fn apply_discoverability(
         self: &std::sync::Arc<Self>,
         value: Discoverability,
@@ -250,32 +273,19 @@ impl Inner {
             // LocalSend opens a LAN port and accepts strangers' offers: only for everyone.
             self.localsend
                 .set_enabled(value == Discoverability::Everyone);
-            // Other apps too: they see this device, and it them, only for everyone.
+            // Other apps too: they see this device, and it them, only for
+            // everyone, or while it shows an invite's code.
             lock(&self.nearby.peerdrop).clear();
+            lock(&self.nearby.waft_addrs).clear();
             self.node.peerdrop_mdns.stop();
-            if value == Discoverability::Everyone
+            if (value == Discoverability::Everyone || self.pairing.slot().is_some())
                 && let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true)
             {
                 log::warn!("PeerDrop apps can't find this device: {e}");
             }
+            // PeerDrop's restarts above, so it reports every device again.
             match self.node.mdns.set(&self.node.endpoint, advertise) {
-                Ok(started) => {
-                    self.check_multicast();
-                    // A kept mDNS won't report devices it already heard again.
-                    if !started && value == Discoverability::Everyone {
-                        let heard: Vec<_> = lock(&self.nearby.heard).values().cloned().collect();
-                        for (addr, version) in heard {
-                            // Some became Contacts since, and aren't strangers.
-                            if self
-                                .contacts
-                                .get(&crate::ContactId(addr.id.to_string()))
-                                .is_none()
-                            {
-                                self.consider(addr, version);
-                            }
-                        }
-                    }
-                }
+                Ok(_) => self.check_multicast(),
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
                     reason: error.to_string(),
                 })),
@@ -299,7 +309,7 @@ impl Inner {
             // Sends succeed then, but go into the tunnel: searching would never end.
             .or_else(|| {
                 self.platform.vpn_takes_lan().then(|| {
-                    "a VPN on this device sends local network traffic through its tunnel;                      exclude Waft from it, or pair with a code"
+                    "a VPN on this device sends local network traffic through its tunnel;                      exclude Waft from it, or pair with a link"
                         .to_owned()
                 })
             })
@@ -321,8 +331,8 @@ fn multicast_refused() -> Option<std::io::Error> {
     }
 }
 
-/// Follows mDNS discoveries, of PeerDrop apps or of Waft devices, until the
-/// endpoint closes.
+/// Follows mDNS discoveries, of PeerDrop peers (Waft devices among them) or
+/// of Waft's own service, which finds only Contacts, until the endpoint closes.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool) {
     use iroh_mdns_address_lookup::DiscoveryEvent;
@@ -360,19 +370,16 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool)
                     if peerdrop {
                         this.discovered_app(addr, version);
                     } else {
-                        this.discovered(addr, version);
+                        this.discovered(addr);
                     }
                 }
                 Some(DiscoveryEvent::Expired { endpoint_id }) if peerdrop => {
-                    let id = peerdrop_device(&endpoint_id.to_string());
+                    let key = endpoint_id.to_string();
+                    let id = peerdrop_device(&key);
                     lock(&this.nearby.asked).remove(&id);
+                    lock(&this.nearby.waft_addrs).remove(&endpoint_id);
                     this.nearby.forget_app(&id);
-                }
-                Some(DiscoveryEvent::Expired { endpoint_id }) => {
-                    let id = endpoint_id.to_string();
-                    lock(&this.nearby.heard).remove(&id);
-                    lock(&this.nearby.asked).remove(&id);
-                    this.nearby.edit(|d| d.retain(|d| d.id != id));
+                    this.nearby.edit(|d| d.retain(|d| d.id != key));
                 }
                 Some(_) => {}
                 None => break,
@@ -383,95 +390,83 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool)
 
 #[cfg(not(target_family = "wasm"))]
 impl Inner {
-    /// mDNS reported a device at `addr` advertising profile token `version`.
-    pub(crate) fn discovered(
-        self: &std::sync::Arc<Self>,
-        addr: iroh::EndpointAddr,
-        version: Option<String>,
-    ) {
+    /// Waft's own mDNS reported a device at `addr`: an offline Contact heard
+    /// on the LAN is reachable now, so don't leave it waiting out presence's
+    /// backoff. Strangers are found through PeerDrop's discovery instead.
+    pub(crate) fn discovered(self: &std::sync::Arc<Self>, addr: iroh::EndpointAddr) {
         let peer = addr.id;
-        if peer == self.node.endpoint.id() {
-            return;
-        }
-        let Some(c) = self.contacts.get(&crate::ContactId(peer.to_string())) else {
-            self.consider(addr, version);
-            return;
-        };
-        // An offline Contact heard on the LAN is reachable now: don't leave
-        // it waiting out presence's backoff.
-        if !c.blocked && self.contacts.link(peer).is_none() {
+        if let Some(c) = self.contacts.get(&crate::ContactId(peer.to_string()))
+            && !c.blocked
+            && self.contacts.link(peer).is_none()
+        {
             self.contacts.heard_nearby(peer);
         }
     }
 
-    /// A stranger mDNS reported: remembers it, and looks it up unless it was
-    /// already asked with this profile token.
-    fn consider(self: &std::sync::Arc<Self>, addr: iroh::EndpointAddr, version: Option<String>) {
-        let id = addr.id.to_string();
-        {
-            let mut heard = lock(&self.nearby.heard);
-            if heard.len() >= MAX_ASKED && !heard.contains_key(&id) {
-                // shortcut: forget everyone rather than track age, as `asked` does.
-                heard.clear();
-            }
-            heard.insert(id.clone(), (addr.clone(), version.clone()));
+    /// Asks a discovered device who it is, and lists it if it says. Only a
+    /// device visible to everyone looks others up: asking shows them its id.
+    /// Returns whether the device answered (with who it is, or a refusal).
+    pub(crate) async fn look_up(self: std::sync::Arc<Self>, addr: iroh::EndpointAddr) -> bool {
+        match self.ask_waft(addr.clone()).await {
+            Some(true) => true,
+            Some(false) => self.look_up_app(addr, true).await.is_some(),
+            None => false,
         }
-        if !self.nearby.should_ask(&id, &version) {
-            return;
-        }
-        let this = self.clone();
-        n0_future::task::spawn(async move {
-            let answered = this.clone().look_up(addr).await;
-            this.nearby.asked(&id, version, answered);
-        });
     }
 
-    /// Asks a discovered device for its profile and lists it if it answers.
-    /// Only a device visible to everyone looks others up: even a `Probe`, which
-    /// carries no profile, shows them this device's id.
-    /// Returns whether the device answered (with a profile or a refusal).
-    pub(crate) async fn look_up(self: std::sync::Arc<Self>, addr: iroh::EndpointAddr) -> bool {
-        if self.settings.get().discoverability != Discoverability::Everyone {
-            return false;
+    /// Asks a device for its Waft profile over PeerDrop (`x-waft-profile`
+    /// without one of this device's own: `Probe`), and lists it as a Waft
+    /// device if it answers, or drops it if it hides now. `Some(false)`: it
+    /// isn't a Waft device of this version; `None`: it never answered.
+    async fn ask_waft(self: &std::sync::Arc<Self>, addr: iroh::EndpointAddr) -> Option<bool> {
+        use crate::waft_profile::{X_WAFT_PROFILE, body};
+        let visible = || self.settings.get().discoverability == Discoverability::Everyone;
+        if !visible() {
+            return None;
         }
-        let id = addr.id.to_string();
-        let connect = self.node.endpoint.connect(addr, crate::CONTROL_ALPN);
-        let Ok(Ok(conn)) =
-            n0_future::time::timeout(std::time::Duration::from_secs(5), connect).await
-        else {
-            return false;
+        let peer = addr.id;
+        let id = peer.to_string();
+        let ask = async {
+            let session = match self.waft_session(addr.clone(), false).await {
+                Ok(Some((_, session))) => session,
+                Ok(None) => return Some(None),
+                Err(e) if crate::contacts::is_older_waft(&e) => return Some(None),
+                Err(_) => return None,
+            };
+            let answer = session.extension(X_WAFT_PROFILE, body(None)).await.ok()?;
+            Some(Some(answer.and_then(crate::waft_profile::profile)))
         };
-        let answer = self.ask_profile(&conn, &crate::wire::Request::Probe).await;
-        conn.close(0u32.into(), b"looked up");
+        let within = std::time::Duration::from_secs(10);
+        let answer = n0_future::time::timeout(within, ask).await.ok()??;
+        let Some(answer) = answer else {
+            return Some(false);
+        };
         match answer {
-            Ok(Some(profile)) => {
-                let device = NearbyDevice {
+            Some(profile) if visible() => {
+                // Before the list shows it, so that a tap finds its direct address.
+                if !addr.addrs.is_empty() {
+                    lock(&self.nearby.waft_addrs).insert(peer, addr);
+                }
+                let listed = self.nearby.list_stranger(NearbyDevice {
                     id,
-                    name: profile.name,
+                    name: crate::text::clean_name(&profile.name),
                     photo: profile.photo,
                     app: NearbyApp::Waft,
                     device_kind: profile.kind,
                     app_name: None,
-                };
-                // Waft's own protocol reaches it, which does more.
-                self.nearby.forget_app(&peerdrop_device(&device.id));
-                self.nearby.edit(|d| {
-                    let full = d.len() >= MAX_DEVICES;
-                    match d.iter_mut().find(|d| d.id == device.id) {
-                        Some(listed) => *listed = device,
-                        None if !full => d.push(device),
-                        None => {}
-                    }
                 });
-                true
+                if !listed {
+                    lock(&self.nearby.waft_addrs).remove(&peer);
+                }
             }
+            Some(_) => return None,
             // It hides from strangers now: stop showing it.
-            Ok(None) => {
+            None => {
+                lock(&self.nearby.waft_addrs).remove(&peer);
                 self.nearby.edit(|d| d.retain(|d| d.id != id));
-                true
             }
-            Err(_) => false,
         }
+        Some(true)
     }
 
     /// Gives this device's profile a new token in its mDNS announcement (only
@@ -482,13 +477,39 @@ impl Inner {
             visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
         let rev = data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<4>());
-        let details = format!("v={} rev={rev}", peerdrop::wire::PROTOCOL);
+        // It answers v1 too; the newest is the one named.
+        let details = format!("v={} rev={rev}", peerdrop::v2::PROTOCOL);
+        self.publish_details(&details);
+    }
+
+    /// Publishes PeerDrop's mDNS `details`, with the slot of an open invite's
+    /// code, where a joiner looks for it (PeerDrop v2 §11.2).
+    fn publish_details(&self, details: &str) {
+        let slot = (self.pairing.slot()).map_or_else(String::new, |s| format!(" slot={s}"));
+        let details = format!("{}{slot}", without_slot(details));
         self.node
             .peerdrop_mdns
             .set_version(&self.node.endpoint, Some(details));
     }
 
-    /// mDNS reported a PeerDrop app at `addr`, with its details `version`.
+    /// Shows the slot of an open invite's code on PeerDrop's mDNS, or stops
+    /// showing it. While hidden from everyone, that mDNS runs only meanwhile.
+    pub(crate) fn show_code_slot(&self) {
+        if self.settings.get().discoverability != Discoverability::Everyone {
+            if self.pairing.slot().is_none() {
+                self.node.peerdrop_mdns.stop();
+            } else if let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true) {
+                log::warn!("nobody here can find this device by its code: {e}");
+            }
+        }
+        // The same `rev`: Nearby peers have no reason to look this device up again.
+        match self.node.peerdrop_mdns.version() {
+            Some(details) => self.publish_details(&details),
+            None => self.announce_profile(),
+        }
+    }
+
+    /// PeerDrop's mDNS reported a peer at `addr`, with its details `version`.
     pub(crate) fn discovered_app(
         self: &std::sync::Arc<Self>,
         addr: iroh::EndpointAddr,
@@ -496,20 +517,32 @@ impl Inner {
     ) {
         let addr = peerdrop::nearby::on_this_network(addr);
         let key = addr.id.to_string();
-        let known = self.contacts.get(&crate::ContactId(key.clone())).is_some();
-        if addr.id == self.node.endpoint.id() || known || self.nearby.lists(addr.id) {
+        if self.contacts.get(&crate::ContactId(key.clone())).is_some() {
+            self.discovered(addr);
+            return;
+        }
+        if addr.id == self.node.endpoint.id() {
             return;
         }
         let id = peerdrop_device(&key);
+        let v2 = speaks_v2(version.as_deref());
         if let Some(listed) = lock(&self.nearby.peerdrop).get_mut(&id) {
-            *listed = addr.clone();
+            *listed = (addr.clone(), v2);
         }
+        if !addr.addrs.is_empty() && self.nearby.lists(addr.id) {
+            lock(&self.nearby.waft_addrs).insert(addr.id, addr.clone());
+        }
+        // A code's slot coming or going is no new profile.
+        let version = version.as_deref().map(without_slot);
         if !self.nearby.should_ask(&id, &version) {
             return;
         }
         let this = self.clone();
         n0_future::task::spawn(async move {
-            let answered = this.look_up_app(addr).await.is_some();
+            let answered = match v2 {
+                true => this.clone().look_up(addr).await,
+                false => this.look_up_app(addr, false).await.is_some(),
+            };
             this.nearby.asked(&id, version, answered);
         });
     }
@@ -517,14 +550,21 @@ impl Inner {
     /// Asks a PeerDrop app who it is, and lists it if it says. `None` if it
     /// never answered. Only a device visible to everyone asks: asking shows
     /// them this device's id.
-    async fn look_up_app(&self, addr: iroh::EndpointAddr) -> Option<()> {
+    async fn look_up_app(&self, addr: iroh::EndpointAddr, v2: bool) -> Option<()> {
         let visible = || self.settings.get().discoverability == Discoverability::Everyone;
         if !visible() {
             return None;
         }
         let ask = async {
-            let connect = self.node.endpoint.connect(addr.clone(), peerdrop::ALPN);
-            let conn = connect.await.ok()?;
+            let alpn = if v2 {
+                peerdrop::v2::ALPN
+            } else {
+                peerdrop::ALPN
+            };
+            let conn = self.node.endpoint.connect(addr.clone(), alpn).await.ok()?;
+            if v2 {
+                return peerdrop::v2::probe(&conn).await.ok();
+            }
             let session = peerdrop::Session::open(conn, self.node.device_id()).await;
             session.ok()?.probe().await.ok()
         };
@@ -532,17 +572,13 @@ impl Inner {
         let within = std::time::Duration::from_secs(10);
         let answer = n0_future::time::timeout(within, ask).await.ok()??;
         let id = peerdrop_device(&addr.id.to_string());
-        let Some(app) = answer.filter(|a| {
-            // It is listed, or will be, through Waft's own protocol.
-            a.profile.app != crate::transfer::APP && !self.nearby.lists(addr.id)
-        }) else {
+        let Some(app) = answer else {
             self.nearby.forget_app(&id);
             return Some(());
         };
         if !visible() {
             return None;
         }
-        use peerdrop::wire::DeviceKind as Kind;
         let app_name = crate::text::clean_name(&app.profile.app);
         let name = crate::text::clean_name(&app.profile.device_name);
         let device = NearbyDevice {
@@ -553,17 +589,12 @@ impl Inner {
             },
             id: id.clone(),
             photo: None,
-            device_kind: match app.profile.device_kind {
-                Kind::Phone => DeviceKind::Phone,
-                Kind::Tablet => DeviceKind::Tablet,
-                Kind::Web => DeviceKind::Browser,
-                _ => DeviceKind::Computer,
-            },
+            device_kind: crate::pairing::kind_of(app.profile.device_kind),
             app: NearbyApp::PeerDrop,
             app_name: Some(app_name).filter(|n| !n.is_empty()),
         };
         // Before the list shows it, so that a tap finds it.
-        lock(&self.nearby.peerdrop).insert(id.clone(), addr);
+        lock(&self.nearby.peerdrop).insert(id.clone(), (addr, v2));
         if !self.nearby.list_stranger(device) {
             lock(&self.nearby.peerdrop).remove(&id);
         }
@@ -634,7 +665,7 @@ impl Nearby {
     }
 
     /// Lists, or refreshes, a device of another app; false when there is no room.
-    fn list_stranger(&self, device: NearbyDevice) -> bool {
+    pub(crate) fn list_stranger(&self, device: NearbyDevice) -> bool {
         let mut listed = false;
         self.edit(|d| {
             // Anyone can multicast made-up devices: each other app gets a part
@@ -705,6 +736,9 @@ impl Nearby {
     pub(crate) fn forget(&self, id: &str) {
         #[cfg(not(target_family = "wasm"))]
         {
+            if let Ok(peer) = id.parse::<iroh::EndpointId>() {
+                lock(&self.waft_addrs).remove(&peer);
+            }
             self.edit(|d| d.retain(|d| d.id != id));
             self.forget_app(&peerdrop_device(id));
         }
@@ -715,6 +749,15 @@ impl Nearby {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peerdrop_app_is_dialled_in_the_version_it_names() {
+        assert!(speaks_v2(Some("v=2 rev=0a1b2c3d")));
+        assert!(speaks_v2(Some("later=1 v=3 rev=x slot=12")));
+        assert!(!speaks_v2(Some("v=1 rev=x")));
+        assert!(!speaks_v2(Some("rev=x")));
+        assert!(!speaks_v2(None));
+    }
 
     #[test]
     fn a_device_is_asked_once_per_profile_token() {
