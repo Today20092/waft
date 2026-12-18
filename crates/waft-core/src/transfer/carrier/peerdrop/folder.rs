@@ -342,14 +342,18 @@ impl FolderState {
     /// Stage 1 of batch commit: write temp files, mark, set mtime, and `sync_all()`
     /// data (in parallel when the batch has 8+ files), returning synced temps ready
     /// for Stage 2 publishing.
-    fn prepare_batch(
-        &self,
+    async fn prepare_batch(
+        self: &Arc<Self>,
         batch: Vec<PendingCommit>,
     ) -> Option<(PartialsDir, Vec<(PendingCommit, WrittenTemp)>)> {
         if batch.is_empty() {
             return None;
         }
-        let partials = match self.ensure_partials() {
+        let state = self.clone();
+        let partials = match tokio::task::spawn_blocking(move || state.ensure_partials())
+            .await
+            .ok()?
+        {
             Ok(p) => p,
             Err(e) => {
                 let why = fail_reason(&e);
@@ -363,7 +367,9 @@ impl FolderState {
         };
 
         let existing_partials = self.has_partials.load(Ordering::Acquire);
-        let prepared = self.write_and_sync_batch(&partials, batch, existing_partials);
+        let prepared = self
+            .write_and_sync_batch(&partials, batch, existing_partials)
+            .await;
 
         let mut ready = Vec::with_capacity(prepared.len());
         for (pending, outcome) in prepared {
@@ -450,65 +456,52 @@ impl FolderState {
         }
     }
 
-    fn write_and_sync_batch(
-        &self,
+    async fn write_and_sync_batch(
+        self: &Arc<Self>,
         partials: &PartialsDir,
         batch: Vec<PendingCommit>,
         existing_partials: bool,
     ) -> Vec<(PendingCommit, io::Result<WrittenTemp>)> {
         let count = batch.len();
-        if count < 8 {
-            return batch
-                .into_iter()
-                .map(|pending| {
-                    let res = self.write_temp_and_sync(
-                        partials,
-                        &pending.item,
-                        &pending.data,
-                        existing_partials,
-                    );
-                    (pending, res)
-                })
-                .collect();
-        }
-        let threads = if cfg!(windows) { 8 } else { 16 }.min(count);
-        let chunk_size = count.div_ceil(threads);
-        let mut iter = batch.into_iter();
-        let mut chunks: Vec<Vec<PendingCommit>> = Vec::with_capacity(threads);
-        for _ in 0..threads {
-            let chunk: Vec<PendingCommit> = iter.by_ref().take(chunk_size).collect();
-            if !chunk.is_empty() {
-                chunks.push(chunk);
-            }
-        }
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = chunks
-                .into_iter()
-                .map(|chunk| {
-                    scope.spawn(move || {
-                        chunk
-                            .into_iter()
-                            .map(|pending| {
-                                let res = self.write_temp_and_sync(
-                                    partials,
-                                    &pending.item,
-                                    &pending.data,
-                                    existing_partials,
-                                );
-                                (pending, res)
-                            })
-                            .collect::<Vec<_>>()
+        let workers = if count < 8 {
+            1
+        } else if cfg!(windows) {
+            8
+        } else {
+            16
+        };
+        let chunk_size = count.div_ceil(workers);
+        let mut jobs = Vec::with_capacity(workers);
+        let mut pending = batch.into_iter();
+        while pending.len() > 0 {
+            let chunk: Vec<_> = pending.by_ref().take(chunk_size).collect();
+            let state = self.clone();
+            let partials = partials.clone();
+            // Reuse the runtime's blocking workers across batches. Await only
+            // from the async batcher so a full pool can still drain its queue.
+            jobs.push(tokio::task::spawn_blocking(move || {
+                chunk
+                    .into_iter()
+                    .map(|pending| {
+                        let result = state.write_temp_and_sync(
+                            &partials,
+                            &pending.item,
+                            &pending.data,
+                            existing_partials,
+                        );
+                        (pending, result)
                     })
-                })
-                .collect();
-            let mut out = Vec::with_capacity(count);
-            for handle in handles {
-                if let Ok(part) = handle.join() {
-                    out.extend(part);
-                }
+                    .collect::<Vec<_>>()
+            }));
+        }
+        // Preserve input order when assigning names to colliding files.
+        let mut out = Vec::with_capacity(count);
+        for job in jobs {
+            if let Ok(part) = job.await {
+                out.extend(part);
             }
-            out
-        })
+        }
+        out
     }
 
     fn write_temp_and_sync(
@@ -759,11 +752,7 @@ async fn run_batcher(
                 }
             }
         }
-        let prep_state = state.clone();
-        let ready = tokio::task::spawn_blocking(move || prep_state.prepare_batch(batch))
-            .await
-            .ok()
-            .flatten();
+        let ready = state.prepare_batch(batch).await;
         if let Some(ready) = ready
             && publish_tx.send(ready).await.is_err()
         {
@@ -788,10 +777,10 @@ async fn run_publisher(
 impl Destination for WaftFolder {
     fn prepare(&self, items: &[Item]) -> BoxFuture<std::result::Result<(), DeclineReason>> {
         let state = self.0.clone();
-        let items_owned = items.to_vec();
+        let prepared = state.delivery.prepare(items);
         let file_count = items.iter().filter(|i| i.kind == ItemKind::File).count();
         Box::pin(async move {
-            state.delivery.prepare(&items_owned).await?;
+            prepared.await?;
             state
                 .remaining_files
                 .fetch_add(file_count, Ordering::AcqRel);
@@ -1078,7 +1067,7 @@ impl ItemWriter for SmallFileWriter {
         let id = self.item.id.clone();
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingCommit {
-            item: self.item.clone(),
+            item: std::mem::take(&mut self.item),
             data: std::mem::take(&mut self.buf),
             intent,
             reply: reply_tx,
