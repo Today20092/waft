@@ -16,6 +16,24 @@ function watchConsole(page: Page) {
 	return errors
 }
 
+test('the photo crop shows the pixels that will be saved', async ({ page }) => {
+	await page.goto('/__ux?view=phone')
+	await page.getByLabel('Flow', { exact: true }).selectOption('face')
+	await page
+		.locator('#face-mine input[type=file]')
+		.setInputFiles('src/assets/waftlings/lion.webp')
+	const dialog = page.getByRole('dialog', { name: 'Move and zoom' })
+	const canvas = dialog.locator('canvas')
+	await expect(canvas).toBeVisible()
+	const pixels = () =>
+		canvas.evaluate((el: HTMLCanvasElement) => el.toDataURL())
+	const before = await pixels()
+	await dialog.getByRole('slider').press('ArrowRight')
+	await expect.poll(pixels).not.toBe(before)
+	await dialog.getByRole('button', { name: 'Use this photo' }).click()
+	await expect(dialog).toBeHidden()
+})
+
 for (const [view, size] of Object.entries(views)) {
 	for (const theme of ['light', 'dark']) {
 		test(`${view} ${theme}`, async ({ page }, info) => {

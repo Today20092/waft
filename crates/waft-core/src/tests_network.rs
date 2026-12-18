@@ -1795,6 +1795,13 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
 async fn an_offer_says_who_sent_it() {
     let (mut a, b) = paired().await;
     a.core.rename_contact(&b.id(), "Bobby").unwrap();
+    let picture = b.core.settings().photo.expect("default animal");
+    a.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.id == b.id() && c.photo.as_ref() == Some(&picture))
+    })
+    .await;
     b.core
         .patch_settings(SettingsPatch {
             device_name: Some("Your bank".into()),
@@ -1811,7 +1818,7 @@ async fn an_offer_says_who_sent_it() {
         offer.sender,
         Some(OfferSender {
             name: "Bobby".into(),
-            photo: None,
+            photo: Some(picture),
             known: true,
             app: None,
         })
