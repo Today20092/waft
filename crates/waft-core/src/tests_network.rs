@@ -5727,8 +5727,41 @@ async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_keeps_its_animal_and_a_removed_one_stays_removed() {
+    let d = Device::start("Alice").await;
+    let animal = d.core.settings().photo.expect("an animal");
+    let (platform, storage) = off(d).await;
+    let d = Device::open(platform, storage).await;
+    assert_eq!(d.core.settings().photo, Some(animal));
+
+    wear(&d, "", "");
+    let (platform, storage) = off(d).await;
+    let d = Device::open(platform, storage).await;
+    let settings = d.core.settings();
+    assert_eq!(
+        (settings.photo, settings.face.as_deref()),
+        (None, Some("device"))
+    );
+    d.core.shutdown().await;
+}
+
 const FOX: &str = "data:image/png;base64,Zm94";
 const OWL: &str = "data:image/png;base64,b3ds";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrades_keep_saved_pictures_through_another_restart() {
+    let mut d = Device::start("Alice").await;
+    for (photo, recipe) in [(OWL, r#"{"eyes":"round"}"#), (PHOTO, ""), (FOX, "")] {
+        wear(&d, photo, recipe);
+        for _ in 0..2 {
+            let (platform, storage) = off(d).await;
+            d = Device::open(platform, storage).await;
+            assert_eq!(d.core.settings().photo.as_deref(), Some(photo));
+        }
+    }
+    d.core.shutdown().await;
+}
 
 /// Picks a face for this device, on this device.
 fn wear(d: &Device, photo: &str, face: &str) {
@@ -5805,6 +5838,7 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
         .set_device_face(&b_id, String::new(), String::new())
         .unwrap();
     b.until(|core| core.settings().photo.is_none()).await;
+    assert_eq!(b.core.settings().face.as_deref(), Some("device"));
 
     // A sync that lands while a pick is being saved doesn't undo it.
     let inner = &a.core.inner;

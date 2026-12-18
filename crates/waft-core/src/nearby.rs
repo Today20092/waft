@@ -450,7 +450,8 @@ impl Inner {
                 let listed = self.nearby.list_stranger(NearbyDevice {
                     id,
                     name: crate::text::clean_name(&profile.name),
-                    photo: profile.photo,
+                    // Older peers may include a personal picture before pairing.
+                    photo: None,
                     app: NearbyApp::Waft,
                     device_kind: profile.kind,
                     app_name: None,
