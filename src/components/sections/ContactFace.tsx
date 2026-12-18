@@ -8,11 +8,26 @@ import {
 	PlusIcon,
 } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
+import { lazy, Suspense } from 'react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
 import { useTranslation } from '@/i18n'
-import { animalFor, hashOf, isAnimal } from '@/lib/animals'
+import { hashOf } from '@/lib/faceSeed'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
+
+// Paired devices already carry their own picture. Only a placeholder needs the catalog.
+const Placeholder = lazy(async () => {
+	const { animalFor } = await import('@/lib/animals')
+	return {
+		default: ({ seed }: { seed: string }) => (
+			<img
+				src={animalFor(seed).url}
+				alt=""
+				className="size-full object-contain"
+			/>
+		),
+	}
+})
 
 export type Presence = 'online' | 'offline' | 'mine'
 
@@ -72,7 +87,10 @@ export function ContactFace({
 	const { t } = useTranslation()
 	const badge = Math.max(10, Math.round(size * 0.2))
 	const Icon = contact.icon && deviceIcons[contact.icon]
-	const animal = contact.photo ? isAnimal(contact.photo) : !Icon
+	// Keep transparent WebP portraits intact. The photo cropper saves circular JPEG crops.
+	const contain = contact.photo
+		? contact.photo.startsWith('data:image/webp;')
+		: !Icon
 	const ring = progress !== undefined
 	const delivered = ring && tone === 'success'
 	const ringColor = {
@@ -85,7 +103,7 @@ export function ContactFace({
 		<span
 			className={cn(
 				'relative grid shrink-0 place-items-center rounded-full font-semibold',
-				!animal && 'overflow-hidden',
+				!contain && 'overflow-hidden',
 				!contact.photo && Icon && fillFor(contact.seed ?? contact.name),
 				contact.presence === 'offline' && 'opacity-60 grayscale'
 			)}
@@ -101,7 +119,7 @@ export function ContactFace({
 					alt=""
 					className={cn(
 						'size-full',
-						animal ? 'object-contain' : 'object-cover'
+						contain ? 'object-contain' : 'object-cover'
 					)}
 				/>
 			) : Icon ? (
@@ -110,11 +128,9 @@ export function ContactFace({
 					style={{ width: size * 0.45, height: size * 0.45 }}
 				/>
 			) : (
-				<img
-					src={animalFor(contact.seed ?? contact.id ?? contact.name).url}
-					alt=""
-					className="size-full object-contain"
-				/>
+				<Suspense fallback={null}>
+					<Placeholder seed={contact.seed ?? contact.id ?? contact.name} />
+				</Suspense>
 			)}
 		</span>
 	)

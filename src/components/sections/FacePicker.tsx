@@ -18,7 +18,7 @@ function animalName(id: string) {
 	return id.charAt(0).toUpperCase() + id.slice(1).replaceAll('-', ' ')
 }
 
-export function FacePicker({
+export default function FacePicker({
 	open,
 	photo,
 	onOpenChange,

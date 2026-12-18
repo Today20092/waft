@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react'
-import { FacePicker } from '@/components/sections/FacePicker'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { PhotoCropper } from '@/components/sections/PhotoCropper'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import { errorMessage } from '@/core'
 import { useTranslation } from '@/i18n'
+
+const FacePicker = lazy(() => import('./FacePicker'))
 
 /** Changes the face of one of my devices: a photo, a face from the picker, or the device icon. */
 export function FaceControls({
@@ -76,13 +77,15 @@ export function FaceControls({
 					{t('contacts.useDeviceIcon')}
 				</Button>
 			</div>
-			<FacePicker
-				open={picking}
-				onOpenChange={setPicking}
-				photo={photo}
-				wearer={wearer}
-				onPick={(photo) => onSave(photo, '')}
-			/>
+			<Suspense fallback={null}>
+				<FacePicker
+					open={picking}
+					onOpenChange={setPicking}
+					photo={photo}
+					wearer={wearer}
+					onPick={(photo) => onSave(photo, '')}
+				/>
+			</Suspense>
 			<PhotoCropper
 				file={cropping}
 				onCancel={() => setCropping(undefined)}
