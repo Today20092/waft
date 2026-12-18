@@ -434,6 +434,15 @@ fn stamp_matches(path: &std::path::Path, stamp: Option<FileStamp>) -> bool {
 #[cfg(not(target_family = "wasm"))]
 const SMALL_READ_LIMIT: u64 = 256 * 1024;
 
+/// One extra byte detects growth without following a file being appended to.
+#[cfg(not(target_family = "wasm"))]
+fn read_small(reader: impl std::io::Read, expected: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(expected as usize + 1);
+    reader.take(expected + 1).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn meta_matches(meta: &std::fs::Metadata, stamp: Option<FileStamp>) -> bool {
     let Some((len, modified)) = stamp else {
@@ -466,15 +475,13 @@ async fn read_checked(
             // blocking call so thousands of small files avoid 3x pool hops each.
             if let Some((expected_len, _)) = stamp.filter(|(len, _)| *len <= SMALL_READ_LIMIT) {
                 let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
-                    use std::io::Read;
-                    let mut file = std::fs::File::open(&path)?;
+                    let file = std::fs::File::open(&path)?;
                     let meta = file.metadata()?;
                     if !meta_matches(&meta, stamp) {
                         changed.store(true, Ordering::SeqCst);
                         return Err(std::io::Error::other("file changed"));
                     }
-                    let mut buf = Vec::with_capacity(expected_len as usize);
-                    file.read_to_end(&mut buf)?;
+                    let buf = read_small(&file, expected_len)?;
                     let after = file.metadata()?;
                     if buf.len() as u64 != expected_len || !meta_matches(&after, stamp) {
                         changed.store(true, Ordering::SeqCst);
@@ -2265,6 +2272,17 @@ mod loopback;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn small_reads_expose_length_changes_and_stop_at_the_first_extra_byte() {
+        assert_eq!(read_small(&b""[..], 0).unwrap(), b"");
+        assert_eq!(read_small(&b"abc"[..], 3).unwrap(), b"abc");
+        assert_eq!(read_small(&b"ab"[..], 3).unwrap(), b"ab");
+        let mut growing = &b"abcdef"[..];
+        assert_eq!(read_small(&mut growing, 3).unwrap(), b"abcd");
+        assert_eq!(growing, b"ef");
+    }
 
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
