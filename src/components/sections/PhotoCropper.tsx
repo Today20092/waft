@@ -60,7 +60,7 @@ export function PhotoCropper({
 		file: File
 	}>()
 	const image = preview?.file === file ? preview?.image : undefined
-	const crop = useRef<HTMLCanvasElement>(null)
+	const crop = useRef<HTMLCanvasElement | null>(null)
 	const [view, setView] = useState<View>({ zoom: 1, x: 0, y: 0 })
 	const [failed, setFailed] = useState(false)
 	const pointers = useRef(new Map<number, { x: number; y: number }>())
