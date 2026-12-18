@@ -123,7 +123,7 @@ describe('Face of another of my devices', () => {
 			.fn()
 			.mockRejectedValue({ kind: 'invalid', message: 'disk full' })
 		await openDetail(synced, { setDeviceFace })
-		fireEvent.click(screen.getByRole('button', { name: 'Remove photo' }))
+		fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }))
 		await act(async () => {})
 		expect(setDeviceFace).toHaveBeenCalledWith('a', '', '')
 		expect(screen.getAllByText(/Couldn't change the face/)).not.toHaveLength(0)
@@ -142,7 +142,9 @@ describe('Face of another of my devices', () => {
 		['a person', { ...synced, kind: 'person' }],
 	])('offers nothing for %s', async (_, device) => {
 		await openDetail(device)
-		expect(screen.queryByRole('button', { name: 'Pick a face' })).toBeNull()
+		expect(
+			screen.queryByRole('button', { name: 'Choose an animal' })
+		).toBeNull()
 	})
 })
 

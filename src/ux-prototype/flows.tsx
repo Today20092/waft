@@ -11,7 +11,7 @@ import {
 	QrCodeIcon,
 	WifiHighIcon,
 } from '@phosphor-icons/react'
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { NavCounts } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
@@ -31,8 +31,8 @@ import {
 	DropFolderSection,
 } from '@/components/sections/DropFolderSection'
 import { DropTarget } from '@/components/sections/DropTarget'
+import { AnimalGrid } from '@/components/sections/FacePicker'
 import { FaceRow } from '@/components/sections/FaceRow'
-import { FaceStudio } from '@/components/sections/FaceStudio'
 import { HistoryList } from '@/components/sections/HistoryList'
 import { HoldingForOthers } from '@/components/sections/HoldingForOthers'
 import { HoldSends } from '@/components/sections/HoldSends'
@@ -56,10 +56,6 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import {
-	WaftlingFace,
-	type WaftlingHandle,
-} from '@/components/waftling/Waftling'
-import {
 	type Contact as CoreContact,
 	CoreProvider,
 	type Delivery,
@@ -72,9 +68,9 @@ import {
 	type WaftClient,
 } from '@/core'
 import type { CoreEvent } from '@/core/types'
+import { animals } from '@/lib/animals'
 import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
-import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
 import { ContactDetailPage } from '@/routes/contacts'
 import { DevicesPage } from '@/routes/devices'
 import { HistoryPage } from '@/routes/history'
@@ -587,7 +583,7 @@ const idleHoldingClient = {
 } as unknown as WaftClient
 
 /** Each of my devices with its own face (#567). */
-const face = (slug: string) => `${import.meta.env.BASE_URL}emoji/${slug}.svg`
+const face = (slug: string) => animals.find((animal) => animal.id === slug)?.url
 const facePhone = device('Pixel 8', {
 	kind: 'myDevice',
 	photo: face('fox'),
@@ -613,7 +609,7 @@ const faceClient = (sameFace: boolean) =>
 		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		getSettings: async () => ({
 			photo: face('owl'),
-			face: JSON.stringify(DEFAULT_RECIPE),
+			face: null,
 			sameFace,
 		}),
 	}) as unknown as WaftClient
@@ -764,37 +760,18 @@ const sendWithUndo = (
 	</ScreenShell>
 )
 
-// ---------- flows ----------
-/** The face picker's Character tab, inline: the real one is a modal drawer. */
-function StudioPreview({ start = DEFAULT_RECIPE }: { start?: Recipe }) {
-	const [recipe, setRecipe] = useState(start)
-	const live = useRef<WaftlingHandle>(null)
+function AnimalPreview() {
+	const [selected, setChoice] = useState(animals.find((a) => a.id === 'lion'))
 	return (
-		<SheetPreview title="Pick a face" behind={sendIdle}>
-			<div className="flex justify-center">
-				<WaftlingFace
-					ref={live}
-					recipe={recipe}
-					interactive
-					label="Preview"
-					className="size-28 shadow-lg ring-4 ring-background"
-				/>
-			</div>
-			<div className="-mx-5 overflow-y-auto px-5">
-				<div className="px-1">
-					<FaceStudio
-						recipe={recipe}
-						onChange={setRecipe}
-						onPlay={(m) =>
-							m === 'hop' ? live.current?.hop() : live.current?.react(m)
-						}
-					/>
-				</div>
+		<SheetPreview title="Choose an animal" behind={sendIdle}>
+			<div className="overflow-y-auto p-2">
+				<AnimalGrid selected={selected} setChoice={setChoice} />
 			</div>
 		</SheetPreview>
 	)
 }
 
+// ---------- flows ----------
 // ---------- What's new (real notes from v0.10.0-rc.1…rc.4) ----------
 const releaseNotes: ReleaseNotes[] = [
 	{
@@ -3286,40 +3263,26 @@ export const flows: Flow[] = [
 	},
 	{
 		id: 'face',
-		title: 'Make my face',
-		quote: 'I want a face that feels like mine, without spending ages on it.',
+		title: 'Choose a picture',
+		quote: 'I want to recognise my phone quickly.',
 		decisions: [
 			[
-				'Ready-made faces to start from.',
-				'Tap one',
-				'Shuffle again, or tap another.',
-			],
-			[
-				'Each part shown on my own character.',
-				'Tap a body, eyes, mouth or extra',
-				'Tap the old one back.',
-			],
-			[
-				'How each feel moves, drawn as its curve.',
-				'Tap a feel; the preview hops',
-				'Tap another feel.',
-			],
-			[
-				'What each reaction is for.',
-				'Play it on the preview',
-				'Turn reactions off.',
+				'Choose an animal or a photo.',
+				'Choose an animal',
+				'Use the selected picture.',
 			],
 		],
 		counts: {
-			today: 'Pick an emoji, then a colour: 2 taps.',
-			proposed: 'Tap a ready face, Save: 2 taps.',
+			today: 'Open the studio, customise a character and save.',
+			proposed: 'Choose an animal, select one, confirm.',
 		},
-		gaps: [
-			'Do people find Motion, or stop at Look?',
-			'Is 3D too heavy on older phones?',
-		],
+		gaps: [],
 		states: [
-			{ id: 'studio', label: 'Character studio', screen: <StudioPreview /> },
+			{
+				id: 'animals',
+				label: 'Animal picker',
+				screen: <AnimalPreview />,
+			},
 			{
 				id: 'mine',
 				label: 'Me, with other devices',
@@ -3354,22 +3317,6 @@ export const flows: Flow[] = [
 					<CoreProvider client={faceClient(true)}>
 						<ContactDetailPage device={facePhone} onBack={() => {}} />
 					</CoreProvider>
-				),
-			},
-			{
-				id: 'studio-3d',
-				label: 'Character studio in 3D',
-				screen: (
-					<StudioPreview
-						start={{
-							...DEFAULT_RECIPE,
-							style: '3d',
-							body: 'mochi',
-							color: 'mint',
-							extra: 'headphones',
-							sky: 'lagoon',
-						}}
-					/>
 				),
 			},
 		],

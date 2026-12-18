@@ -42,7 +42,6 @@ export const router = createBrowserRouter([
 			// A request link opened in the browser (usewaft.app/request#…): ExternalLinks opens Send for it.
 			{ path: 'request', Component: SendPage },
 			{ path: 'devices', Component: DevicesRoute },
-			// The profile carries the Waftling's renderer and studio: loaded when opened.
 			{
 				path: 'me',
 				lazy: async () => ({ Component: (await import('./me')).MePage }),

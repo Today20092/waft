@@ -43,7 +43,6 @@ for (const [view, size] of Object.entries(views)) {
 				const frames = page.locator(
 					`section[id="${flow}"] [data-frame="${view}"]`
 				)
-				// The 3D faces load on their own, slowly on a busy CI machine.
 				await expect(frames.first()).toBeVisible({ timeout: 30_000 })
 				for (const frame of await frames.all()) {
 					const state = await frame.evaluate((el) => el.closest('figure')?.id)

@@ -7,19 +7,12 @@ import {
 	MoonIcon,
 	PlusIcon,
 } from '@phosphor-icons/react'
-import {
-	AnimatePresence,
-	motion,
-	useReducedMotion,
-	type Variants,
-} from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
-import { Sky } from '@/components/waftling/Waftling'
 import { useTranslation } from '@/i18n'
-import { hashOf, recipeFor } from '@/lib/faces'
+import { animalFor, hashOf } from '@/lib/animals'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
-import { flatSVG } from '@/lib/waftling/flat'
 
 export type Presence = 'online' | 'offline' | 'mine'
 
@@ -28,10 +21,10 @@ export interface Contact {
 	/** Device label shown under the name, e.g. "iPhone". */
 	device?: string
 	photo?: string
-	/** Drawn instead of the pattern: one of my devices, by kind. */
+	/** Drawn instead of the animal: one of my devices, by kind. */
 	icon?: 'computer' | 'phone' | 'tablet' | 'browser'
 	presence?: Presence
-	/** Picks the colour and the pattern; defaults to the name. */
+	/** Picks the colour or animal; defaults to the name. */
 	seed?: string
 	/** Tells two faces with the same name apart in a list; defaults to name and device. */
 	id?: string
@@ -59,31 +52,6 @@ const fills = [
 ]
 const fillFor = (seed: string) => fills[hashOf(seed) % fills.length]
 
-// Drawn once per device: a list re-renders often and the character never changes.
-const characters = new Map<string, string>()
-function characterUrl(seed: string) {
-	let url = characters.get(seed)
-	if (!url) {
-		url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(flatSVG(recipeFor(seed)))}`
-		characters.set(seed, url)
-	}
-	return url
-}
-
-const reactions: Variants = {
-	default: {},
-	warning: {},
-	// Keyframes, so a timed curve: springs only take two values.
-	success: {
-		scale: [1, 1.12, 1],
-		transition: { duration: 0.5, times: [0, 0.35, 1], ease: 'easeInOut' },
-	},
-	error: {
-		x: [0, -5, 5, -3, 3, 0],
-		transition: { duration: 0.4, ease: 'easeOut' },
-	},
-}
-
 /** A contact's face. Selection is a check badge; transfer progress is a ring around the face. */
 export function ContactFace({
 	contact,
@@ -101,7 +69,6 @@ export function ContactFace({
 	tone?: 'default' | 'warning' | 'error' | 'success'
 	showLabel?: boolean
 }) {
-	const reduce = useReducedMotion()
 	const { t } = useTranslation()
 	const badge = Math.max(12, Math.round(size * 0.2))
 	const Icon = contact.icon && deviceIcons[contact.icon]
@@ -134,32 +101,17 @@ export function ContactFace({
 					style={{ width: size * 0.45, height: size * 0.45 }}
 				/>
 			) : (
-				<>
-					<Sky sky={recipeFor(contact.seed ?? contact.name).sky} still />
-					{/* Framed like the picture contacts get: a little low, so the extra on top shows. */}
-					<img
-						src={characterUrl(contact.seed ?? contact.name)}
-						alt=""
-						className="absolute top-[12%] left-[2%] w-[96%]"
-					/>
-				</>
+				<img
+					src={animalFor(contact.seed ?? contact.id ?? contact.name).url}
+					alt=""
+					className="size-full object-contain"
+				/>
 			)}
 		</span>
 	)
 	return (
-		<motion.span
-			initial={reduce ? false : { scale: 0.8, opacity: 0 }}
-			animate={{ scale: 1, opacity: 1 }}
-			transition={spring.bouncy}
-			className="flex w-max flex-col items-center gap-1.5"
-		>
-			{/* One pulse when a delivery lands, a small shake when it fails. Labels, so only a change replays it. */}
-			<motion.span
-				className="relative"
-				variants={reactions}
-				initial={false}
-				animate={ring ? tone : 'default'}
-			>
+		<span className="flex w-max flex-col items-center gap-1.5">
+			<span className="relative">
 				{ring ? (
 					<ProgressCircle
 						value={progress}
@@ -217,7 +169,7 @@ export function ContactFace({
 							</span>
 						</span>
 					)}
-			</motion.span>
+			</span>
 			{showLabel && (
 				<span className="max-w-20 text-center leading-tight">
 					<span className="block truncate font-medium text-xs">
@@ -230,7 +182,7 @@ export function ContactFace({
 					)}
 				</span>
 			)}
-		</motion.span>
+		</span>
 	)
 }
 
