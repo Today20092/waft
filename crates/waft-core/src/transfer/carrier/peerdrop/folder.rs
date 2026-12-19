@@ -32,13 +32,9 @@ use crate::platform::lock;
 /// with `peerdrop::Folder`'s pruning, resume, and tests.
 const PARTIALS: &str = ".peerdrop-partial";
 
-/// Held while a receive makes its folder inside the shared partials folder,
-/// and while one removes the shared folder: a receive that ended could
-/// otherwise remove it between another's two steps, whose sender then heard
-/// "couldn't save" (#325).
-// shortcut: this process only; another PeerDrop app saving into the same
-// folder at that instant can still race. Try again there if it shows.
-static PARTIALS_DIRS: Mutex<()> = Mutex::new(());
+/// How often a receive makes the shared partials folder again when it went
+/// between its two steps: far more than a remover can win in a row.
+const PARTIALS_TRIES: usize = 50;
 const REUSE: &str = ".peerdrop-reuse";
 const PIPE: &str = ".pipe";
 
@@ -252,22 +248,42 @@ impl FolderState {
         }
         let partials_root = self.root.join(PARTIALS);
         let dir_path = partials_root.join(&self.key);
-        let _making = lock(&PARTIALS_DIRS);
-        #[cfg(unix)]
-        let partials = {
-            let root = self.root_dir()?;
-            let outer = sys::enter_dir(&root, PARTIALS, true)?;
-            let inner = sys::enter_dir(&outer, &self.key, true)?;
-            PartialsDir {
-                path: dir_path,
-                dir: Arc::new(inner),
+        let make = || -> io::Result<PartialsDir> {
+            #[cfg(unix)]
+            {
+                let root = self.root_dir()?;
+                let outer = sys::enter_dir(&root, PARTIALS, true)?;
+                let inner = sys::enter_dir(&outer, &self.key, true)?;
+                Ok(PartialsDir {
+                    path: dir_path.clone(),
+                    dir: Arc::new(inner),
+                })
+            }
+            #[cfg(windows)]
+            {
+                ensure_plain_dir(&partials_root, PARTIALS)?;
+                ensure_plain_dir(&dir_path, &self.key)?;
+                Ok(PartialsDir {
+                    path: dir_path.clone(),
+                })
             }
         };
-        #[cfg(windows)]
-        let partials = {
-            ensure_plain_dir(&partials_root, PARTIALS)?;
-            ensure_plain_dir(&dir_path, &self.key)?;
-            PartialsDir { path: dir_path }
+        // A receive that ended removes the shared folder once it is empty
+        // (`tidy_partials`, PeerDrop's own tidy, another app), which can fall
+        // between the two steps above. That failed this receive, and its
+        // sender heard "couldn't save" (#325): make the folder again. Windows
+        // says "access denied" while the folder is still being removed.
+        let gone = |e: &io::Error| {
+            let kind = e.kind();
+            kind == io::ErrorKind::NotFound
+                || cfg!(windows) && kind == io::ErrorKind::PermissionDenied
+        };
+        let mut tries = 0;
+        let partials = loop {
+            match make() {
+                Err(e) if gone(&e) && tries < PARTIALS_TRIES => tries += 1,
+                made => break made?,
+            }
         };
         *guard = Some(partials.clone());
         Ok(partials)
@@ -696,7 +712,6 @@ impl FolderState {
     fn tidy_partials(&self) {
         lock(&self.partials).take();
         let inner = self.root.join(PARTIALS).join(&self.key);
-        let _removing = lock(&PARTIALS_DIRS);
         let _ = fs::remove_dir(&inner);
         let _ = fs::remove_dir(self.root.join(PARTIALS));
     }
@@ -709,7 +724,6 @@ impl FolderState {
                 let _ = fs::remove_file(entry.path());
             }
         }
-        let _removing = lock(&PARTIALS_DIRS);
         let _ = fs::remove_dir(&inner);
         let _ = fs::remove_dir(self.root.join(PARTIALS));
         self.has_partials.store(false, Ordering::Release);
@@ -1872,8 +1886,9 @@ mod tests {
     }
 
     /// Two receives into one folder at once: each makes its own folder inside
-    /// the shared partials folder and removes the shared one when it is done.
-    /// Neither may fail, or its sender is told "couldn't save" (#325).
+    /// the shared partials folder and removes the shared one when it is done,
+    /// twice over, as Waft and then PeerDrop do. Neither receive may fail, or
+    /// its sender is told "couldn't save" (#325).
     #[tokio::test(flavor = "multi_thread")]
     async fn two_deliveries_making_and_tidying_partials_never_fail() {
         let dir = tempfile::tempdir().unwrap();
@@ -1897,6 +1912,8 @@ mod tests {
                     for _ in 0..2000 {
                         folder.0.ensure_partials().unwrap();
                         folder.0.tidy_partials();
+                        // As PeerDrop's own tidy does next, outside Waft's code.
+                        let _ = fs::remove_dir(downloads.join(PARTIALS));
                     }
                 });
             }
