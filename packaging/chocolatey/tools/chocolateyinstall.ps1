@@ -1,5 +1,5 @@
-# Runs the release's NSIS installer silently. Chocolatey's auto-uninstaller
-# removes it through its Add/Remove Programs entry, so there's no uninstall script.
+# Runs the release's NSIS installer silently. chocolateyuninstall.ps1 removes
+# it with the uninstaller this installs.
 $ErrorActionPreference = 'Stop'
 
 Install-ChocolateyPackage -PackageName 'waft' `

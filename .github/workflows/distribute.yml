@@ -64,6 +64,14 @@ jobs:
           sed -i "s|@VERSION@|$version|g" waft.nuspec
           sed -i -e "s|@URL@|$url|" -e "s|@SHA256@|$sha|" tools/chocolateyinstall.ps1
           choco pack waft.nuspec --outputdirectory "$RUNNER_TEMP"
+      # Chocolatey's moderators reject a package that choco uninstall leaves behind.
+      - name: Install and uninstall it
+        shell: pwsh
+        run: |
+          choco install waft --source "$env:RUNNER_TEMP" --yes --no-progress
+          if (-not (Test-Path "$env:LOCALAPPDATA\Waft\uninstall.exe")) { throw 'the install left no uninstaller' }
+          choco uninstall waft --yes --no-progress
+          if (Test-Path "$env:LOCALAPPDATA\Waft\uninstall.exe") { throw 'choco uninstall left Waft installed' }
       - name: Push
         if: ${{ env.CHOCOLATEY_API_KEY != '' }}
         run: choco push "$RUNNER_TEMP"/waft.*.nupkg --source https://push.chocolatey.org/ --api-key "$CHOCOLATEY_API_KEY"
