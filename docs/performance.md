@@ -76,7 +76,8 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   file, and `.receipt.ms` until the sender's Outbox closes the send on the recipient's receipt.
   Those are for a tiny file. For `BENCH_HELD_MIB` (64), `.big_hand_off.mib_per_s` is the first
   leg's speed, and `.big_deliver.mib_per_s` the second's, from the holder's offer until the
-  recipient has the file. The test build shortens the holder's one-minute tick, so
+  recipient has the file. The test looks for each end every 50 ms, so a time under about
+  200 ms is good to within 50 ms only. The test build shortens the holder's one-minute tick, so
   these show the protocol's cost, not the wait a real recipient who isn't a Contact of the holder
   adds.
 - The soak test (`soak_every_send_arrives_once_through_restarts_and_a_holder`) is a pass or fail,
