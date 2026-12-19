@@ -31,6 +31,14 @@ use crate::platform::lock;
 /// Matches `peerdrop::folder::PARTIALS` so partial files remain interoperable
 /// with `peerdrop::Folder`'s pruning, resume, and tests.
 const PARTIALS: &str = ".peerdrop-partial";
+
+/// Held while a receive makes its folder inside the shared partials folder,
+/// and while one removes the shared folder: a receive that ended could
+/// otherwise remove it between another's two steps, whose sender then heard
+/// "couldn't save" (#325).
+// shortcut: this process only; another PeerDrop app saving into the same
+// folder at that instant can still race. Try again there if it shows.
+static PARTIALS_DIRS: Mutex<()> = Mutex::new(());
 const REUSE: &str = ".peerdrop-reuse";
 const PIPE: &str = ".pipe";
 
@@ -244,6 +252,7 @@ impl FolderState {
         }
         let partials_root = self.root.join(PARTIALS);
         let dir_path = partials_root.join(&self.key);
+        let _making = lock(&PARTIALS_DIRS);
         #[cfg(unix)]
         let partials = {
             let root = self.root_dir()?;
@@ -687,6 +696,7 @@ impl FolderState {
     fn tidy_partials(&self) {
         lock(&self.partials).take();
         let inner = self.root.join(PARTIALS).join(&self.key);
+        let _removing = lock(&PARTIALS_DIRS);
         let _ = fs::remove_dir(&inner);
         let _ = fs::remove_dir(self.root.join(PARTIALS));
     }
@@ -699,6 +709,7 @@ impl FolderState {
                 let _ = fs::remove_file(entry.path());
             }
         }
+        let _removing = lock(&PARTIALS_DIRS);
         let _ = fs::remove_dir(&inner);
         let _ = fs::remove_dir(self.root.join(PARTIALS));
         self.has_partials.store(false, Ordering::Release);
@@ -1858,6 +1869,38 @@ mod tests {
             size: Some(size),
             ..Item::default()
         }
+    }
+
+    /// Two receives into one folder at once: each makes its own folder inside
+    /// the shared partials folder and removes the shared one when it is done.
+    /// Neither may fail, or its sender is told "couldn't save" (#325).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_deliveries_making_and_tidying_partials_never_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = dir.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        let opened =
+            peerdrop::Folder::open(&downloads, peerdrop::FolderOptions::default()).unwrap();
+        let folders = ["del-1", "del-2"].map(|delivery| {
+            WaftFolder::new(
+                &opened,
+                downloads.clone(),
+                "peer-1",
+                delivery,
+                false,
+                Arc::new(IntentBatcher::noop()),
+            )
+        });
+        std::thread::scope(|scope| {
+            for folder in &folders {
+                scope.spawn(|| {
+                    for _ in 0..2000 {
+                        folder.0.ensure_partials().unwrap();
+                        folder.0.tidy_partials();
+                    }
+                });
+            }
+        });
     }
 
     #[tokio::test]
