@@ -45,13 +45,20 @@ function issueArg() {
 	return n
 }
 
-const top = git('rev-parse', '--show-toplevel')
+// Getters, so `next` and `status` skip the git calls that only claims need.
 const deps = {
 	github,
 	// One worktree per thread, so its folder names the agent. Only the last two parts are posted.
-	agent:
-		process.env['TICKET_AGENT'] ?? `${basename(dirname(top))}/${basename(top)}`,
-	branch: git('branch', '--show-current'),
+	get agent() {
+		const top = git('rev-parse', '--show-toplevel')
+		return (
+			process.env['TICKET_AGENT'] ??
+			`${basename(dirname(top))}/${basename(top)}`
+		)
+	},
+	get branch() {
+		return git('branch', '--show-current')
+	},
 	now: () => new Date(),
 }
 
