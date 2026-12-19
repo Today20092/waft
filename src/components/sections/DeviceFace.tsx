@@ -18,10 +18,7 @@ export function DeviceFace({ device }: { device: Contact }) {
 	return (
 		<div className="flex flex-col items-center gap-1">
 			<FaceControls
-				name={name}
-				seed={device.id}
 				photo={device.photo}
-				face={device.face}
 				wearer={shared ? t('contacts.allDevices') : name}
 				onSave={(photo, face) => client.setDeviceFace(device.id, photo, face)}
 			/>

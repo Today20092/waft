@@ -1073,6 +1073,7 @@ async fn a_stranger_gets_the_waft_profile_only_when_visible_to_everyone() {
                     assert_eq!(setting, Discoverability::Everyone);
                     assert_eq!(seen.name, "Alpha");
                     assert_eq!(seen.push, None, "only Contacts get the push ID");
+                    assert_eq!(seen.photo, None, "only Contacts get the picture");
                 }
                 None => assert_ne!(setting, Discoverability::Everyone),
             }

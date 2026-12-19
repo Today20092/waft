@@ -10,7 +10,6 @@
 		"includes": [
 			"**",
 			"!src/core/bindings.ts",
-			"!src/assets/emoji.json",
 			"!docs/brand",
 			"!src-tauri/icons",
 			"!src-tauri/gen",

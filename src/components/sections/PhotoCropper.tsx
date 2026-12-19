@@ -55,7 +55,12 @@ export function PhotoCropper({
 	onCrop: (photo: string) => void
 }) {
 	const { t } = useTranslation()
-	const [image, setImage] = useState<HTMLImageElement>()
+	const [preview, setPreview] = useState<{
+		image: HTMLImageElement
+		file: File
+	}>()
+	const image = preview?.file === file ? preview?.image : undefined
+	const crop = useRef<HTMLCanvasElement | null>(null)
 	const [view, setView] = useState<View>({ zoom: 1, x: 0, y: 0 })
 	const [failed, setFailed] = useState(false)
 	const pointers = useRef(new Map<number, { x: number; y: number }>())
@@ -63,13 +68,15 @@ export function PhotoCropper({
 	useEffect(() => {
 		if (!file) return
 		const url = URL.createObjectURL(file)
+		let active = true
 		const img = new Image()
 		img.src = url
 		setFailed(false)
 		img
 			.decode()
 			.then(() => {
-				setImage(img)
+				if (!active) return
+				setPreview({ image: img, file })
 				const scale = BOX / Math.min(img.naturalWidth, img.naturalHeight)
 				// Start centred.
 				setView({
@@ -78,8 +85,13 @@ export function PhotoCropper({
 					y: (BOX - img.naturalHeight * scale) / 2,
 				})
 			})
-			.catch(() => setFailed(true))
-		return () => URL.revokeObjectURL(url)
+			.catch(() => {
+				if (active) setFailed(true)
+			})
+		return () => {
+			active = false
+			URL.revokeObjectURL(url)
+		}
 	}, [file])
 
 	const w = image?.naturalWidth ?? 1
@@ -121,12 +133,13 @@ export function PhotoCropper({
 		pointers.current.set(e.pointerId, now)
 	}
 
-	const save = () => {
+	// Render the same pixels we save, without putting a file URL into the preview.
+	const draw = (canvas: HTMLCanvasElement | null) => {
+		crop.current = canvas
 		if (!image) return
-		const canvas = document.createElement('canvas')
-		canvas.width = canvas.height = PHOTO_SIZE
-		const ctx = canvas.getContext('2d')
+		const ctx = canvas?.getContext('2d')
 		if (!ctx) return
+		ctx.clearRect(0, 0, PHOTO_SIZE, PHOTO_SIZE)
 		const side = BOX / scale
 		ctx.drawImage(
 			image,
@@ -139,7 +152,6 @@ export function PhotoCropper({
 			PHOTO_SIZE,
 			PHOTO_SIZE
 		)
-		onCrop(canvas.toDataURL('image/jpeg', 0.85))
 	}
 
 	return (
@@ -202,16 +214,12 @@ export function PhotoCropper({
 								}}
 							>
 								{image && (
-									<img
-										src={image.src}
-										alt=""
-										draggable={false}
-										className="absolute top-0 left-0 max-w-none select-none"
-										style={{
-											width: w * scale,
-											height: h * scale,
-											transform: `translate(${view.x}px, ${view.y}px)`,
-										}}
+									<canvas
+										ref={draw}
+										aria-hidden
+										className="size-full"
+										width={PHOTO_SIZE}
+										height={PHOTO_SIZE}
 									/>
 								)}
 							</div>
@@ -237,7 +245,10 @@ export function PhotoCropper({
 						size="lg"
 						className="w-full rounded-full"
 						disabled={!image}
-						onClick={save}
+						onClick={() => {
+							if (crop.current)
+								onCrop(crop.current.toDataURL('image/jpeg', 0.85))
+						}}
 					>
 						{t('contacts.crop.use')}
 					</Button>

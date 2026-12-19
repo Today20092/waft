@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
@@ -10,8 +10,6 @@ import { SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
-import { useReactions } from '@/components/waftling/reactions'
-import { WaftlingFace } from '@/components/waftling/Waftling'
 import {
 	errorMessage,
 	useClient,
@@ -21,11 +19,8 @@ import {
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
-import { recipeFor } from '@/lib/faces'
-import { toFace } from '@/lib/format'
+import { deviceKind, toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
-import { recipePicture } from '@/lib/waftling/picture'
-import { parseRecipe, serialize } from '@/lib/waftling/recipe'
 import { ContactDetailPage, presenceLabel } from './contacts'
 
 /** My profile: name, photo, my devices, Add device. */
@@ -46,15 +41,9 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
+	const myIcon = deviceKind(me?.deviceKind)
 	const settings = useSettings().data
-	const myFace = settings?.face ?? null
 	const sameFace = settings?.sameFace ?? false
-	// My Waftling is shown live here; contacts see its picture.
-	const myWaftling = useMemo(
-		() => (myPhoto ? parseRecipe(myFace) : null),
-		[myPhoto, myFace]
-	)
-	const myMood = useReactions(!!myWaftling?.reactions)
 	const mine = contacts.filter((d) => d.kind === 'myDevice' && !d.blocked)
 
 	const saveName = async (deviceName: string) => {
@@ -77,16 +66,10 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 
 	const setSameFace = async (sameFace: boolean) => {
 		try {
-			// Without a picture this device shows the character its id draws. The
-			// others' ids draw another, so share a picture of this one.
-			const drawn = recipeFor(me?.id ?? '')
+			// No picture here means the device icon: share that choice as it is.
 			await client.patchSettings(
 				sameFace && !myPhoto
-					? {
-							sameFace,
-							photo: await recipePicture(drawn),
-							face: serialize(drawn),
-						}
+					? { sameFace, photo: '', face: 'device' }
 					: { sameFace }
 			)
 		} catch (error) {
@@ -119,26 +102,17 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 			}
 		>
 			<div className="flex flex-col items-center gap-2 py-2">
-				{myWaftling ? (
-					<WaftlingFace
-						recipe={myWaftling}
-						mood={myMood}
-						interactive
-						label={myName}
-						className="size-22 shadow-md"
-					/>
-				) : (
-					<ContactFace
-						contact={{
-							name: myName || '?',
-							photo: myPhoto,
-							presence: 'mine',
-							seed: me?.id,
-						}}
-						size={88}
-						showLabel={false}
-					/>
-				)}
+				<ContactFace
+					contact={{
+						name: myName || '?',
+						photo: myPhoto,
+						icon: myIcon,
+						presence: 'mine',
+						seed: me?.id,
+					}}
+					size={88}
+					showLabel={false}
+				/>
 				{editing ? (
 					<form
 						className="flex w-full gap-2"
@@ -178,10 +152,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 					</>
 				)}
 				<FaceControls
-					name={myName}
-					seed={me?.id ?? myName}
 					photo={myPhoto}
-					face={myFace}
 					wearer={
 						mine.length === 0
 							? undefined
@@ -205,9 +176,10 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 									contact: {
 										name: myName,
 										photo: myPhoto,
+										icon: myIcon,
 										seed: me.id,
-										presence: 'mine' as const,
-									},
+										presence: 'mine',
+									} as const,
 									status: t('contacts.thisDevice'),
 									tone: 'success' as const,
 									trailing: <span />,
@@ -250,6 +222,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 						contact={{
 							name: myName || '?',
 							photo: myPhoto,
+							icon: myIcon,
 							presence: 'mine',
 							seed: me?.id,
 						}}

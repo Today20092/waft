@@ -5,40 +5,25 @@ import { toastManager } from '@/components/ui/toast'
 import { errorMessage } from '@/core'
 import { useTranslation } from '@/i18n'
 
-// The face library is big; it loads the first time someone opens it.
-const FacePicker = lazy(() =>
-	import('@/components/sections/FacePicker').then((m) => ({
-		default: m.FacePicker,
-	}))
-)
+const FacePicker = lazy(() => import('./FacePicker'))
 
-/** Changes the face of one of my devices: a photo, a face from the picker, or none. */
+/** Changes the face of one of my devices: a photo, a face from the picker, or the device icon. */
 export function FaceControls({
-	name,
-	seed,
 	photo,
-	face,
 	wearer,
 	disabled,
 	onSave,
 }: {
-	/** The device's name, for the initials option. */
-	name: string
-	/** Its id, which picks the background and character the picker opens on. */
-	seed: string
 	photo?: string | null
-	/** The Waftling recipe behind `photo`, if it is one. */
-	face?: string | null
 	/** Who gets the face ("Phone", "all your devices"), when there is a choice. */
 	wearer?: string
 	disabled?: boolean
-	/** A picture and the recipe behind it ('' for none); an empty photo removes it. */
+	/** New pictures clear any legacy recipe. The device icon is an empty picture with face 'device'. */
 	onSave: (photo: string, face: string) => Promise<unknown>
 }) {
 	const { t } = useTranslation()
 	const photoInput = useRef<HTMLInputElement>(null)
 	const [picking, setPicking] = useState(false)
-	const [pickerUsed, setPickerUsed] = useState(false)
 	const [cropping, setCropping] = useState<File>()
 
 	const save = (photo: string, face = '') =>
@@ -77,38 +62,30 @@ export function FaceControls({
 					variant="ghost"
 					className="rounded-full"
 					disabled={disabled}
-					onClick={() => {
-						setPickerUsed(true)
-						setPicking(true)
-					}}
+					onClick={() => setPicking(true)}
 				>
 					{t('contacts.pickFace')}
 				</Button>
-				{photo && (
-					<Button
-						size="xs"
-						variant="ghost"
-						className="rounded-full"
-						disabled={disabled}
-						onClick={() => save('')}
-					>
-						{t('contacts.removePhoto')}
-					</Button>
-				)}
+				<Button
+					size="xs"
+					variant="ghost"
+					className="rounded-full aria-pressed:bg-accent"
+					aria-pressed={!photo}
+					disabled={disabled}
+					onClick={() => save('', 'device')}
+				>
+					{t('contacts.useDeviceIcon')}
+				</Button>
 			</div>
-			{pickerUsed && (
-				<Suspense>
-					<FacePicker
-						open={picking}
-						onOpenChange={setPicking}
-						name={name}
-						seed={seed}
-						face={face}
-						wearer={wearer}
-						onPick={save}
-					/>
-				</Suspense>
-			)}
+			<Suspense fallback={null}>
+				<FacePicker
+					open={picking}
+					onOpenChange={setPicking}
+					photo={photo}
+					wearer={wearer}
+					onPick={(photo) => onSave(photo, '')}
+				/>
+			</Suspense>
 			<PhotoCropper
 				file={cropping}
 				onCancel={() => setCropping(undefined)}

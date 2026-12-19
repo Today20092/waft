@@ -879,7 +879,7 @@ impl Inner {
 
     /// Who `peer` is, and the profile it is told in answer to `Hello` (`said`
     /// is its profile) or `Probe` (`None`): a Contact gets the full one, with
-    /// the push ID; a stranger the rest, only while this device is visible to
+    /// the push ID and photo; a stranger the rest, only while this device is visible to
     /// everyone; a blocked contact nothing.
     fn answer_hello(
         self: &Arc<Self>,
@@ -893,7 +893,10 @@ impl Inner {
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
         let answer = match &contact {
             Some(c) if !c.blocked => Some(self.contact_profile()),
-            None if visible => Some(self.profile()),
+            None if visible => Some(Profile {
+                photo: None,
+                ..self.profile()
+            }),
             _ => None,
         };
         (contact, answer)

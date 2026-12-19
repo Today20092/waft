@@ -7,19 +7,27 @@ import {
 	MoonIcon,
 	PlusIcon,
 } from '@phosphor-icons/react'
-import {
-	AnimatePresence,
-	motion,
-	useReducedMotion,
-	type Variants,
-} from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
+import { lazy, Suspense } from 'react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
-import { Sky } from '@/components/waftling/Waftling'
 import { useTranslation } from '@/i18n'
-import { hashOf, recipeFor } from '@/lib/faces'
+import { hashOf } from '@/lib/faceSeed'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
-import { flatSVG } from '@/lib/waftling/flat'
+
+// Paired devices already carry their own picture. Only a placeholder needs the catalog.
+const Placeholder = lazy(async () => {
+	const { animalFor } = await import('@/lib/animals')
+	return {
+		default: ({ seed }: { seed: string }) => (
+			<img
+				src={animalFor(seed).url}
+				alt=""
+				className="size-full object-contain"
+			/>
+		),
+	}
+})
 
 export type Presence = 'online' | 'offline' | 'mine'
 
@@ -28,10 +36,10 @@ export interface Contact {
 	/** Device label shown under the name, e.g. "iPhone". */
 	device?: string
 	photo?: string
-	/** Drawn instead of the pattern: one of my devices, by kind. */
+	/** Drawn instead of the animal: one of my devices, by kind. */
 	icon?: 'computer' | 'phone' | 'tablet' | 'browser'
 	presence?: Presence
-	/** Picks the colour and the pattern; defaults to the name. */
+	/** Picks the colour or animal; defaults to the name. */
 	seed?: string
 	/** Tells two faces with the same name apart in a list; defaults to name and device. */
 	id?: string
@@ -59,31 +67,6 @@ const fills = [
 ]
 const fillFor = (seed: string) => fills[hashOf(seed) % fills.length]
 
-// Drawn once per device: a list re-renders often and the character never changes.
-const characters = new Map<string, string>()
-function characterUrl(seed: string) {
-	let url = characters.get(seed)
-	if (!url) {
-		url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(flatSVG(recipeFor(seed)))}`
-		characters.set(seed, url)
-	}
-	return url
-}
-
-const reactions: Variants = {
-	default: {},
-	warning: {},
-	// Keyframes, so a timed curve: springs only take two values.
-	success: {
-		scale: [1, 1.12, 1],
-		transition: { duration: 0.5, times: [0, 0.35, 1], ease: 'easeInOut' },
-	},
-	error: {
-		x: [0, -5, 5, -3, 3, 0],
-		transition: { duration: 0.4, ease: 'easeOut' },
-	},
-}
-
 /** A contact's face. Selection is a check badge; transfer progress is a ring around the face. */
 export function ContactFace({
 	contact,
@@ -101,10 +84,13 @@ export function ContactFace({
 	tone?: 'default' | 'warning' | 'error' | 'success'
 	showLabel?: boolean
 }) {
-	const reduce = useReducedMotion()
 	const { t } = useTranslation()
-	const badge = Math.max(12, Math.round(size * 0.2))
+	const badge = Math.max(10, Math.round(size * 0.2))
 	const Icon = contact.icon && deviceIcons[contact.icon]
+	// Keep transparent WebP portraits intact. The photo cropper saves circular JPEG crops.
+	const contain = contact.photo
+		? contact.photo.startsWith('data:image/webp;')
+		: !Icon
 	const ring = progress !== undefined
 	const delivered = ring && tone === 'success'
 	const ringColor = {
@@ -116,7 +102,8 @@ export function ContactFace({
 	const face = (
 		<span
 			className={cn(
-				'relative grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold',
+				'relative grid shrink-0 place-items-center rounded-full font-semibold',
+				!contain && 'overflow-hidden',
 				!contact.photo && Icon && fillFor(contact.seed ?? contact.name),
 				contact.presence === 'offline' && 'opacity-60 grayscale'
 			)}
@@ -127,39 +114,29 @@ export function ContactFace({
 			}}
 		>
 			{contact.photo ? (
-				<img src={contact.photo} alt="" className="size-full object-cover" />
+				<img
+					src={contact.photo}
+					alt=""
+					className={cn(
+						'size-full',
+						contain ? 'object-contain' : 'object-cover'
+					)}
+				/>
 			) : Icon ? (
 				<Icon
 					weight="duotone"
 					style={{ width: size * 0.45, height: size * 0.45 }}
 				/>
 			) : (
-				<>
-					<Sky sky={recipeFor(contact.seed ?? contact.name).sky} still />
-					{/* Framed like the picture contacts get: a little low, so the extra on top shows. */}
-					<img
-						src={characterUrl(contact.seed ?? contact.name)}
-						alt=""
-						className="absolute top-[12%] left-[2%] w-[96%]"
-					/>
-				</>
+				<Suspense fallback={null}>
+					<Placeholder seed={contact.seed ?? contact.id ?? contact.name} />
+				</Suspense>
 			)}
 		</span>
 	)
 	return (
-		<motion.span
-			initial={reduce ? false : { scale: 0.8, opacity: 0 }}
-			animate={{ scale: 1, opacity: 1 }}
-			transition={spring.bouncy}
-			className="flex w-max flex-col items-center gap-1.5"
-		>
-			{/* One pulse when a delivery lands, a small shake when it fails. Labels, so only a change replays it. */}
-			<motion.span
-				className="relative"
-				variants={reactions}
-				initial={false}
-				animate={ring ? tone : 'default'}
-			>
+		<span className="flex w-max flex-col items-center gap-1.5">
+			<span className="relative">
 				{ring ? (
 					<ProgressCircle
 						value={progress}
@@ -182,13 +159,16 @@ export function ContactFace({
 							exit={{ scale: 0, opacity: 0 }}
 							transition={spring.bouncy}
 							className={cn(
-								'absolute -right-0.5 -bottom-0.5 grid size-6 place-items-center rounded-full ring-3 ring-background',
+								'absolute grid place-items-center rounded-full ring-background',
+								size < 48
+									? '-right-1 -bottom-0.5 size-3 ring-1'
+									: '-right-0.5 -bottom-0.5 size-5 ring-2',
 								delivered
 									? 'bg-success text-white'
 									: 'bg-primary text-primary-foreground'
 							)}
 						>
-							<CheckIcon weight="bold" className="size-3.5" />
+							<CheckIcon weight="bold" className="size-3/5" />
 						</motion.span>
 					)}
 				</AnimatePresence>
@@ -198,7 +178,10 @@ export function ContactFace({
 					(contact.presence === 'online' || contact.presence === 'offline') && (
 						<span
 							className={cn(
-								'absolute right-0 bottom-0 grid place-items-center rounded-full ring-2 ring-background',
+								'absolute grid place-items-center rounded-full ring-background',
+								size < 48
+									? '-right-0.5 bottom-0 ring-1'
+									: 'right-0 bottom-0 ring-2',
 								contact.presence === 'online'
 									? 'bg-success'
 									: 'bg-muted text-muted-foreground'
@@ -217,7 +200,7 @@ export function ContactFace({
 							</span>
 						</span>
 					)}
-			</motion.span>
+			</span>
 			{showLabel && (
 				<span className="max-w-20 text-center leading-tight">
 					<span className="block truncate font-medium text-xs">
@@ -230,7 +213,7 @@ export function ContactFace({
 					)}
 				</span>
 			)}
-		</motion.span>
+		</span>
 	)
 }
 

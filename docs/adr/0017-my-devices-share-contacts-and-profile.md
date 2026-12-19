@@ -4,6 +4,14 @@ Status: accepted (2026-12-07); amended 2026-12-11 (#567): each device has its ow
 
 Extends ADR 0011.
 
+## Static faces (amended 2026-12-18, #671)
+
+Waft saves an animal as the device’s picture on first use. It prefers a picture that none of the known My devices uses. Devices set up separately can have the same animal. Pairing, renaming and adding artwork leave existing choices alone.
+
+The saved picture travels through the existing photo field. The app displays older portraits as they were saved and no longer edits their recipes. A person can choose a plain device icon, stored as an empty photo with the marker `device` in the existing face field. Earlier versions stored an empty choice and an unset picture identically. On upgrade either gets an animal when no saved face exists.
+
+Contacts receive the picture. Before pairing, Nearby shows a local fallback and exchanges no pictures. A face helps people find a device. Pairing establishes its identity.
+
 ## Context
 
 Each of a person's devices kept its own contacts, blocks and auto-accept rules, and its own photo. Adding someone on the phone meant pairing again on the laptop (issue #313). For the 2 to 5 devices one person owns, the pattern ADR 0011 uses for the group list is enough; no gossip is needed.

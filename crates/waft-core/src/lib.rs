@@ -261,6 +261,7 @@ impl Core {
         }
         // A device new to faces per device starts with the one it wears.
         inner.follow_faces();
+        inner.wear_default_face();
         inner.import_paired();
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
@@ -1007,6 +1008,7 @@ impl Core {
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let _rt = self.rt();
         let before = self.inner.settings.get();
+        let patch = patch.choosing_icon();
         let settings = self.inner.settings.patch(patch, self.inner.held.max())?;
         if settings.usage_counts == Some(true) && before.usage_counts != Some(true) {
             self.inner.usage.start(history::now_ms());

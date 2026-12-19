@@ -22,6 +22,83 @@ use crate::{Inner, net, text};
 
 const KEY: &str = "faces";
 
+/// The recipe that says a person chose the plain device icon: unlike no
+/// recipe and no photo, it gets no animal at the next start.
+pub(crate) const ICON: &str = "device";
+
+macro_rules! animal {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../src/assets/waftlings/", $name, ".webp"))
+    };
+}
+
+/// The pictures of the picker (#671), so a default is the same data URL.
+const ANIMALS: [&[u8]; 48] = [
+    animal!("alpaca"),
+    animal!("axolotl"),
+    animal!("bear"),
+    animal!("bee"),
+    animal!("butterfly"),
+    animal!("capybara"),
+    animal!("cat"),
+    animal!("cow"),
+    animal!("deer"),
+    animal!("dog"),
+    animal!("dolphin"),
+    animal!("duck"),
+    animal!("elephant"),
+    animal!("flamingo"),
+    animal!("fox"),
+    animal!("frog"),
+    animal!("giraffe"),
+    animal!("gorilla"),
+    animal!("hedgehog"),
+    animal!("hippopotamus"),
+    animal!("koala"),
+    animal!("ladybug"),
+    animal!("lemur"),
+    animal!("lion"),
+    animal!("meerkat"),
+    animal!("monkey"),
+    animal!("octopus"),
+    animal!("orca"),
+    animal!("otter"),
+    animal!("owl"),
+    animal!("panda"),
+    animal!("parrot"),
+    animal!("penguin"),
+    animal!("pig"),
+    animal!("rabbit"),
+    animal!("raccoon"),
+    animal!("red-panda"),
+    animal!("rhino"),
+    animal!("seal"),
+    animal!("sheep"),
+    animal!("sloth"),
+    animal!("snail"),
+    animal!("tiger"),
+    animal!("toucan"),
+    animal!("turtle"),
+    animal!("walrus"),
+    animal!("whale"),
+    animal!("zebra"),
+];
+
+/// The animal for device `id`: the first from its own place in the list that
+/// none of `taken` wears, or its own once all are worn.
+fn default_animal(id: &str, taken: &[String]) -> String {
+    let url = |i: usize| {
+        let picture = data_encoding::BASE64.encode(ANIMALS[i % ANIMALS.len()]);
+        format!("data:image/webp;base64,{picture}")
+    };
+    let hash = iroh_blobs::Hash::new(id);
+    let start = usize::from(hash.as_bytes()[0]) % ANIMALS.len();
+    (start..start + ANIMALS.len())
+        .map(url)
+        .find(|u| !taken.contains(u))
+        .unwrap_or_else(|| url(start))
+}
+
 /// A photo and the Waftling recipe behind it. Orders by when it changed; the
 /// rest only makes every device pick the same one of two from one millisecond.
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -240,9 +317,47 @@ impl Inner {
             ));
         }
         let given = |s: String| (!s.is_empty()).then_some(s);
-        let (photo, face) = (given(photo), given(face));
+        let (photo, mut face) = (given(photo), given(face));
+        if photo.is_none() && face.is_none() {
+            face = Some(ICON.into());
+        }
         crate::settings::check_look(photo.as_deref(), face.as_deref())?;
         self.change_faces(|f, now| f.wear(&id.0, photo, face, now))
+    }
+
+    /// Gives a device with no picture, whose person never chose the icon, an
+    /// animal to keep. Call at start, after `follow_faces`.
+    pub(crate) fn wear_default_face(self: &Arc<Self>) {
+        let settings = self.settings.get();
+        if settings.photo.is_some() || settings.face.is_some() {
+            return;
+        }
+        let me = self.node.device_id();
+        let taken: Vec<String> = self
+            .contacts
+            .list()
+            .into_iter()
+            .filter(|c| c.kind == ContactKind::MyDevice)
+            .filter_map(|c| c.photo)
+            .collect();
+        let animal = default_animal(&me, &taken);
+        // Time 0 is just after what is known here: nobody picked this, so a
+        // real pick still waiting elsewhere stays newer and wins.
+        if self.keeps_faces()
+            && let Err(e) = self
+                .faces
+                .edit(|f| f.wear(&me, Some(animal.clone()), None, 0))
+        {
+            log::warn!("couldn't save this device's animal: {e}");
+            return;
+        }
+        let patch = SettingsPatch {
+            photo: Some(animal),
+            ..SettingsPatch::default()
+        };
+        if let Err(e) = self.settings.patch(patch, self.held.max()) {
+            log::warn!("couldn't save this device's animal: {e}");
+        }
     }
 
     /// This device's photo or recipe changed, to what `saved` says: Settings
@@ -356,13 +471,21 @@ impl Inner {
             photo: before.photo.clone(),
             face: before.face.clone(),
         };
-        let look = faces.of(me).filter(|l| !l.wears_same(&worn));
+        // A look with neither is from a version without `ICON`: it removes a
+        // picture, but says nothing to a device that has none.
+        let bare = |l: &Look| l.photo.is_none() && l.face.is_none();
+        let look = faces
+            .of(me)
+            .filter(|l| !(l.wears_same(&worn) || bare(l) && worn.photo.is_none()));
         if look.is_none() && before.same_face == faces.shared.on {
             return;
         }
         let patch = SettingsPatch {
             photo: look.map(|l| l.photo.clone().unwrap_or_default()),
-            face: look.map(|l| l.face.clone().unwrap_or_default()),
+            face: look.map(|l| {
+                let removed = bare(l).then(|| ICON.into());
+                l.face.clone().or(removed).unwrap_or_default()
+            }),
             same_face: Some(faces.shared.on),
             ..SettingsPatch::default()
         };
@@ -415,6 +538,18 @@ mod tests {
         for s in from.newer(&to.digest()) {
             to.merge(s.faces, s.shared_face);
         }
+    }
+
+    #[test]
+    fn a_default_animal_is_unused_until_all_are_worn() {
+        let id = key();
+        let mut taken = Vec::new();
+        for _ in 0..ANIMALS.len() {
+            let animal = default_animal(&id, &taken);
+            assert!(text::valid_photo(&animal) && !taken.contains(&animal));
+            taken.push(animal);
+        }
+        assert_eq!(default_animal(&id, &taken), taken[0]);
     }
 
     #[test]

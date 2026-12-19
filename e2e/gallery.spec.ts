@@ -16,6 +16,24 @@ function watchConsole(page: Page) {
 	return errors
 }
 
+test('the photo crop shows the pixels that will be saved', async ({ page }) => {
+	await page.goto('/__ux?view=phone')
+	await page.getByLabel('Flow', { exact: true }).selectOption('face')
+	await page
+		.locator('#face-mine input[type=file]')
+		.setInputFiles('src/assets/waftlings/lion.webp')
+	const dialog = page.getByRole('dialog', { name: 'Move and zoom' })
+	const canvas = dialog.locator('canvas')
+	await expect(canvas).toBeVisible()
+	const pixels = () =>
+		canvas.evaluate((el: HTMLCanvasElement) => el.toDataURL())
+	const before = await pixels()
+	await dialog.getByRole('slider').press('ArrowRight')
+	await expect.poll(pixels).not.toBe(before)
+	await dialog.getByRole('button', { name: 'Use this photo' }).click()
+	await expect(dialog).toBeHidden()
+})
+
 for (const [view, size] of Object.entries(views)) {
 	for (const theme of ['light', 'dark']) {
 		test(`${view} ${theme}`, async ({ page }, info) => {
@@ -43,10 +61,26 @@ for (const [view, size] of Object.entries(views)) {
 				const frames = page.locator(
 					`section[id="${flow}"] [data-frame="${view}"]`
 				)
-				// The 3D faces load on their own, slowly on a busy CI machine.
 				await expect(frames.first()).toBeVisible({ timeout: 30_000 })
 				for (const frame of await frames.all()) {
 					const state = await frame.evaluate((el) => el.closest('figure')?.id)
+					if (state === 'face-sizes') {
+						const pictures = frame.locator('img')
+						await expect(pictures).toHaveCount(48 * 2 * 2)
+						const invalid = await pictures.evaluateAll(async (images) => {
+							await Promise.all(
+								images.map((image) => (image as HTMLImageElement).decode())
+							)
+							return images.filter((image, index) => {
+								const expected = index < 96 ? 32 : 64
+								return (
+									image.clientWidth !== expected ||
+									image.clientHeight !== expected
+								)
+							}).length
+						})
+						expect(invalid).toBe(0)
+					}
 					await frame.screenshot({
 						path: info.outputPath(`${view}-${theme}`, `${state}.png`),
 						animations: 'disabled',
@@ -54,6 +88,14 @@ for (const [view, size] of Object.entries(views)) {
 						style: 'body > .fixed > header { visibility: hidden }',
 					})
 					shots++
+					if (state === 'face-animals') {
+						const lion = frame.getByRole('radio', { name: 'Lion', exact: true })
+						await expect(lion).toBeChecked()
+						await lion.press('ArrowRight')
+						await expect(
+							frame.getByRole('radio', { name: 'Meerkat' })
+						).toBeChecked()
+					}
 					// The frame clips, and a screen's scroll container would scroll sideways instead;
 					// only rows marked overflow-x-auto (face rows) may scroll sideways on purpose.
 					const over = await frame.evaluate((el) =>

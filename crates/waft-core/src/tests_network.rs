@@ -1795,6 +1795,13 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
 async fn an_offer_says_who_sent_it() {
     let (mut a, b) = paired().await;
     a.core.rename_contact(&b.id(), "Bobby").unwrap();
+    let picture = b.core.settings().photo.expect("default animal");
+    a.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.id == b.id() && c.photo.as_ref() == Some(&picture))
+    })
+    .await;
     b.core
         .patch_settings(SettingsPatch {
             device_name: Some("Your bank".into()),
@@ -1811,7 +1818,7 @@ async fn an_offer_says_who_sent_it() {
         offer.sender,
         Some(OfferSender {
             name: "Bobby".into(),
-            photo: None,
+            photo: Some(picture),
             known: true,
             app: None,
         })
@@ -5727,8 +5734,41 @@ async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_keeps_its_animal_and_a_removed_one_stays_removed() {
+    let d = Device::start("Alice").await;
+    let animal = d.core.settings().photo.expect("an animal");
+    let (platform, storage) = off(d).await;
+    let d = Device::open(platform, storage).await;
+    assert_eq!(d.core.settings().photo, Some(animal));
+
+    wear(&d, "", "");
+    let (platform, storage) = off(d).await;
+    let d = Device::open(platform, storage).await;
+    let settings = d.core.settings();
+    assert_eq!(
+        (settings.photo, settings.face.as_deref()),
+        (None, Some("device"))
+    );
+    d.core.shutdown().await;
+}
+
 const FOX: &str = "data:image/png;base64,Zm94";
 const OWL: &str = "data:image/png;base64,b3ds";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrades_keep_saved_pictures_through_another_restart() {
+    let mut d = Device::start("Alice").await;
+    for (photo, recipe) in [(OWL, r#"{"eyes":"round"}"#), (PHOTO, ""), (FOX, "")] {
+        wear(&d, photo, recipe);
+        for _ in 0..2 {
+            let (platform, storage) = off(d).await;
+            d = Device::open(platform, storage).await;
+            assert_eq!(d.core.settings().photo.as_deref(), Some(photo));
+        }
+    }
+    d.core.shutdown().await;
+}
 
 /// Picks a face for this device, on this device.
 fn wear(d: &Device, photo: &str, face: &str) {
@@ -5805,6 +5845,7 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
         .set_device_face(&b_id, String::new(), String::new())
         .unwrap();
     b.until(|core| core.settings().photo.is_none()).await;
+    assert_eq!(b.core.settings().face.as_deref(), Some("device"));
 
     // A sync that lands while a pick is being saved doesn't undo it.
     let inner = &a.core.inner;

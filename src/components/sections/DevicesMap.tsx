@@ -58,7 +58,7 @@ export function DevicesMap({
 	initialSelected,
 	initialRoute,
 }: {
-	me: { id: string; name: string; kind: DeviceKind }
+	me: { id: string; name: string; kind: DeviceKind; photo?: string }
 	contacts: Contact[]
 	/** The Outbox: held sends get a route. */
 	sends?: OutboxEntry[]
@@ -192,6 +192,7 @@ export function DevicesMap({
 									contact={{
 										name: me.name,
 										icon: me.kind,
+										photo: me.photo,
 										presence: 'mine',
 										seed: me.id,
 									}}

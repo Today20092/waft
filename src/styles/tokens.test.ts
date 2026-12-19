@@ -13,10 +13,6 @@ const EXTENSIONS = new Set(['.ts', '.tsx', '.css', '.astro', '.html'])
 const ALLOWED: Record<string, string> = {
 	'src/lib/accent.ts':
 		'Accent presets the user picks: JS checks their contrast and writes them to --user-accent.',
-	'src/lib/faces.ts':
-		'Face backgrounds painted onto a canvas: a palette of user choices, not the theme.',
-	'src/lib/waftling/palette.ts':
-		'Waftling body, sky and part colours drawn into SVG, WebGL and a canvas: user choices, not the theme.',
 	'site/src/layouts/BaseLayout.astro':
 		'<meta name="theme-color"> cannot read CSS variables; keep it equal to --background.',
 	'src/core/bindings.ts': 'Generated from Rust.',

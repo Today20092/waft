@@ -21,10 +21,6 @@ const phone = {
 }
 
 const PHOTO = 'data:image/png;base64,Zm94'
-// jsdom has no canvas to draw on.
-vi.mock('@/lib/waftling/picture', () => ({
-	recipePicture: async () => 'data:image/webp;base64,ZHJhd24=',
-}))
 
 async function openMe(
 	contacts: unknown[],
@@ -75,14 +71,14 @@ describe('Same face on all my devices', () => {
 		expect(patch).toHaveBeenCalledWith({ sameFace: true })
 	})
 
-	it('shares the drawn character of a device with no picture', async () => {
+	it('keeps the device icon when sharing with no picture', async () => {
 		const patch = await openMe([phone], false, null)
 		await press(toggle() as HTMLElement)
 		await press(screen.getByRole('button', { name: 'Use on all devices' }))
 		expect(patch).toHaveBeenCalledWith({
 			sameFace: true,
-			photo: 'data:image/webp;base64,ZHJhd24=',
-			face: expect.stringContaining('body'),
+			photo: '',
+			face: 'device',
 		})
 	})
 
@@ -101,6 +97,8 @@ describe('Same face on all my devices', () => {
 		await openMe([phone])
 		await press(screen.getByRole('button', { name: /Phone/ }))
 		expect(screen.getByText('Phone', { selector: '.text-lg' })).not.toBeNull()
-		expect(screen.getByRole('button', { name: 'Pick a face' })).not.toBeNull()
+		expect(
+			screen.getByRole('button', { name: 'Choose an animal' })
+		).not.toBeNull()
 	})
 })

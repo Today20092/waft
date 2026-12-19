@@ -187,6 +187,16 @@ pub struct SettingsPatch {
     pub wake_by_push: Option<bool>,
 }
 
+impl SettingsPatch {
+    /// A person removing the photo, with no recipe, chooses the device icon.
+    pub(crate) fn choosing_icon(mut self) -> Self {
+        if self.photo.as_deref() == Some("") && self.face.as_deref().is_none_or(str::is_empty) {
+            self.face = Some(crate::faces::ICON.into());
+        }
+        self
+    }
+}
+
 /// Whether a photo and the recipe behind it may be kept and sent.
 pub(crate) fn check_look(photo: Option<&str>, face: Option<&str>) -> Result<()> {
     if photo.is_some_and(|p| !text::valid_photo(p)) {
