@@ -74,8 +74,9 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   three fresh devices. `.hand_off.ms` runs from Send until the holder has the sealed copy: how
   long the sender must stay open. `.deliver.ms` runs from the recipient's start until it has the
   file, and `.receipt.ms` until the sender's Outbox closes the send on the recipient's receipt.
-  Those are for a tiny file; `.big_hand_off.mib_per_s` and `.big_deliver.mib_per_s` are the two
-  legs' speed for `BENCH_HELD_MIB` (64). The test build shortens the holder's one-minute tick, so
+  Those are for a tiny file. For `BENCH_HELD_MIB` (64), `.big_hand_off.mib_per_s` is the first
+  leg's speed, and `.big_deliver.mib_per_s` the second's, from the holder's offer until the
+  recipient has the file. The test build shortens the holder's one-minute tick, so
   these show the protocol's cost, not the wait a real recipient who isn't a Contact of the holder
   adds.
 - The soak test (`soak_every_send_arrives_once_through_restarts_and_a_holder`) is a pass or fail,
@@ -176,24 +177,26 @@ is refused on 0-RTT too (`a_resumed_guest_fetches_in_0rtt_behind_the_guest_list`
 
 ## Numbers on 2026-12-19: a send through a holder
 
-The first `net.held.*` numbers (#325), on the owner's Windows PC, with
-`BENCH_RUNS=3 BENCH_SEND_MIB=64 BENCH_FILES=1000` and the default `BENCH_HELD_MIB=64`:
+The first `net.held.*` numbers (#325), on the owner's Windows PC, three runs each, with the
+default `BENCH_HELD_MIB=64`. "Before" is the first run of the new metrics; "after" has the
+hand-off read its sealed copy in whole chunk groups, not through `blobs().reader`, which reads
+1 KiB at a time. The second "after" run repeats it with smaller direct sends.
 
-| Metric                            | Median     | The same send, direct |
-| --------------------------------- | ---------- | --------------------- |
-| `net.held.hand_off.ms`            | 112 ms     | 45 ms                 |
-| `net.held.big_hand_off.mib_per_s` | 5.3 MiB/s  | 71.1 MiB/s            |
-| `net.held.deliver.ms`             | 28,942 ms  |                       |
-| `net.held.receipt.ms`             | 28,996 ms  |                       |
-| `net.held.big_deliver.mib_per_s`  | 69.3 MiB/s | 71.1 MiB/s            |
+| Metric                            | Before    | After             | The same send, direct |
+| --------------------------------- | --------- | ----------------- | --------------------- |
+| `net.held.hand_off.ms`            | 112 ms    | 56 ms, 123 ms     | 39 to 45 ms           |
+| `net.held.big_hand_off.mib_per_s` | 5.3 MiB/s | 44.9, 43.3 MiB/s  | 71 to 78 MiB/s        |
+| `net.held.deliver.ms`             | 28,942 ms | 28,999, 28,939 ms |                       |
+| `net.held.receipt.ms`             | 28,996 ms | 29,051, 28,995 ms |                       |
+| `net.held.big_deliver.mib_per_s`  |           | 106.9 MiB/s       | 71 to 78 MiB/s        |
 
-Two things stand out, both unexplained so far:
-
-- The hand-off of a big send is about 13 times slower than sending it direct. That is the time
-  a sender has to stay open.
-- A tiny held send reached a recipient who came back right after the hand-off only after 29 s,
-  with the holder's tick at 5 s in this build. The big send, handed off 12 s before the
-  recipient came back, arrived in under a second.
+- The hand-off of a big send is about 8 times faster. That is the time a sender has to stay
+  open. A direct timing of the holder's pull alone went from 20.5 s to 0.7 s for 64 MiB; the
+  rest of the hand-off is reading and sealing the file.
+- A held send reaches a recipient who came back right after the hand-off only after about 29 s,
+  whatever its size, with the holder's tick at 5 s in this build (#682).
+  `net.held.big_deliver.mib_per_s` starts at the holder's offer, so it leaves that wait out; the
+  first run still counted it and has no comparable number.
 
 ## Not measured here
 

@@ -10384,9 +10384,10 @@ async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
 
 /// `pnpm bench net`, held sends: Alpha hands `items` to its own holder for
 /// Romeo, who is off, then Romeo comes back. Milliseconds until the holder has
-/// it, from Romeo's start until Romeo has it, and from Romeo's start until
-/// Alpha's Outbox closes it on Romeo's receipt.
-async fn timed_held(name: &str, mib: usize) -> (f64, f64, f64) {
+/// it, from Romeo's start until Romeo has it, from Romeo's start until
+/// Alpha's Outbox closes it on Romeo's receipt, and from the holder's offer
+/// until Romeo has it (the bytes alone, without the wait for the holder).
+async fn timed_held(name: &str, mib: usize) -> (f64, f64, f64, f64) {
     let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
     let (mut a, h, r) = holder_and_offline_contact().await;
     let r_id = r.id();
@@ -10401,14 +10402,15 @@ async fn timed_held(name: &str, mib: usize) -> (f64, f64, f64) {
     let started = std::time::Instant::now();
     let mut r = r.restart().await;
     let got = r.incoming().await;
+    let offered = std::time::Instant::now();
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
-    let deliver = ms(started);
+    let (deliver, fetch) = (ms(started), ms(offered));
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
     let receipt = ms(started);
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
-    (hand_off, deliver, receipt)
+    (hand_off, deliver, receipt, fetch)
 }
 
 /// Timings for `pnpm bench net`: each run starts two fresh devices on this host
@@ -10496,14 +10498,14 @@ async fn bench_timings() {
         a.core.shutdown().await;
         b.core.shutdown().await;
 
-        let (hand_off, deliver, receipt) = timed_held("held.txt", 0).await;
+        let (hand_off, deliver, receipt, _) = timed_held("held.txt", 0).await;
         push("net.held.hand_off.ms", hand_off);
         push("net.held.deliver.ms", deliver);
         push("net.held.receipt.ms", receipt);
-        let (hand_off, deliver, _) = timed_held("held.bin", held_mib).await;
+        let (hand_off, _, _, fetch) = timed_held("held.bin", held_mib).await;
         let per_s = |ms: f64| held_mib as f64 / (ms / 1000.0);
         push("net.held.big_hand_off.mib_per_s", per_s(hand_off));
-        push("net.held.big_deliver.mib_per_s", per_s(deliver));
+        push("net.held.big_deliver.mib_per_s", per_s(fetch));
     }
     push("net.peak_memory.bytes", peak_memory() as f64);
     println!("BENCH {}", serde_json::json!(samples));
