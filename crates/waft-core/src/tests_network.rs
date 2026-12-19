@@ -6311,12 +6311,15 @@ async fn seen_offline(a: &Device, id: &ContactId) {
 
 /// `a` sends `name` to `to`, who is offline, and waits until a holder has it.
 async fn send_held(a: &mut Device, to: &ContactId, name: &str, body: &[u8]) -> OutboxEntry {
+    let items = vec![a.file(name, body)];
+    hold_items(a, to, items).await
+}
+
+/// `a` sends `items` to `to`, who is offline, and waits until a holder has them.
+async fn hold_items(a: &mut Device, to: &ContactId, items: Vec<SendItem>) -> OutboxEntry {
     let sent = a
         .core
-        .send(
-            vec![a.file(name, body)],
-            vec![Recipient::Contact { id: to.clone() }],
-        )
+        .send(items, vec![Recipient::Contact { id: to.clone() }])
         .await
         .unwrap();
     let [entry] = &sent.queued[..] else {
@@ -10213,12 +10216,228 @@ fn bench_env(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// A small seeded generator: a soak failure prints its seed, and the same seed
+/// runs the same schedule again.
+struct Schedule(u64);
+
+impl Schedule {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// Soak (#325): Alpha, its own holder Hotel and its Contact Romeo go off, come
+/// back and restart in a seeded random order while Alpha keeps sending. There
+/// is no relay on loopback. Presence settles between steps, but a hand-off or
+/// a delivery may still be under way when the next step stops a device. In the
+/// end every send has arrived exactly once, and Alpha's row for it is proven:
+/// delivered, not on a holder's word. Sizes: SOAK_SEED (325), SOAK_ROUNDS (24;
+/// History keeps 500 rows, so at most about 900).
+#[tokio::test(flavor = "multi_thread")]
+async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
+    const NAMES: [&str; 3] = ["Alpha", "Hotel", "Romeo"];
+    let seed = bench_env("SOAK_SEED", 325) as u64;
+    let rounds = bench_env("SOAK_ROUNDS", 24);
+    let mut schedule = Schedule(seed);
+
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let ids = [a.id(), h.id(), r.id()];
+    // Each send's name, its bytes, and its Transfer if it went direct.
+    let mut sent: Vec<(String, Vec<u8>, Option<TransferId>)> = Vec::new();
+    // Whatever the schedule does, one send goes through the holder.
+    let first = b"held before the schedule starts".to_vec();
+    send_held(&mut a, &ids[2], "soak-first.txt", &first).await;
+    sent.push(("soak-first.txt".into(), first, None));
+    let mut devices = [Some(a), Some(h), Some(r)];
+    let mut on = [true, true, false];
+    let mut steps = vec![format!("seed {seed}")];
+
+    // Alpha and each of the others agree on who is online; Hotel and Romeo
+    // aren't Contacts, so the holder finds Romeo on its own tick.
+    async fn settle(devices: &[Option<Device>; 3], ids: &[ContactId; 3], on: &[bool; 3]) {
+        for (x, y) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+            if on[x] {
+                let d = devices[x].as_ref().unwrap();
+                d.until(|core| contact_of(core, &ids[y]).is_some_and(|c| c.online == on[y]))
+                    .await;
+            }
+        }
+    }
+
+    for round in 0..rounds {
+        // Half the steps send; the rest stop, start or restart one device.
+        let step = schedule.below(8);
+        if step < 4 {
+            if !on[0] {
+                devices[0] = Some(devices[0].take().unwrap().restart().await);
+                on[0] = true;
+                settle(&devices, &ids, &on).await;
+            }
+            let a = devices[0].as_ref().unwrap();
+            let name = format!("soak-{round}.txt");
+            let body = format!("soak send {round} of seed {seed}").into_bytes();
+            let went = a
+                .core
+                .send(
+                    vec![a.file(&name, &body)],
+                    vec![Recipient::Contact { id: ids[2].clone() }],
+                )
+                .await
+                .unwrap();
+            steps.push(format!("{round}: send {name} (Romeo on: {})", on[2]));
+            // A direct send is a Transfer, not an Outbox entry: let it end, or
+            // fall back to the Outbox, before a device stops under it.
+            if let Some(id) = &went.transfer {
+                a.until(|core| !core.inner.transfers.is_running(id)).await;
+            }
+            sent.push((name, body, went.transfer));
+            continue;
+        }
+        let i = schedule.below(3) as usize;
+        let d = devices[i].take().unwrap();
+        // Step 4 or 5 flips the device; 6 or 7 restarts it (starts it if off).
+        if step < 6 && on[i] {
+            d.core.shutdown().await;
+            devices[i] = Some(d);
+            on[i] = false;
+            steps.push(format!("{round}: {} off", NAMES[i]));
+        } else {
+            devices[i] = Some(d.restart().await);
+            steps.push(format!(
+                "{round}: {} (re)starts, was on: {}",
+                NAMES[i], on[i]
+            ));
+            on[i] = true;
+        }
+        settle(&devices, &ids, &on).await;
+    }
+
+    // Everyone is back: the Outbox empties by itself.
+    for i in 0..3 {
+        if !on[i] {
+            devices[i] = Some(devices[i].take().unwrap().restart().await);
+            on[i] = true;
+        }
+    }
+    settle(&devices, &ids, &on).await;
+    let [a, h, r] = devices.map(Option::unwrap);
+    let log = steps.join("\n");
+    let all_here = |d: &Device| {
+        sent.iter()
+            .all(|(name, ..)| d.downloads_dir().join(name).exists())
+    };
+    let done = tokio::time::timeout(3 * WAIT, async {
+        // A stale entry waits for a person: it will never arrive by itself.
+        let stuck = |core: &Core| core.outbox().iter().any(|e| e.state == OutboxState::Stale);
+        // Done when nothing waits at Alpha, Romeo has it all and Hotel
+        // keeps no copy that it could still deliver a second time.
+        let settled =
+            || a.core.outbox().is_empty() && all_here(&r) && h.core.inner.held.list().is_empty();
+        while !settled() && !stuck(&a.core) {
+            poll_gap(Duration::from_millis(50)).await;
+        }
+    });
+    if done.await.is_err() || !a.core.outbox().is_empty() {
+        let missing: Vec<_> = sent
+            .iter()
+            .filter(|(name, ..)| !r.downloads_dir().join(name).exists())
+            .map(|(name, ..)| name)
+            .collect();
+        let rows: Vec<_> = a
+            .core
+            .history()
+            .into_iter()
+            .filter(|row| row.items.iter().any(|i| missing.contains(&&i.name)))
+            .map(|row| (row.items[0].name.clone(), row.outcome, row.results))
+            .collect();
+        panic!(
+            "Romeo never got {missing:?}.\n{log}\nAlpha's rows for them: {rows:#?}\nAlpha's Outbox: {:#?}\nHotel still holds: {:#?}",
+            a.core.outbox(),
+            h.core.inner.held.list()
+        );
+    }
+
+    // A second arrival would land beside the first under another name.
+    let landed = std::fs::read_dir(r.downloads_dir()).unwrap().count();
+    assert_eq!(landed, sent.len(), "a send arrived twice\n{log}");
+    let (sender_rows, recipient_rows) = (a.core.history(), r.core.history());
+    let named = |rows: &[HistoryEntry], name: &str, direction: Direction| -> Vec<HistoryEntry> {
+        (rows.iter())
+            .filter(|row| row.direction == direction && row.items[0].name == name)
+            .cloned()
+            .collect()
+    };
+    let unconfirmed = TransferOutcome::Failed {
+        error: CoreError::Unconfirmed,
+    };
+    for (name, body, direct) in &sent {
+        assert_eq!(&r.downloaded(name), body, "{name}\n{log}");
+        // Romeo took it once: a repeat of the same bytes would leave no
+        // second file, only a second row.
+        let got = named(&recipient_rows, name, Direction::Receive);
+        let saved = got
+            .iter()
+            .filter(|row| row.outcome == TransferOutcome::Completed);
+        assert_eq!(saved.count(), 1, "{name} at Romeo\n{log}\n{got:#?}");
+        // Alpha has one row for it, proven. Only a send that went direct may
+        // say "not confirmed" though it arrived (#680).
+        let rows = named(&sender_rows, name, Direction::Send);
+        let [row] = &rows[..] else {
+            panic!("one row for {name} at Alpha\n{log}\n{rows:#?}")
+        };
+        let proven = row.outcome == TransferOutcome::Completed && !row.unverified
+            || row.outcome == unconfirmed && direct.as_ref() == Some(&row.id);
+        assert!(proven, "{name} at Alpha\n{log}\n{row:#?}");
+    }
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// `pnpm bench net`, held sends: Alpha hands `items` to its own holder for
+/// Romeo, who is off, then Romeo comes back. Milliseconds until the holder has
+/// it, from Romeo's start until Romeo has it, from Romeo's start until
+/// Alpha's Outbox closes it on Romeo's receipt, and from the holder's offer
+/// until Romeo has it (the bytes alone, without the wait for the holder).
+async fn timed_held(name: &str, mib: usize) -> (f64, f64, f64, f64) {
+    let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let item = match mib {
+        0 => a.file(name, b"hello"),
+        mib => a.big_file(name, mib),
+    };
+    let started = std::time::Instant::now();
+    hold_items(&mut a, &r_id, vec![item]).await;
+    let hand_off = ms(started);
+
+    let started = std::time::Instant::now();
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    let offered = std::time::Instant::now();
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    let (deliver, fetch) = (ms(started), ms(offered));
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    let receipt = ms(started);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+    (hand_off, deliver, receipt, fetch)
+}
+
 /// Timings for `pnpm bench net`: each run starts two fresh devices on this host
 /// and times finding each other over mDNS, pairing, a tiny send, a big send and
 /// a send of many small files (each also split into import, wire and save),
 /// and a restart until a tiny send gets through again. Prints every sample;
 /// the script takes medians.
-/// Sizes: BENCH_RUNS (3), BENCH_SEND_MIB (256), BENCH_FILES (10000).
+/// Then a tiny and a big send through a holder to a recipient who is off
+/// (`timed_held`).
+/// Sizes: BENCH_RUNS (3), BENCH_SEND_MIB (256), BENCH_FILES (10000),
+/// BENCH_HELD_MIB (64).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "pnpm bench net runs it"]
 async fn bench_timings() {
@@ -10228,6 +10447,7 @@ async fn bench_timings() {
         bench_env("BENCH_SEND_MIB", 256),
         bench_env("BENCH_FILES", 10_000),
     );
+    let held_mib = bench_env("BENCH_HELD_MIB", 64);
     let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.0;
     let mut samples: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
     let mut push = |metric: &str, value: f64| {
@@ -10293,6 +10513,15 @@ async fn bench_timings() {
 
         a.core.shutdown().await;
         b.core.shutdown().await;
+
+        let (hand_off, deliver, receipt, _) = timed_held("held.txt", 0).await;
+        push("net.held.hand_off.ms", hand_off);
+        push("net.held.deliver.ms", deliver);
+        push("net.held.receipt.ms", receipt);
+        let (hand_off, _, _, fetch) = timed_held("held.bin", held_mib).await;
+        let per_s = |ms: f64| held_mib as f64 / (ms / 1000.0);
+        push("net.held.big_hand_off.mib_per_s", per_s(hand_off));
+        push("net.held.big_deliver.mib_per_s", per_s(fetch));
     }
     push("net.peak_memory.bytes", peak_memory() as f64);
     println!("BENCH {}", serde_json::json!(samples));
