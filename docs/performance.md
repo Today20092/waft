@@ -12,6 +12,8 @@ better. One command does it all: `pnpm bench` (`scripts/bench.mjs`; its header l
 | Find out why something grew                             | the command its `over` message names                                                  |
 | Prove a change makes finding, pairing or sending faster | `pnpm bench net counts --compare origin/main`                                         |
 | Find out if a slow send is the disk or the network      | `pnpm bench net`, then read its `.import`, `.wire` and `.save` metrics                |
+| Measure a send through a holder                         | `pnpm bench net`, then read its `net.held.*` metrics                                  |
+| Check no send is lost while devices come and go         | `cargo test -p waft-core soak_` (another schedule: `SOAK_SEED=<n> SOAK_ROUNDS=40`)    |
 | Measure sends over a far-off link or through a relay    | `pnpm bench wan` (offline: a simulated 50 or 100 ms round trip, and a local relay)    |
 | Prove a change makes the app start faster               | `pnpm build:web`, then `pnpm bench start` on each commit                              |
 | Keep growth that is worth its cost                      | `pnpm bench <group> --accept "<reason>"`, commit the budget                           |
@@ -28,7 +30,7 @@ measured on the PR and on its base, side by side.
 | `desktop` | dmg, AppImage, deb, Windows setup                                                                        | size   | `package.yml`        |
 | `android` | APK (debug in CI, release locally)                                                                       | size   | `android` job        |
 | `counts`  | QUIC connections and control messages, to pair and to send one file                                      | budget | `rust` job (Linux)   |
-| `net`     | time to find a device over mDNS, pair, send a tiny file; big-file speed; 10,000 small files; peak memory | trend  | Bench comment        |
+| `net`     | time to find a device over mDNS, pair, send a tiny file; big-file speed; 10,000 small files; a send through a holder; peak memory | trend  | Bench comment        |
 | `wan`     | tiny send and big-file speed at a 50 and 100 ms round trip, at 100 ms with 1% loss, and through a relay  | trend  | none: run it locally |
 | `start`   | cold start to a working core (web, in Chromium); to a loaded page (desktop)                              | trend  | none: run it locally |
 
@@ -68,6 +70,19 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   `.wire` is the protocol.
 - `net.reconnect.ms` is one device restarting until a tiny send to its contact completes. Like
   discovery, it finds the contact over mDNS, so where multicast doesn't reach it is missing.
+- `net.held.*` is a send to a Contact who is off, through the sender's own holder (ADR 0013), on
+  three fresh devices. `.hand_off.ms` runs from Send until the holder has the sealed copy: how
+  long the sender must stay open. `.deliver.ms` runs from the recipient's start until it has the
+  file, and `.receipt.ms` until the sender's Outbox closes the send on the recipient's receipt.
+  Those are for a tiny file; `.big_hand_off.mib_per_s` and `.big_deliver.mib_per_s` are the two
+  legs' speed for `BENCH_HELD_MIB` (64). The test build shortens the holder's one-minute tick, so
+  these show the protocol's cost, not the wait a real recipient who isn't a Contact of the holder
+  adds.
+- The soak test (`soak_every_send_arrives_once_through_restarts_and_a_holder`) is a pass or fail,
+  not a timing: a sender, its holder and a recipient stop, start and restart in a seeded random
+  order while sends go out, and every send must arrive exactly once with a receipt. It runs with
+  the other tests on one seed. A failure prints its seed and steps; it may depend on timing, so
+  run that seed several times.
 - `wan` runs the same pair of Cores over the in-memory transport in `tests_network.rs`, which
   delays each datagram by half the round trip and can drop every n-th one, then through iroh's
   test relay on 127.0.0.1 with no direct path. It needs no network. Its tiny send counts round
@@ -158,6 +173,27 @@ trip sooner; a refused 0-RTT attempt asks again once the handshake ends. The gue
 decides: a resumed session names its client from the ticket, so an uninvited or revoked guest
 is refused on 0-RTT too (`a_resumed_guest_fetches_in_0rtt_behind_the_guest_list`).
 `waft/control/1` stays 1-RTT, as its requests change state.
+
+## Numbers on 2026-12-19: a send through a holder
+
+The first `net.held.*` numbers (#325), on the owner's Windows PC, with
+`BENCH_RUNS=3 BENCH_SEND_MIB=64 BENCH_FILES=1000` and the default `BENCH_HELD_MIB=64`:
+
+| Metric                            | Median     | The same send, direct |
+| --------------------------------- | ---------- | --------------------- |
+| `net.held.hand_off.ms`            | 112 ms     | 45 ms                 |
+| `net.held.big_hand_off.mib_per_s` | 5.3 MiB/s  | 71.1 MiB/s            |
+| `net.held.deliver.ms`             | 28,942 ms  |                       |
+| `net.held.receipt.ms`             | 28,996 ms  |                       |
+| `net.held.big_deliver.mib_per_s`  | 69.3 MiB/s | 71.1 MiB/s            |
+
+Two things stand out, both unexplained so far:
+
+- The hand-off of a big send is about 13 times slower than sending it direct. That is the time
+  a sender has to stay open.
+- A tiny held send reached a recipient who came back right after the hand-off only after 29 s,
+  with the holder's tick at 5 s in this build. The big send, handed off 12 s before the
+  recipient came back, arrived in under a second.
 
 ## Not measured here
 
