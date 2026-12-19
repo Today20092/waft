@@ -9,7 +9,7 @@ import * as z from 'zod'
 export const LEASE_HOURS = 4
 export const CLAIMED_LABEL = 'agent:claimed'
 export const READY_LABEL = 'ready-for-agent'
-const PRIORITY_LABELS = ['P0', 'P1', 'P2']
+export const PRIORITY_LABELS = ['P0', 'P1', 'P2']
 const LEASE_MS = LEASE_HOURS * 60 * 60 * 1000
 const MARKER = /<!-- waft:claim (\{.*\}) -->/s
 
@@ -185,23 +185,19 @@ const prWork = (pr) => ({
 /** Top two path segments, e.g. `modules/grades` or `apps/server`. */
 const moduleOf = (path) => normalize(path).split('/').slice(0, 2).join('/')
 
-function readLeases(deps, openPrs) {
-	return deps.github
-		.issues(CLAIMED_LABEL)
-		.map((issue) =>
-			leaseState(
-				issue.number,
-				deps.github.comments(issue.number),
-				openPrs,
-				deps.now()
-			)
-		)
+const openUrls = (read) => new Set(read.pullRequests.map((pr) => pr.url))
+
+function readLeases(deps, read) {
+	const openPrs = openUrls(read)
+	return read.claims.map((c) =>
+		leaseState(c.number, c.comments, openPrs, deps.now())
+	)
 }
 
 // Highest priority first, from an issue's own label or its parent's; no priority last.
-function byPriority(deps, issues) {
+function byPriority(prioritised, issues) {
 	const ranked = PRIORITY_LABELS.flatMap((priority) =>
-		deps.github.prioritised(priority).map((number) => ({ number, priority }))
+		prioritised[priority].map((number) => ({ number, priority }))
 	)
 	const rank = (i) => {
 		const at = ranked.findIndex((r) => r.number === i.number)
@@ -213,19 +209,18 @@ function byPriority(deps, issues) {
 }
 
 export function board(deps, map) {
-	const prs = deps.github.openPullRequests()
-	const states = readLeases(deps, new Set(prs.map((pr) => pr.url)))
+	const read = deps.github.read({ frontier: true, map })
+	const prs = read.pullRequests
+	const states = readLeases(deps, read)
 	const live = states.flatMap((s) => (s.kind === 'live' ? [s.lease] : []))
 	const expired = states.flatMap((s) => (s.kind === 'expired' ? [s.lease] : []))
 	const taken = new Set([
 		...live.map((l) => l.issue),
 		...prs.flatMap((pr) => linkedIssues(pr.body)),
 	])
-	const frontier = deps.github
-		.issues(READY_LABEL, map)
-		.filter(
-			(i) => i.assignees === 0 && i.openBlockers === 0 && !taken.has(i.number)
-		)
+	const frontier = read.ready.filter(
+		(i) => i.assignees === 0 && i.openBlockers === 0 && !taken.has(i.number)
+	)
 	return {
 		live,
 		expired,
@@ -238,15 +233,17 @@ export function board(deps, map) {
 		})),
 		overlaps: overlaps([...live.map(leaseWork), ...prs.map(prWork)]),
 		// A map's sub-issues already come in the order to work them.
-		frontier: map === undefined ? byPriority(deps, frontier) : frontier,
+		frontier:
+			map === undefined ? byPriority(read.prioritised, frontier) : frontier,
 	}
 }
 
 export function claim(deps, issue, scope) {
 	const { github } = deps
-	const prs = github.openPullRequests()
-	const openPrs = new Set(prs.map((pr) => pr.url))
-	const before = leaseState(issue, github.comments(issue), openPrs, deps.now())
+	const read = github.read({ issue })
+	const prs = read.pullRequests
+	const openPrs = openUrls(read)
+	const before = leaseState(issue, read.comments, openPrs, deps.now())
 	if (before.kind === 'live')
 		return { kind: 'refused', reason: 'already_claimed', lease: before.lease }
 	const linked = prs.find((pr) => linkedIssues(pr.body).includes(issue))
@@ -265,7 +262,9 @@ export function claim(deps, issue, scope) {
 	}
 	const posted = github.addComment(issue, eventComment(event))
 	// Compare and swap: read the trail back; an earlier live claim wins.
-	const after = leaseState(issue, github.comments(issue), openPrs, deps.now())
+	// The same read refreshes the other claims for the overlap warnings.
+	const reread = github.read({ issue })
+	const after = leaseState(issue, reread.comments, openPrs, deps.now())
 	if (after.kind !== 'live' || after.lease.claimId !== event.claimId) {
 		github.deleteComment(posted.id)
 		if (after.kind === 'none')
@@ -273,7 +272,7 @@ export function claim(deps, issue, scope) {
 		return { kind: 'race_lost', winner: after.lease }
 	}
 	github.setClaimed(issue, true)
-	const others = readLeases(deps, openPrs).flatMap((s) =>
+	const others = readLeases(deps, reread).flatMap((s) =>
 		s.kind === 'live' && s.lease.issue !== issue ? [leaseWork(s.lease)] : []
 	)
 	const mine = leaseWork(after.lease)
@@ -287,13 +286,8 @@ export class TicketError extends Error {}
 
 /** The caller's own lease on `issue`, live or lapsed but not yet taken over. */
 function ownLease(deps, issue) {
-	const openPrs = new Set(deps.github.openPullRequests().map((pr) => pr.url))
-	const state = leaseState(
-		issue,
-		deps.github.comments(issue),
-		openPrs,
-		deps.now()
-	)
+	const read = deps.github.read({ issue })
+	const state = leaseState(issue, read.comments, openUrls(read), deps.now())
 	if (state.kind === 'none') throw new TicketError(`#${issue} has no claim.`)
 	if (state.lease.agent !== deps.agent)
 		throw new TicketError(
@@ -346,15 +340,11 @@ export function release(deps, issue, reason) {
 
 /** Releases every claim whose lease ran out with no open PR. Returns the reaped issue numbers. */
 export function reap(deps) {
-	const openPrs = new Set(deps.github.openPullRequests().map((pr) => pr.url))
+	const read = deps.github.read()
+	const openPrs = openUrls(read)
 	const reaped = []
-	for (const issue of deps.github.issues(CLAIMED_LABEL)) {
-		const state = leaseState(
-			issue.number,
-			deps.github.comments(issue.number),
-			openPrs,
-			deps.now()
-		)
+	for (const issue of read.claims) {
+		const state = leaseState(issue.number, issue.comments, openPrs, deps.now())
 		if (state.kind === 'live') continue
 		if (state.kind === 'expired')
 			releaseLease(
@@ -365,7 +355,7 @@ export function reap(deps) {
 		// Someone may have claimed it since we read; only unlabel if it is still free.
 		const now = leaseState(
 			issue.number,
-			deps.github.comments(issue.number),
+			deps.github.read({ issue: issue.number }).comments,
 			openPrs,
 			deps.now()
 		)

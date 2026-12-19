@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
+import { readBoard } from './gh.mjs'
 import {
 	attachPr,
 	board,
@@ -50,20 +51,19 @@ function fakeGitHub(start) {
 			if (on) claimed.add(issue)
 			else claimed.delete(issue)
 		},
-		issues: (label) =>
-			label === 'agent:claimed'
-				? [...claimed].map((number) => ({
-						number,
-						title: '',
-						assignees: 1,
-						openBlockers: 0,
-					}))
-				: ready.map((i) => ({
-						...i,
-						assignees: claimed.has(i.number) ? 1 : i.assignees,
-					})),
-		prioritised: (label) => priorities[label] ?? [],
-		openPullRequests: () => prs,
+		read: ({ issue } = {}) => ({
+			pullRequests: [...prs],
+			claims: [...claimed].map((number) => ({
+				number,
+				comments: comments.get(number) ?? [],
+			})),
+			comments: issue === undefined ? undefined : (comments.get(issue) ?? []),
+			ready: ready.map((i) => ({
+				...i,
+				assignees: claimed.has(i.number) ? 1 : i.assignees,
+			})),
+			prioritised: { P0: [], P1: [], P2: [], ...priorities },
+		}),
 	}
 	return {
 		github,
@@ -230,5 +230,145 @@ describe('pnpm ticket', () => {
 		expect(sharedPaths(['./.github/'], ['.github/workflows/ci.yml'])).toEqual([
 			'.github/workflows/ci.yml',
 		])
+	})
+})
+
+describe('readBoard', () => {
+	const pageOf = (nodes, endCursor) => ({
+		pageInfo: { hasNextPage: endCursor !== undefined, endCursor },
+		nodes,
+	})
+	const comment = (id) => ({
+		fullDatabaseId: String(id),
+		body: `c${id}`,
+		createdAt: '2026-12-10T10:00:00Z',
+	})
+	const readyIssue = (number, more = {}) => ({
+		number,
+		title: `t${number}`,
+		state: 'OPEN',
+		assignees: { totalCount: 0 },
+		labels: { nodes: [{ name: 'ready-for-agent' }] },
+		issueDependenciesSummary: { blockedBy: 0 },
+		...more,
+	})
+
+	/** Answers each query from `pages`, keyed by the start of the query; records every query. */
+	function fakeRun(pages) {
+		const queries = []
+		const run = (query) => {
+			queries.push(query)
+			const key = Object.keys(pages).find((k) => query.startsWith(k))
+			if (key === undefined) throw new Error(`unexpected query: ${query}`)
+			return pages[key]
+		}
+		return { run, queries }
+	}
+
+	it('pages every list past 100 and maps nodes to the REST shapes', () => {
+		const { run, queries } = fakeRun({
+			'pullRequest(number: 5) { files(first: 100, after: "f1")': {
+				pullRequest: { files: pageOf([{ path: 'b.ts' }]) },
+			},
+			'issue(number: 7) { comments(first: 100, after: "c1")': {
+				issue: { comments: pageOf([comment(3_000_000_000)]) },
+			},
+			'issue(number: 20) { subIssues(first: 100, after: "s1")': {
+				issue: { subIssues: pageOf([{ number: 22 }]) },
+			},
+			'ready: issues(first: 100, after: "r1"': {
+				ready: pageOf([
+					readyIssue(2, {
+						assignees: { totalCount: 1 },
+						issueDependenciesSummary: null,
+					}),
+				]),
+			},
+			'pullRequests: ': {
+				pullRequests: pageOf([
+					{
+						number: 5,
+						url: 'u5',
+						title: 'five',
+						body: 'Closes #7',
+						files: pageOf([{ path: 'a.ts' }], 'f1'),
+					},
+				]),
+				claimed: pageOf([
+					{
+						number: 7,
+						comments: pageOf([{ ...comment(2), body: null }], 'c1'),
+					},
+				]),
+				ready: pageOf(
+					[readyIssue(1, { issueDependenciesSummary: { blockedBy: 2 } })],
+					'r1'
+				),
+				P0: pageOf([{ number: 20, subIssues: pageOf([{ number: 21 }], 's1') }]),
+				P1: pageOf([{ number: 30, subIssues: pageOf([]) }]),
+				P2: pageOf([]),
+			},
+		})
+		expect(readBoard(run, { frontier: true })).toEqual({
+			pullRequests: [
+				{
+					number: 5,
+					url: 'u5',
+					title: 'five',
+					body: 'Closes #7',
+					files: ['a.ts', 'b.ts'],
+				},
+			],
+			claims: [
+				{
+					number: 7,
+					comments: [
+						{ id: 2, body: '', createdAt: '2026-12-10T10:00:00Z' },
+						{
+							id: 3_000_000_000,
+							body: 'c3000000000',
+							createdAt: '2026-12-10T10:00:00Z',
+						},
+					],
+				},
+			],
+			ready: [
+				{ number: 1, title: 't1', assignees: 0, openBlockers: 2 },
+				{ number: 2, title: 't2', assignees: 1, openBlockers: 0 },
+			],
+			prioritised: { P0: [21, 22, 20], P1: [30], P2: [] },
+		})
+		expect(queries).toHaveLength(5)
+		expect(queries[0]).toContain(
+			'orderBy: { field: CREATED_AT, direction: ASC }'
+		)
+	})
+
+	it("reads one issue's trail, and a map's open ready sub-issues in order", () => {
+		const { run, queries } = fakeRun({
+			'issue(number: 90) { subIssues(first: 100, after: "m1")': {
+				issue: { subIssues: pageOf([readyIssue(4)]) },
+			},
+			'pullRequests: ': {
+				pullRequests: pageOf([]),
+				claimed: pageOf([]),
+				issue: { comments: pageOf([comment(9)]) },
+				map: {
+					subIssues: pageOf(
+						[
+							readyIssue(3),
+							readyIssue(5, { state: 'CLOSED' }),
+							readyIssue(6, { labels: { nodes: [] } }),
+						],
+						'm1'
+					),
+				},
+			},
+		})
+		const read = readBoard(run, { issue: 8, frontier: true, map: 90 })
+		expect(read.comments.map((c) => c.id)).toEqual([9])
+		expect(read.ready.map((i) => i.number)).toEqual([3, 4])
+		expect(read.prioritised).toBeUndefined()
+		expect(queries[0]).toContain('issue(number: 8)')
 	})
 })

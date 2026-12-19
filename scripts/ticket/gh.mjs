@@ -1,21 +1,188 @@
 // The GitHub adapter for `pnpm ticket`: every call goes through the gh CLI, and its JSON is parsed here.
+// Reads go through one GraphQL request (plus one per list that passes 100 items): each gh call costs
+// about 0.4 s, so the board used to take 20 s as 25 serial REST calls.
 import { execFileSync } from 'node:child_process'
 import * as z from 'zod'
-import { CLAIMED_LABEL } from './ticket.mjs'
+import { CLAIMED_LABEL, PRIORITY_LABELS, READY_LABEL } from './ticket.mjs'
 
 // execFileSync passes arguments without a shell, so bodies need no quoting on Windows.
 const gh = (...args) =>
 	execFileSync('gh', args, {
 		encoding: 'utf8',
 		stdio: ['ignore', 'pipe', 'pipe'],
+		maxBuffer: 64 * 1024 * 1024, // the whole board comes back in one response
 	})
 const json = (schema, ...args) => schema.parse(JSON.parse(gh(...args)))
-// `--paginate --jq '.[]'` prints one JSON value per line across all pages.
-const lines = (schema, path) =>
-	gh('api', '--paginate', path, '--jq', '.[] | tojson')
-		.split('\n')
-		.filter((line) => line.trim() !== '')
-		.map((line) => schema.parse(JSON.parse(line)))
+
+/** Runs `fields` inside this repository's GraphQL `repository { }` and returns that object. */
+const repository = (fields) =>
+	JSON.parse(
+		gh(
+			'api',
+			'graphql',
+			'-F',
+			'owner={owner}',
+			'-F',
+			'repo={repo}',
+			'-f',
+			`query=query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ${fields} } }`
+		)
+	).data.repository
+
+const INFO = 'pageInfo { hasNextPage endCursor }'
+const page = (after) =>
+	`first: 100${after === undefined ? '' : `, after: ${JSON.stringify(after)}`}`
+const connection = (name, args, nodes) => (after) =>
+	`${name}(${page(after)}${args}) { ${INFO} nodes { ${nodes} } }`
+const comments = connection('comments', '', 'fullDatabaseId body createdAt')
+const files = connection('files', '', 'path')
+const READY_FIELDS =
+	'number title state assignees { totalCount } labels(first: 100) { nodes { name } } issueDependenciesSummary { blockedBy }'
+const openIssues = (label, direction, nodes) =>
+	connection(
+		'issues',
+		`, states: OPEN, labels: ${JSON.stringify([label])}, orderBy: { field: CREATED_AT, direction: ${direction} }`,
+		nodes
+	)
+
+/** A connection's nodes across all its pages; `next(cursor)` fetches the page after `cursor`. */
+function all(first, next) {
+	const nodes = [...first.nodes]
+	for (let info = first.pageInfo; info.hasNextPage; ) {
+		const more = next(info.endCursor)
+		nodes.push(...more.nodes)
+		info = more.pageInfo
+	}
+	return nodes
+}
+
+// REST `id` and GraphQL `fullDatabaseId` are the same number; `databaseId` is an Int that will overflow.
+const Comment = z
+	.object({
+		fullDatabaseId: z.string(),
+		body: z.string().nullable(),
+		createdAt: z.string(),
+	})
+	.transform((c) => ({
+		id: Number(c.fullDatabaseId),
+		body: c.body ?? '',
+		createdAt: c.createdAt,
+	}))
+const ReadyIssue = z
+	.object({
+		number: z.number(),
+		title: z.string(),
+		state: z.string(),
+		assignees: z.object({ totalCount: z.number() }),
+		labels: z.object({ nodes: z.array(z.object({ name: z.string() })) }),
+		issueDependenciesSummary: z
+			.object({ blockedBy: z.number() })
+			.nullable()
+			.optional(),
+	})
+	.transform((i) => ({
+		number: i.number,
+		title: i.title,
+		assignees: i.assignees.totalCount,
+		openBlockers: i.issueDependenciesSummary?.blockedBy ?? 0,
+	}))
+const PullRequest = z.object({
+	number: z.number(),
+	url: z.string(),
+	title: z.string(),
+	body: z.string(),
+})
+
+/**
+ * Reads the board with `run` (a GraphQL `repository { }` runner): open pull requests, every claimed
+ * issue's comment trail, `issue`'s trail, and with `frontier` the ready issues and priority lists,
+ * or the sub-issues of `map`. Takes `run` so tests can feed it pages.
+ */
+export function readBoard(run, { issue, frontier = false, map } = {}) {
+	const lists = {
+		pullRequests: connection(
+			'pullRequests',
+			', states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }',
+			`number url title body ${files()}`
+		),
+		claimed: openIssues(CLAIMED_LABEL, 'DESC', `number ${comments()}`),
+	}
+	if (frontier && map === undefined) {
+		lists.ready = openIssues(READY_LABEL, 'DESC', READY_FIELDS)
+		// The REST order: oldest first, each issue after its sub-issues.
+		for (const label of PRIORITY_LABELS)
+			lists[label] = openIssues(
+				label,
+				'ASC',
+				`number ${connection('subIssues', '', 'number')()}`
+			)
+	}
+	// A single issue's connection, `name`, with `field(cursor)` giving the page after cursor.
+	const one = (kind, number, name, field) => (after) =>
+		run(`${kind}(number: ${number}) { ${field(after)} }`)[kind][name]
+	const mapSubIssues = connection('subIssues', '', READY_FIELDS)
+	const data = run(
+		[
+			...Object.entries(lists).map(([alias, field]) => `${alias}: ${field()}`),
+			issue === undefined ? '' : `issue(number: ${issue}) { ${comments()} }`,
+			frontier && map !== undefined
+				? `map: issue(number: ${map}) { ${mapSubIssues()} }`
+				: '',
+		].join(' ')
+	)
+	const list = (alias) =>
+		all(data[alias], (after) => run(`${alias}: ${lists[alias](after)}`)[alias])
+	const trail = (number, first) =>
+		all(first, one('issue', number, 'comments', comments)).map((c) =>
+			Comment.parse(c)
+		)
+
+	const result = {
+		pullRequests: list('pullRequests').map((pr) => ({
+			...PullRequest.parse(pr),
+			files: all(pr.files, one('pullRequest', pr.number, 'files', files)).map(
+				(f) => z.string().parse(f.path)
+			),
+		})),
+		claims: list('claimed').map((i) => ({
+			number: z.number().parse(i.number),
+			comments: trail(i.number, i.comments),
+		})),
+	}
+	if (issue !== undefined) result.comments = trail(issue, data.issue.comments)
+	if (frontier && map !== undefined)
+		result.ready = all(
+			data.map.subIssues,
+			one('issue', map, 'subIssues', mapSubIssues)
+		)
+			.filter(
+				(i) =>
+					i.state === 'OPEN' &&
+					i.labels.nodes.some((l) => l.name === READY_LABEL)
+			)
+			.map((i) => ReadyIssue.parse(i))
+	else if (frontier) {
+		result.ready = list('ready').map((i) => ReadyIssue.parse(i))
+		result.prioritised = Object.fromEntries(
+			PRIORITY_LABELS.map((label) => [
+				label,
+				list(label).flatMap((i) => [
+					...all(
+						i.subIssues,
+						one(
+							'issue',
+							i.number,
+							'subIssues',
+							connection('subIssues', '', 'number')
+						)
+					).map((s) => z.number().parse(s.number)),
+					z.number().parse(i.number),
+				]),
+			])
+		)
+	}
+	return result
+}
 
 const RestComment = z
 	.object({
@@ -24,23 +191,20 @@ const RestComment = z
 		created_at: z.string(),
 	})
 	.transform((c) => ({ id: c.id, body: c.body ?? '', createdAt: c.created_at }))
-const RestIssue = z.object({
-	number: z.number(),
-	title: z.string(),
-	state: z.string(),
-	assignees: z.array(z.unknown()),
-	labels: z.array(z.object({ name: z.string() })),
-	pull_request: z.unknown().optional(),
-	issue_dependencies_summary: z.object({ blocked_by: z.number() }).optional(),
-	sub_issues_summary: z.object({ total: z.number() }).optional(),
-})
+
+const editClaimed = (issue, claimed) =>
+	gh(
+		'issue',
+		'edit',
+		String(issue),
+		claimed ? '--add-label' : '--remove-label',
+		CLAIMED_LABEL,
+		claimed ? '--add-assignee' : '--remove-assignee',
+		'@me'
+	)
 
 export const github = {
-	comments: (issue) =>
-		lines(
-			RestComment,
-			`repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`
-		),
+	read: (options) => readBoard(repository, options),
 	addComment: (issue, body) =>
 		json(
 			RestComment,
@@ -53,7 +217,11 @@ export const github = {
 		gh('api', '-X', 'DELETE', `repos/{owner}/{repo}/issues/comments/${id}`)
 	},
 	setClaimed: (issue, claimed) => {
-		if (claimed) {
+		try {
+			editClaimed(issue, claimed)
+		} catch (error) {
+			if (!claimed) throw error
+			// The label is missing only in a fresh repository: make it, then try once more.
 			gh(
 				'label',
 				'create',
@@ -64,78 +232,7 @@ export const github = {
 				'--description',
 				'Leased by a pnpm ticket claim'
 			)
-			gh(
-				'issue',
-				'edit',
-				String(issue),
-				'--add-label',
-				CLAIMED_LABEL,
-				'--add-assignee',
-				'@me'
-			)
-		} else {
-			gh(
-				'issue',
-				'edit',
-				String(issue),
-				'--remove-label',
-				CLAIMED_LABEL,
-				'--remove-assignee',
-				'@me'
-			)
+			editClaimed(issue, claimed)
 		}
 	},
-	issues: (label, map) =>
-		lines(
-			RestIssue,
-			map === undefined
-				? `repos/{owner}/{repo}/issues?state=open&per_page=100&labels=${encodeURIComponent(label)}`
-				: `repos/{owner}/{repo}/issues/${map}/sub_issues?per_page=100`
-		)
-			.filter(
-				(i) =>
-					i.pull_request === undefined &&
-					i.state === 'open' &&
-					i.labels.some((l) => l.name === label)
-			)
-			.map((i) => ({
-				number: i.number,
-				title: i.title,
-				assignees: i.assignees.length,
-				openBlockers: i.issue_dependencies_summary?.blocked_by ?? 0,
-			})),
-	// The open issues with this label, oldest first, each after its sub-issues in their order.
-	prioritised: (label) =>
-		lines(
-			RestIssue,
-			`repos/{owner}/{repo}/issues?state=open&per_page=100&sort=created&direction=asc&labels=${encodeURIComponent(label)}`
-		).flatMap((i) => [
-			...(i.sub_issues_summary?.total
-				? lines(
-						RestIssue,
-						`repos/{owner}/{repo}/issues/${i.number}/sub_issues?per_page=100`
-					).map((s) => s.number)
-				: []),
-			i.number,
-		]),
-	openPullRequests: () =>
-		json(
-			z.array(
-				z.object({
-					number: z.number(),
-					url: z.string(),
-					title: z.string(),
-					body: z.string(),
-					files: z.array(z.object({ path: z.string() })),
-				})
-			),
-			'pr',
-			'list',
-			'--state',
-			'open',
-			'--limit',
-			'100',
-			'--json',
-			'number,url,title,body,files'
-		).map((pr) => ({ ...pr, files: pr.files.map((f) => f.path) })),
 }
