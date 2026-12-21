@@ -1,44 +1,50 @@
-import { ProgressCircle } from '@/components/charts/progress-circle'
 import { Button } from '@/components/ui/button'
-import { type Contact, ContactFace } from './ContactFace'
+import { t } from '@/i18n'
+import type { Contact } from './ContactFace'
 
-/** A send that already started from outside the app; a short window to take it back. */
+/** Picking files after a recipient starts a short countdown. */
 export function UndoSend({
 	contact,
 	what,
 	secondsLeft,
 	onUndo,
+	onSendNow,
 }: {
 	contact: Contact
 	what: string
 	secondsLeft: number
 	onUndo?: () => void
+	onSendNow?: () => void
 }) {
 	return (
-		<div
-			role="status"
-			className="flex items-center gap-3 rounded-full bg-foreground py-2 pr-2 pl-2 text-background shadow-lg"
-		>
-			<ContactFace contact={contact} size={36} showLabel={false} />
-			<span className="min-w-0 flex-1 truncate text-sm">
-				Sending {what} to <span className="font-semibold">{contact.name}</span>
-			</span>
-			<ProgressCircle
-				value={(secondsLeft / 5) * 100}
-				size={28}
-				strokeWidth={3}
-				color="var(--background)"
-			>
-				<span className="text-[10px]">{secondsLeft}</span>
-			</ProgressCircle>
-			<Button
-				size="sm"
-				variant="outline"
-				onClick={onUndo}
-				className="rounded-full border-transparent bg-background text-foreground"
-			>
-				Undo
-			</Button>
+		<div className="@container">
+			<div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl bg-foreground p-3 text-background shadow-lg @md:flex-nowrap @md:rounded-full @md:p-2">
+				<div
+					role="status"
+					className="basis-full text-center text-sm @md:order-2 @md:min-w-0 @md:flex-1"
+				>
+					<span className="@md:block">
+						{t('sendScreen.countdownTo', { what })}{' '}
+					</span>
+					<bdi className="font-semibold wrap-anywhere">{contact.name}</bdi>{' '}
+					<span className="whitespace-nowrap tabular-nums">
+						{t('sendScreen.countdownIn', { seconds: secondsLeft })}
+					</span>
+				</div>
+				<Button
+					onClick={onUndo}
+					className="rounded-full bg-background text-foreground hover:bg-background/90"
+				>
+					{t('sendScreen.undoClear')}
+				</Button>
+				<Button
+					variant="outline"
+					onClick={onSendNow}
+					className="rounded-full border-background/50 bg-transparent text-background hover:bg-background/10 hover:text-background @md:order-3"
+				>
+					{t('sendScreen.sendNow')}
+				</Button>
+			</div>
 		</div>
 	)
 }
