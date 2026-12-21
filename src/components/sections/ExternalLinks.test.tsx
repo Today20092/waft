@@ -3,9 +3,10 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import { ExternalLinks } from './ExternalLinks'
+import { ExternalLinks, useExternalLinkTarget } from './ExternalLinks'
 
 function HistoryProbe() {
+	useExternalLinkTarget(true)
 	const { state } = useLocation()
 	return <p>{`History page: ${state?.row ?? state?.prompt ?? 'no row'}`}</p>
 }
@@ -48,12 +49,13 @@ describe('a waft:// link that launched the app', () => {
 		render(
 			<MemoryRouter>
 				<CoreProvider client={client}>
-					<ExternalLinks />
-					<Routes>
-						<Route path="/" element={null} />
-						<Route path="/contacts" element={<div>People</div>} />
-						<Route path="/history" element={<HistoryProbe />} />
-					</Routes>
+					<ExternalLinks>
+						<Routes>
+							<Route path="/" element={null} />
+							<Route path="/contacts" element={<div>People</div>} />
+							<Route path="/history" element={<HistoryProbe />} />
+						</Routes>
+					</ExternalLinks>
 				</CoreProvider>
 			</MemoryRouter>
 		)

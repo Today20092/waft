@@ -69,7 +69,12 @@ pub fn spawn(core: Arc<Core>, platform: Arc<AppPlatform>) {
                         ..
                     }))
                 );
-                crate::android::show_progress(&core, progress);
+                // A settings change can make the current title private.
+                // Ordinary progress still shares the normal posting budget.
+                let redact = settings.is_some_and(|s| {
+                    s.notify_private || !s.notifications || s.notify_attention_only
+                });
+                crate::android::show_progress(&core, progress, redact);
             }
         }
     });

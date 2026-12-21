@@ -50,6 +50,14 @@ class PostingQueue<T>(
     if (tick == null) drain()
   }
 
+  // An old title is visible until replaced. Remove even a queued copy of
+  // it, replace it now and count this post against the next ordinary slot.
+  fun redact(tag: String, value: T) {
+    pending.remove(tag)
+    postedNow()
+    post(value)
+  }
+
   private fun drain() {
     val next = pending.entries.firstOrNull { it.value.terminal }
       ?: pending.entries.firstOrNull() ?: return

@@ -59,6 +59,7 @@ class ActiveArgs {
 
 @InvokeArg
 class ProgressArgs {
+  var redact: Boolean = false
   var title: String = ""
   var body: String = ""
   var done: Long = 0
@@ -606,7 +607,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   fun setTransferProgress(invoke: Invoke) {
     val args = invoke.parseArgs(ProgressArgs::class.java)
     // On the main thread, like the service's own start, so the two can't interleave.
-    handler.post { PresenceService.showProgress(app, args.title, args.body, args.done, args.total) }
+    handler.post { PresenceService.showProgress(app, args) }
     invoke.resolve()
   }
 

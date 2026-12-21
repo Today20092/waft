@@ -84,6 +84,7 @@ pub fn set_background_service(active: bool, transfer: bool, steady: bool) -> boo
 
 #[derive(Serialize)]
 struct ProgressArgs {
+    redact: bool,
     title: String,
     body: String,
     done: u64,
@@ -94,7 +95,7 @@ struct ProgressArgs {
 /// most once a second for `progress` alone, so someone who left the app sees
 /// the send go on. A transfer starting or ending always shows at once: no
 /// later progress might come to correct a skipped one.
-pub fn show_progress(core: &Core, progress: bool) {
+pub fn show_progress(core: &Core, progress: bool, redact: bool) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -110,6 +111,7 @@ pub fn show_progress(core: &Core, progress: bool) {
         return;
     };
     let args = ProgressArgs {
+        redact,
         title: crate::notification_text::progress_title(&running),
         body: crate::notification_text::progress_body(running.done, running.total),
         done: running.done,

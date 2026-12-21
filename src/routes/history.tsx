@@ -1,15 +1,12 @@
-import {
-	type ReactNode,
-	type Ref,
-	useEffect,
-	useId,
-	useRef,
-	useState,
-} from 'react'
+import { type ReactNode, type Ref, useId, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { CopyButton } from '@/components/sections/CopyButton'
+import {
+	ExternalLinkTarget,
+	useExternalLinkTarget,
+} from '@/components/sections/ExternalLinks'
 import {
 	type HistoryEntry,
 	HistoryList,
@@ -55,6 +52,7 @@ import {
 } from '@/hooks/useActivity'
 import { useDeliveryCheck } from '@/hooks/useDeliveryCheck'
 import { useKeptDownload } from '@/hooks/useKeptDownload'
+import { useRouteDetail } from '@/hooks/useRouteDetail'
 import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import {
@@ -236,12 +234,8 @@ export function HistoryPage() {
 	tracker.observe(outbox ?? [])
 	const leftOutbox = (id: string | undefined) => tracker.left(id, outbox ?? [])
 	const transfers = useTransfers()
-	const [openId, setOpenId] = useState<string | null>(null)
-	// From a notification: the row it was about.
 	const { state } = useLocation()
-	useEffect(() => {
-		if (state?.row) setOpenId(state.row)
-	}, [state])
+	const [openId, setOpenId] = useRouteDetail(state?.row)
 	const [stopId, setStopId] = useState<string | null>(null)
 	const live = [...running, ...asking]
 	const stopping = live.find((v) => v.id === stopId)
@@ -283,6 +277,7 @@ export function HistoryPage() {
 	const open = originOf(records, openId)
 	// Its record takes over in the open sheet once it ends.
 	const openRunning = open ? undefined : live.find((v) => v.id === openId)
+	useExternalLinkTarget(!open && !openRunning && !!records)
 	const openAgainTo = open && againTo(open)
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
 	const openText = open && textOf(open)
@@ -669,10 +664,12 @@ export function HistoryPage() {
 				onConfirm={() => copies && resend(copies.rec, copies.to)}
 			/>
 			<Drawer
+				key={state?.externalLink}
 				open={!!open || !!openRunning}
 				onOpenChange={(o) => !o && setOpenId(null)}
 			>
 				<DrawerPopup showBar>
+					{(open || openRunning) && <ExternalLinkTarget />}
 					{openRunning && (
 						<RunningDetails
 							transfer={openRunning}

@@ -14,6 +14,7 @@ import {
 	useLocation,
 } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { type WaftClient, WaftError } from '@/core/client'
 import { CoreProvider } from '@/core/react'
@@ -85,6 +86,7 @@ async function showing(
 ) {
 	const client = {
 		onEvent: () => () => {},
+		onExternalLink: () => () => {},
 		onExternalItems: () => () => {},
 		takeExternalItems: async () => [],
 		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
@@ -102,10 +104,12 @@ async function showing(
 			<CoreProvider client={client}>
 				<TransfersProvider>
 					<SenderProvider>
-						<Routes>
-							<Path path="/history" element={<HistoryPage />} />
-							<Path path="/" element={<SendProbe />} />
-						</Routes>
+						<ExternalLinks>
+							<Routes>
+								<Path path="/history" element={<HistoryPage />} />
+								<Path path="/" element={<SendProbe />} />
+							</Routes>
+						</ExternalLinks>
 					</SenderProvider>
 				</TransfersProvider>
 			</CoreProvider>
@@ -119,6 +123,41 @@ const status = (title: string) =>
 
 describe('History rows', () => {
 	afterEach(cleanup)
+
+	async function withOldFileOpen() {
+		let tap!: Parameters<WaftClient['onExternalLink']>[0]
+		await showing(
+			['old', 'new'].map((id) => row(id, { kind: 'completed' })),
+			{
+				onExternalLink: (listener) => {
+					tap = listener
+					return () => {}
+				},
+			},
+			{ row: 'old' }
+		)
+		expect(screen.getByRole('dialog').textContent).toContain('old.txt')
+		return tap
+	}
+
+	it('closes old.txt before acknowledging a progress tap', async () => {
+		const tap = await withOldFileOpen()
+		const rendered = vi.fn(() =>
+			expect(screen.queryByRole('dialog')).toBeNull()
+		)
+		await act(async () => tap('waft://history', rendered))
+		expect(rendered).toHaveBeenCalledOnce()
+		expect(screen.queryByRole('dialog')).toBeNull()
+	})
+
+	it('shows the replacement row before acknowledging a result tap', async () => {
+		const tap = await withOldFileOpen()
+		const rendered = vi.fn(() =>
+			expect(screen.getByRole('dialog').textContent).toContain('new.txt')
+		)
+		await act(async () => tap('waft://history#new', rendered))
+		expect(rendered).toHaveBeenCalledOnce()
+	})
 
 	it('opens the row a notification was about', async () => {
 		const rows = ['one', 'two'].map((id) => row(id, { kind: 'completed' }))

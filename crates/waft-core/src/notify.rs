@@ -211,9 +211,11 @@ fn reconcile_actions(
         if *was != now {
             *was = now;
             changed = true;
-        } else if !cleared && !(startup && now.is_none()) {
+        } else if !startup && !cleared {
             return row.is_some();
         }
+        // A saved revision only means we handed it to the shell. Replay
+        // on startup in case the phone died before its next posting slot.
         if let (Some(row), Some((action, results))) = (&row, was.as_ref()) {
             if settings.notifications {
                 let note = Notification::SendEnded {
@@ -1338,12 +1340,15 @@ mod tests {
         if restart {
             core.shutdown().await;
             core = Core::start(platform.clone(), storage).await.unwrap();
+            settled(&core, &platform, 2).await;
+            let notes = platform.0.lock().unwrap();
+            assert_eq!(notes[1], notes[0]);
         }
         core.inner
             .history
             .confirm(&id, &to, Delivery::Delivered.into(), None)
             .unwrap();
-        settled(&core, &platform, 2).await;
+        settled(&core, &platform, if restart { 3 } else { 2 }).await;
         assert_eq!(platform.0.lock().unwrap().last(), Some(&closed("check")));
     }
 
@@ -1412,13 +1417,7 @@ mod tests {
         assert_shown(&restarted, &platform, &[Notification::Clear]).await;
     }
 
-    #[tokio::test]
-    async fn one_confirmation_updates_the_same_alert_until_everyone_is_done() {
-        let platform = Arc::new(Recorder::default());
-        let storage = Arc::new(MemoryStorage::default());
-        let core = Core::start(platform.clone(), storage.clone())
-            .await
-            .unwrap();
+    async fn confirm_first_of_two(core: &Core, platform: &Recorder) -> (TransferId, Recipient) {
         let id = TransferId("group".into());
         let to = ["sam", "lee"].map(|name| Recipient::Contact {
             id: ContactId(name.into()),
@@ -1442,24 +1441,93 @@ mod tests {
         core.inner
             .transfers
             .emit(transfer(finished("group", TransferOutcome::Completed)));
-        settled(&core, &platform, 1).await;
+        settled(core, platform, 1).await;
         core.inner
             .history
             .confirm(&id, &to[0], Delivery::Delivered.into(), None)
             .unwrap();
-        settled(&core, &platform, 2).await;
+        settled(core, platform, 2).await;
         assert!(matches!(
             &platform.0.lock().unwrap()[1],
             Notification::SendEnded { id: shown, results, action: Some(SendAction::Check), .. }
             if *shown == id && results.contains(&Delivery::Delivered.into())
                 && results.contains(&Delivery::Unconfirmed.into())
         ));
+        (id, to[1].clone())
+    }
+
+    #[tokio::test]
+    async fn one_confirmation_updates_the_same_alert_until_everyone_is_done() {
+        let (platform, core) = start().await;
+        let (id, remaining) = confirm_first_of_two(&core, &platform).await;
         core.inner
             .history
-            .confirm(&id, &to[1], Delivery::Delivered.into(), None)
+            .confirm(&id, &remaining, Delivery::Delivered.into(), None)
             .unwrap();
         settled(&core, &platform, 3).await;
         assert_eq!(platform.0.lock().unwrap()[2], closed("group"));
+    }
+
+    #[tokio::test]
+    async fn startup_reposts_a_partial_confirmation_lost_in_the_phone_queue() {
+        let storage = Arc::new(MemoryStorage::default());
+        let platform = Arc::new(Recorder::default());
+        let core = Core::start(platform.clone(), storage.clone())
+            .await
+            .unwrap();
+        let (id, _) = confirm_first_of_two(&core, &platform).await;
+        // The first alert was tapped. Android accepted the correction,
+        // but the process died before the next posting slot.
+        let queued = platform.0.lock().unwrap()[1].clone();
+        core.shutdown().await;
+        let restarted = Arc::new(Recorder::default());
+        let core = Core::start(restarted.clone(), storage).await.unwrap();
+        assert_eq!(
+            core.inner.history.origin(&id).unwrap().action(),
+            Some(SendAction::Check)
+        );
+        assert_shown(&core, &restarted, &[queued]).await;
+    }
+
+    #[tokio::test]
+    async fn privacy_clear_precedes_all_sixteen_redacted_results() {
+        let (platform, core) = start().await;
+        for n in 0..16 {
+            let key = format!("check{n}");
+            for event in [
+                started(&key, Direction::Send),
+                CoreEvent::Transfer(TransferEvent {
+                    id: TransferId(key.clone()),
+                    change: TransferChange::Recipient {
+                        recipient: Recipient::Contact {
+                            id: ContactId("peer".into()),
+                        },
+                        state: RecipientState::Failed {
+                            error: CoreError::Unconfirmed,
+                        },
+                    },
+                }),
+                finished(&key, TransferOutcome::Completed),
+            ] {
+                core.inner.transfers.emit(transfer(event));
+            }
+        }
+        settled(&core, &platform, 16).await;
+        patch(
+            &core,
+            crate::SettingsPatch {
+                notify_private: Some(true),
+                ..Default::default()
+            },
+        );
+        settled(&core, &platform, 33).await;
+        let notes = platform.0.lock().unwrap();
+        assert_eq!(notes[16], Notification::Clear);
+        for note in &notes[17..] {
+            assert!(
+                matches!(note, Notification::SendEnded {content, ..} if content.names.is_empty())
+            );
+        }
     }
 
     #[tokio::test]

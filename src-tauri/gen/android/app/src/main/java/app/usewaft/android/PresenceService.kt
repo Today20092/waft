@@ -255,19 +255,19 @@ class PresenceService : Service() {
      * The core's latest word on its running transfers. Kept for the service's
      * next start too, since the first one can arrive before the service runs.
      */
-    fun showProgress(context: Context, title: String, body: String, done: Long, total: Long) {
-      progress = Progress(title, body, done, total)
-      refreshProgress(context)
+    fun showProgress(context: Context, args: ProgressArgs) {
+      progress = Progress(args.title, args.body, args.done, args.total)
+      refreshProgress(context, args.redact)
     }
 
     fun hideProgressDetails(context: Context) {
       progress = null
-      refreshProgress(context)
+      refreshProgress(context, redact = true)
     }
 
-    private fun refreshProgress(context: Context) {
+    private fun refreshProgress(context: Context, redact: Boolean) {
       if (!transferring) return
-      PhoneNotifications.progress {
+      PhoneNotifications.progress(redact) {
         if (transferring) context.getSystemService(NotificationManager::class.java)
           .notify(NOTIFICATION_ID, progressNotification(context))
       }

@@ -83,6 +83,39 @@ class NotificationPolicyTest {
     assertEquals(listOf(0, 99, 101, 1, 102), posted)
   }
 
+  @Test fun privacyReplacesNamedProgressBeforeSixteenResultsWithoutATick() {
+    val posted = mutableListOf<String>()
+    val timers = ArrayDeque<() -> Unit>()
+    val posts = PostingQueue<String>({ timers.add(it) }, { posted.add(it) })
+    posts.update("progress", "Sending to Sam", false)
+    posts.clearExcept(setOf("wake", "update"))
+    repeat(16) { posts.update("transfer:$it", "Redacted $it") }
+    posts.redact("progress", "Transfer in progress")
+    assertEquals("Transfer in progress", posted.last())
+    while (timers.isNotEmpty()) timers.removeFirst()()
+    assertEquals((0..15).map { "Redacted $it" }, posted.drop(2))
+  }
+
+  @Test fun aRestartNeedsTheCoreToReplayTheQueuedCorrection() {
+    val timers = ArrayDeque<() -> Unit>()
+    val tags = SubmittedTags()
+    val posted = mutableListOf<String>()
+    val posts = PostingQueue<String>({ timers.add(it) }, {
+      tags.record("group", it)
+      posted.add(it)
+    })
+    posts.update("group", "both unconfirmed")
+    assertTrue(tags.consume("group", "both unconfirmed") { null })
+    posted.clear()
+    posts.update("group", "one unconfirmed")
+    assertTrue(posted.isEmpty())
+    assertEquals(1, timers.size)
+    timers.clear() // Android killed the process before the next slot.
+    val restarted = PostingQueue<String>({ timers.add(it) }, { posted.add(it) })
+    restarted.update("group", "one unconfirmed")
+    assertEquals(listOf("one unconfirmed"), posted)
+  }
+
   @Test fun foregroundStartTakesTheNextSlotAndPrivacyKeepsReminders() {
     val posted = mutableListOf<String>()
     val timers = ArrayDeque<() -> Unit>()

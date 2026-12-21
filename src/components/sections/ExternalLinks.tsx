@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import {
+	createContext,
+	type ReactNode,
+	useCallback,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { Button } from '@/components/ui/button'
@@ -18,13 +26,30 @@ import { appLink } from '@/lib/get-app'
 import { IS_WEB } from '@/lib/platform'
 import { StatusNotice } from './StatusNotice'
 
+const Acknowledge = createContext<((token: number) => void) | null>(null)
+
+/** People and History can reuse a route while replacing its details.
+ * Acknowledge only when the selected list or dialog has mounted. */
+export function useExternalLinkTarget(ready: boolean) {
+	const acknowledge = useContext(Acknowledge)
+	const token = useLocation().state?.externalLink
+	useEffect(() => {
+		if (ready && token != null) acknowledge?.(token)
+	}, [acknowledge, ready, token])
+}
+
+export function ExternalLinkTarget() {
+	useExternalLinkTarget(true)
+	return null
+}
+
 /**
  * Opens `waft://` links from outside the app (a scanned QR code, a tapped
  * link). A share link fills in Receive, where the person picks where it
  * saves. A request link opens Send, aimed at its maker. A pairing link asks first: any web page can link one, and pairing
  * lets that device see when this one is online and send it files.
  */
-export function ExternalLinks() {
+export function ExternalLinks({ children }: { children?: ReactNode }) {
 	const client = useClient()
 	const navigate = useNavigate()
 	const { t } = useTranslation()
@@ -40,19 +65,25 @@ export function ExternalLinks() {
 		rendered: () => void
 		invite?: string
 	} | null>(null)
+	const acknowledge = useCallback((token: number) => {
+		const target = pending.current
+		if (!target || target.token !== token) return
+		pending.current = null
+		target.rendered()
+	}, [])
 	useEffect(() => {
 		go.current = navigate
 		const target = pending.current
 		if (!target) return
-		if (
-			target.invite
-				? invite === target.invite
-				: location.state?.externalLink === target.token
+		if (target.invite) {
+			if (invite === target.invite) acknowledge(target.token)
+		} else if (
+			location.pathname !== '/contacts' &&
+			location.pathname !== '/history'
 		) {
-			pending.current = null
-			target.rendered()
+			acknowledge(location.state?.externalLink)
 		}
-	}, [location, navigate, invite])
+	}, [location, navigate, invite, acknowledge])
 
 	useEffect(
 		() =>
@@ -108,7 +139,7 @@ export function ExternalLinks() {
 		}
 	}
 
-	return (
+	const pairing = (
 		<Drawer open={!!invite} onOpenChange={(o) => !o && !busy && close()}>
 			<DrawerPopup showBar>
 				<DrawerHeader>
@@ -164,5 +195,11 @@ export function ExternalLinks() {
 				</DrawerFooter>
 			</DrawerPopup>
 		</Drawer>
+	)
+	return (
+		<Acknowledge.Provider value={acknowledge}>
+			{children}
+			{pairing}
+		</Acknowledge.Provider>
 	)
 }

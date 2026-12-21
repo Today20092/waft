@@ -115,7 +115,10 @@ object PhoneNotifications {
   }
 
   @Synchronized
-  fun progress(post: () -> Unit) = posts.update(PROGRESS, post, terminal = false)
+  fun progress(redact: Boolean, post: () -> Unit) {
+    if (redact) posts.redact(PROGRESS, post)
+    else posts.update(PROGRESS, post, terminal = false)
+  }
 
   @Synchronized
   fun serviceStarted() {
@@ -175,7 +178,8 @@ object PhoneNotifications {
       note.clear -> {
         posts.clearExcept(setOf(WAKE, UPDATED))
         // Clearing may have overtaken a queued, redacted progress update.
-        handler.post { PresenceService.hideProgressDetails(context) }
+        if (Looper.myLooper() == handler.looper) PresenceService.hideProgressDetails(context)
+        else handler.post { PresenceService.hideProgressDetails(context) }
         val manager = context.getSystemService(NotificationManager::class.java)
         val visible = manager.activeNotifications.filter { it.id == ID }.mapNotNull { it.tag }.toSet()
         for (tag in submitted.clear(visible)) manager.cancel(tag, ID)
