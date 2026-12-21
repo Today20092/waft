@@ -9502,9 +9502,18 @@ async fn a_contacts_desktop_neither_makes_nor_takes_a_copy() {
     assert!(holds_one(&c.core, &a.id(), &[]), "the only copy");
     assert!(d.core.inner.held.list().is_empty(), "never copied");
 
-    // Alpha's own holder, which knows Bravo, tries to hand it a copy anyway.
+    // Alpha shares Bravo with its holder and introduces the holder to Bravo.
+    // Wait for that connection instead of racing it with a second pairing.
     let h = own_holder(&mut a, "Holder").await;
-    pair(&mut c, &h).await;
+    let h_id = h.id();
+    h.until(|core| {
+        contact_of(core, &c_id).is_some_and(|c| c.online && c.kind == ContactKind::Person)
+    })
+    .await;
+    c.until(|core| {
+        contact_of(core, &h_id).is_some_and(|c| c.online && c.kind == ContactKind::Person)
+    })
+    .await;
     let mine = send_held(&mut a, &r_id, "mine.txt", b"mine").await;
     let OutboxState::Held { root, .. } = &mine.state else {
         unreachable!()
