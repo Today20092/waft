@@ -43,8 +43,7 @@ const got = (delivery: Delivery) => ({
 	'contact:sam': { delivery, items: null },
 })
 
-/** Sends one file to Sam on the Send screen; returns the client and the route switch. */
-async function sending(shell: Partial<WaftClient> = {}, also: string[] = []) {
+async function openSend(shell: Partial<WaftClient>) {
 	const listeners = new Set<(event: CoreEvent) => void>()
 	const client = {
 		onEvent: (listener: (event: CoreEvent) => void) => {
@@ -91,6 +90,11 @@ async function sending(shell: Partial<WaftClient> = {}, also: string[] = []) {
 	)
 	await wait(0)
 	fireEvent.click(screen.getByRole('button', { name: /Sam/ }))
+	return listeners
+}
+
+async function sending(shell: Partial<WaftClient> = {}, also: string[] = []) {
+	const listeners = await openSend(shell)
 	for (const name of also)
 		fireEvent.click(screen.getByRole('button', { name: new RegExp(name) }))
 	;(shell as { onPick?: () => void }).onPick?.()
@@ -146,6 +150,66 @@ async function sending(shell: Partial<WaftClient> = {}, also: string[] = []) {
 			}),
 	}
 }
+
+describe('picking a recipient before the files', () => {
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
+	})
+
+	async function countdown() {
+		vi.useFakeTimers()
+		const send = vi.fn(async () => ({
+			transfer: 't1',
+			queued: [],
+			missing: [],
+		}))
+		await openSend({
+			takeExternalItems: async () => [],
+			pickFiles: async () => [
+				{
+					name: 'b.txt',
+					size: 1,
+					files: null,
+					source: { kind: 'path', path: 'b.txt' },
+				},
+			],
+			send,
+		})
+		fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+		await wait(0)
+		expect(screen.getByText('in 5s')).toBeTruthy()
+		return send
+	}
+
+	it('sends once even when Send now is tapped in the last second', async () => {
+		const send = await countdown()
+		for (let i = 0; i < 4; i++) await wait(1000)
+		expect(screen.getByText('in 1s')).toBeTruthy()
+		fireEvent.click(screen.getByRole('button', { name: 'Send now' }))
+		await wait(0)
+		expect(send).toHaveBeenCalledTimes(1)
+		await wait(5000)
+		expect(send).toHaveBeenCalledTimes(1)
+	})
+
+	it('sends automatically after five seconds', async () => {
+		const send = await countdown()
+		for (let i = 0; i < 4; i++) await wait(1000)
+		expect(send).not.toHaveBeenCalled()
+		await wait(1000)
+		expect(send).toHaveBeenCalledTimes(1)
+	})
+
+	it('keeps the files and recipient on Undo', async () => {
+		const send = await countdown()
+		fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+		await wait(6000)
+		expect(send).not.toHaveBeenCalled()
+		expect(button('Remove b.txt')).toBeTruthy()
+		expect(button('Send to Sam')).toBeTruthy()
+	})
+})
 
 describe('a send that stays on the relay', () => {
 	beforeEach(() => {

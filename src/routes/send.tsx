@@ -1182,7 +1182,7 @@ export function SendPage() {
 				/>
 				{/* Rises like a toast and drops away when the window closes or is undone. */}
 				<AnimatePresence>
-					{undo && undoDevice && (
+					{undo && undo.left > 0 && undoDevice && (
 						<motion.div
 							key="undo"
 							initial={{ opacity: 0, y: 24, scale: 0.92 }}
@@ -1198,6 +1198,7 @@ export function SendPage() {
 								})}
 								secondsLeft={undo.left}
 								onUndo={() => setUndo(null)}
+								onSendNow={() => setUndo((u) => u && { ...u, left: 0 })}
 							/>
 						</motion.div>
 					)}
