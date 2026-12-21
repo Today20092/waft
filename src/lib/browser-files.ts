@@ -94,7 +94,11 @@ export function pickBrowserFiles(
 			settle(registerBrowserFiles(input.files ?? []))
 		)
 		input.addEventListener('cancel', () => settle([]))
-		window.addEventListener('focus', onFocus)
+		// Chrome on macOS returns focus while the folder confirmation is still open.
+		// Wait for change or cancel there, however long the confirmation takes.
+		if (!directory || !('oncancel' in input)) {
+			window.addEventListener('focus', onFocus)
+		}
 		input.click()
 	})
 }
