@@ -3018,13 +3018,11 @@ async fn person_with_two_devices() -> (Device, Device, Device) {
     pair(&mut p, &a).await;
     pair(&mut p, &b).await;
     let (a_id, b_id) = (a.id(), b.id());
-    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
-        .await;
-    // Both links up on Papa's side, so a send asks both devices at once.
+    // Both links and both device lists must be in before Papa can ask both (#347).
     p.until(|core| {
-        [&a_id, &b_id]
-            .iter()
-            .all(|id| contact_of(core, id).is_some_and(|c| c.online))
+        contact_of(core, &b_id)
+            .is_some_and(|b| b.online && core.inner.person_reach(&b).contains(&a_id))
+            && contact_of(core, &a_id).is_some_and(|a| a.online)
     })
     .await;
     (a, b, p)
