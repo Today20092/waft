@@ -230,19 +230,6 @@ impl Inner {
             .await
     }
 
-    pub(super) async fn taken_elsewhere(&self, peer: EndpointId, delivery: &str) -> bool {
-        let Some(link) = self.contacts.presence(peer) else {
-            return false;
-        };
-        if !link.session().negotiated().has(X_WAFT_TAKEN) {
-            return false;
-        }
-        let told = link
-            .session()
-            .extension(X_WAFT_TAKEN, delivery_body(delivery));
-        matches!(timeout(WITHDRAW_WAIT, told).await, Ok(Ok(Some(_))))
-    }
-
     /// A session for Waft with `peer`: its presence link, or a new one.
     /// `None`: it takes none, so it is not a PeerDrop v2 Waft device.
     async fn waft_link(
@@ -356,7 +343,6 @@ impl Inner {
                 events: accepting(report.clone(), content.total, accepted),
                 ..SendOptions::default()
             };
-            let mut taken = self.transfers.taken.subscribe();
             let sending = link.session.send(outgoing.clone(), token.as_ref(), options);
             let offer = Offer {
                 id,
@@ -376,21 +362,6 @@ impl Inner {
             link.done();
             if withdrawn {
                 return Err(End::Cancelled);
-            }
-            // Only the peer we just asked can withdraw this retry, and
-            // only for this delivery. Busy alone still says nothing arrived.
-            if result
-                .as_ref()
-                .is_ok_and(|r| r.declined == Some(peerdrop::wire::DeclineReason::Busy))
-            {
-                while let Ok((by, took)) = taken.try_recv() {
-                    if by == peer && took == delivery {
-                        if race.is_some_and(|r| !r.claim(peer)) {
-                            return Err(End::Cancelled);
-                        }
-                        return Ok(End::Done);
-                    }
-                }
             }
             // A retry of files touched since, though the same: a new delivery.
             let conflict = (result.as_ref()).is_ok_and(|r| r.declined == Some(DeliveryConflict));

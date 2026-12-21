@@ -6951,34 +6951,20 @@ async fn holder_copy_expired_offer_never_reports_delivery() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_after_decline_on_tablet_and_phone_restart_is_not_offered_again() {
-    answer_on_tablet(TabletAnswer::Decline).await;
+    answer_on_tablet(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_after_accept_on_tablet_is_not_saved_on_phone() {
-    answer_on_tablet(TabletAnswer::Save).await;
+    answer_on_tablet(true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_late_decline_withdraws_the_open_prompt() {
-    answer_on_tablet(TabletAnswer::LateDecline).await;
+    answer_on_tablet(false, true).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn holder_copy_direct_retry_after_a_synced_save_settles_without_saving_twice() {
-    answer_on_tablet(TabletAnswer::LostAck).await;
-}
-
-enum TabletAnswer {
-    Save,
-    Decline,
-    LateDecline,
-    LostAck,
-}
-
-async fn answer_on_tablet(answer: TabletAnswer) {
-    let accept = matches!(answer, TabletAnswer::Save | TabletAnswer::LostAck);
-    let late = matches!(answer, TabletAnswer::LateDecline);
+async fn answer_on_tablet(accept: bool, late: bool) {
     let (mut a, h, mut phone) = right_away_holder_and_online_contact().await;
     let mut tablet = Device::start("Tablet").await;
     pair(&mut phone, &tablet).await;
@@ -7005,9 +6991,6 @@ async fn answer_on_tablet(answer: TabletAnswer) {
         .outbox
         .stop_delivery
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    if matches!(answer, TabletAnswer::LostAck) {
-        a.storage = Arc::new(a.storage.snapshot());
-    }
     if late {
         phone.core.shutdown().await;
     }
@@ -7047,21 +7030,6 @@ async fn answer_on_tablet(answer: TabletAnswer) {
         phone.core.questions().offers.is_empty(),
         "asked again after answering elsewhere"
     );
-    if matches!(answer, TabletAnswer::LostAck) {
-        // The sender remembers the hand-off, but missed the tablet's save.
-        let a = a.restart().await;
-        a.until(|c| {
-            !phone.core.questions().offers.is_empty()
-                || (c.outbox().is_empty() && !c.history().is_empty())
-        })
-        .await;
-        assert!(
-            phone.core.questions().offers.is_empty(),
-            "the direct retry asked again"
-        );
-        assert_eq!(a.core.history()[0].outcome, TransferOutcome::Completed);
-        a.core.shutdown().await;
-    }
     // An interrupted direct question can have its own row after restart.
     assert!(
         phone

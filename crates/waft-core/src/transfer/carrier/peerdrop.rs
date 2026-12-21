@@ -989,18 +989,7 @@ impl Host for Serving {
                 let (inner, peer, kind) = (self.inner.clone(), peer.to_owned(), kind.to_owned());
                 return Box::pin(async move { inner.on_x_hold(&peer, &kind, body).await });
             }
-            kind => lock(&self.told).hear(kind, &body).map(|()| {
-                if kind == waft::X_WAFT_TAKEN
-                    && let Some(id) = body.get("delivery_id").and_then(|id| id.as_str())
-                {
-                    let _ = self
-                        .inner
-                        .transfers
-                        .taken
-                        .send((self.conn.remote_id(), id.to_owned()));
-                }
-                serde_json::Map::new()
-            }),
+            kind => (lock(&self.told).hear(kind, &body)).map(|()| serde_json::Map::new()),
         };
         Box::pin(async move { answer })
     }
@@ -1256,25 +1245,6 @@ impl Inner {
             None if waft => offer.peer.clone(),
             None => crate::nearby::peerdrop_device(&offer.peer),
         };
-        let direct = if let Some(c) = contact.as_ref().filter(|_| offer.token.is_none()) {
-            let scope = crate::transfer::held_receive::scope(c, &self.node.device_id());
-            let key = format!("same {scope} {}", offer.delivery_id);
-            if self.held_receives.saved_elsewhere(&key) {
-                // Tell the sender why this offer has no taker. Only the
-                // device with the file can issue a signed receipt.
-                let told = self
-                    .taken_elsewhere(offer.conn.remote_id(), &offer.delivery_id)
-                    .await;
-                return refuse(if told {
-                    DeclineReason::Busy
-                } else {
-                    DeclineReason::Internal
-                });
-            }
-            Some((scope, self.held_receives.mark(&key)))
-        } else {
-            None
-        };
         let Some(slot) = self.transfers.reserve_offer(&from) else {
             return refuse(DeclineReason::Busy);
         };
@@ -1294,6 +1264,11 @@ impl Inner {
         let Ok((receive, offered)) = begun else {
             return refuse(DeclineReason::Busy);
         };
+        let direct = contact.as_ref().filter(|_| offer.token.is_none()).map(|c| {
+            let scope = crate::transfer::held_receive::scope(c, &self.node.device_id());
+            let key = format!("same {scope} {}", offer.delivery_id);
+            (scope, self.held_receives.mark(&key))
+        });
         let id = &receive.id.clone();
         // A token opens one folder, whoever says yes.
         let folder = offer.token.as_ref().map(|t| match &t.grant {

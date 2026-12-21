@@ -315,10 +315,6 @@ impl HeldReceives {
             .contains(&decline_key(sender, attempt))
     }
 
-    pub(crate) fn saved_elsewhere(&self, key: &str) -> bool {
-        lock(&self.elsewhere).entries.contains_key(&Hash::new(key))
-    }
-
     pub(crate) fn elsewhere(&self, root: &str, target: &str, same: Option<&str>) -> bool {
         let other = lock(&self.elsewhere);
         other.entries.contains_key(&received_key(root, target))
