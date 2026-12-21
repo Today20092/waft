@@ -1111,7 +1111,11 @@ impl History {
     }
 
     /// Folds one transfer event into History. Only `Finished` adds an entry.
-    pub(crate) fn record(&self, event: &TransferEvent) {
+    /// If the user cleared the row, return its final results for the live screen.
+    pub(crate) fn record(
+        &self,
+        event: &TransferEvent,
+    ) -> Option<BTreeMap<String, RecipientResult>> {
         let mut running = lock(&self.running);
         match &event.change {
             TransferChange::Started {
@@ -1143,12 +1147,8 @@ impl History {
             TransferChange::Progress {
                 recipient, done, ..
             } => {
-                let Some(r) = running.get_mut(&event.id) else {
-                    return;
-                };
-                let Some((route, seen)) = r.paths.get_mut(recipient) else {
-                    return;
-                };
+                let r = running.get_mut(&event.id)?;
+                let (route, seen) = r.paths.get_mut(recipient)?;
                 let moved = done.saturating_sub(*seen);
                 *seen = (*seen).max(*done);
                 let route = *route;
@@ -1158,15 +1158,14 @@ impl History {
                 }
             }
             TransferChange::Finished { outcome } => {
-                let Some(r) = running.remove(&event.id) else {
-                    return;
-                };
+                let r = running.remove(&event.id)?;
                 let details = lock(&self.details).remove(&event.id).unwrap_or_default();
-                if r.cleared {
-                    return;
-                }
+                let cleared = r.cleared;
                 let direct = details.direct;
                 let end = r.end(&event.id, details, Some(outcome));
+                if cleared {
+                    return Some(end.row.results);
+                }
                 // `running` is held until here, so a recipient queued
                 // meanwhile finds the transfer running or its row.
                 let mut doc = lock(&self.document);
@@ -1200,6 +1199,7 @@ impl History {
             | TransferChange::WormholeCodeReady { .. }
             | TransferChange::Cancelling => {}
         }
+        None
     }
 
     /// A recipient queued beside a send that has already ended.

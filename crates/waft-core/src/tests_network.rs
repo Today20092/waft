@@ -1033,6 +1033,49 @@ fn got_of(core: &Core, id: &TransferId, to: &ContactId) -> Delivery {
     row_of(core, id).results[&key].delivery
 }
 
+/// Clearing a pending offer must not turn a browser download into a confirmed save.
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_history_keeps_a_browser_download_received_on_the_live_send() {
+    let (mut sender, mut browser) = paired_as(DeviceKind::Browser).await;
+    let to = Recipient::Contact { id: browser.id() };
+    let files = vec![
+        sender.file("one.txt", b"one"),
+        sender.file("two.txt", b"two"),
+    ];
+    let sent = sender.core.send_one(files, to.clone()).await.unwrap();
+    let offer = browser.offered().await;
+    sender.core.clear_history().unwrap();
+    browser
+        .core
+        .inner
+        .transfers
+        .respond_into(&offer.id, ReceiveSink::Browser)
+        .unwrap();
+    assert_eq!(
+        browser.finished(&offer.id).await,
+        TransferOutcome::Completed
+    );
+    assert_eq!(sender.finished(&sent).await, TransferOutcome::Completed);
+    assert!(row_of(&browser.core, &offer.id).saved_to.is_none());
+    assert_eq!(
+        got_of(&browser.core, &offer.id, &sender.id()),
+        Delivery::Received
+    );
+    assert!(sender.core.history().is_empty());
+    let live = sender
+        .core
+        .transfers()
+        .into_iter()
+        .find(|t| t.id == sent)
+        .unwrap();
+    assert_eq!(
+        live.results[&crate::transfer::recipient_key(&to)].delivery,
+        Delivery::Received
+    );
+    sender.core.shutdown().await;
+    browser.core.shutdown().await;
+}
+
 /// A browser that only asked for a download never reads as a confirmed save,
 /// on either device, and a refused write is no arrival at all (#586).
 #[tokio::test(flavor = "multi_thread")]
