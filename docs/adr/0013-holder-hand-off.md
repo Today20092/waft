@@ -155,3 +155,11 @@ A receipt could arrive after the copy it proves had left the entry, and was lost
 - **After a cancel too:** the recipient's own receipt turns the cancelled row into a delivered one, without waiting for the holder's word, and is announced once. Saved cancels remember the roots for 31 days.
 - **Quiet retries:** a queued send's try that fails for any reason leaves no History row and no notification while the entry stays in the Outbox.
 - **What the rows say:** a held send names who has it and says you can close Waft; a queued one, or one still being copied, says it goes only while Waft runs here.
+
+## Addendum on remembering answers across copies (2026-12-21)
+
+A busy recipient could save 500 more sends before a second holder came back. A second device could also miss the first device's answer (#703).
+
+- The recipient now keeps an answer for the lifetime of the copies, with the allowances for older holders and clock differences in [x-hold](../protocol/x-hold.md). This replaces the last-500 rule. New holders pass on the original deadline.
+- My devices shares fingerprints of saves and declines (ADR 0017). A save identifies the delivery, a decline identifies the attempt, and a send addressed to individual devices includes the target in each key. Only the device that received the file can sign for it.
+- An answer can arrive while another device is asking. It closes that question. If the devices cannot reach each other, they can still ask independently until they sync.
