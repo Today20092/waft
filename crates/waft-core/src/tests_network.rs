@@ -1575,9 +1575,15 @@ async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
         .await
         .unwrap();
     let offer = a.offered().await;
-    // Only a notification already up turns into "Declined · Undo".
-    a.until(|_| !a.platform.notes.lock().unwrap().is_empty())
-        .await;
+    // Pairing can leave notifications behind. Only this offer's notification
+    // can turn into "Declined · Undo".
+    a.until(|_| {
+        a.platform.notes.lock().unwrap().iter().any(|note| {
+            matches!(note, Notification::IncomingOffer { id, question, .. }
+                if id == &offer.id && question == &offer.question)
+        })
+    })
+    .await;
     let declined_at = std::time::Instant::now();
     a.core.respond_to_offer(&offer.id, false).unwrap();
     assert_eq!(told(&mut b, &sent).await, Ok(()));
