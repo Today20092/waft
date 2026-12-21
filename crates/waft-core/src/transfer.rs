@@ -1034,15 +1034,14 @@ impl Transfers {
     /// [`Self::run_legs`]: asks the user if `consent` says to (until the sender
     /// is `gone`), hands the answer to `carry`, and turns its end into the
     /// outcome. The Carrier's `carry` tells its sender the answer and, given a
-    /// place to save, fetches as one leg; a refused receive ends cancelled.
+    /// place to save, fetches as one leg; a refusal distinguishes a decline from cancellation.
     async fn run_receive<F>(
         &self,
         receive: Receive,
         consent: Consent<'_>,
         gone: impl Future,
-        carry: impl FnOnce(Option<ReceiveSink>, watch::Receiver<bool>) -> F,
-    ) -> TransferOutcome
-    where
+        carry: impl FnOnce(OfferAnswer, watch::Receiver<bool>) -> F,
+    ) where
         F: Future<Output = End>,
     {
         let Receive {
@@ -1077,9 +1076,9 @@ impl Transfers {
             }
         };
         let outcome = match sink {
-            Ok(sink) => outcome(&[(from, carry(Some(sink), cancel).await)], true),
+            Ok(sink) => outcome(&[(from, carry(Ok(sink), cancel).await)], true),
             Err(declined) => {
-                carry(None, cancel).await;
+                carry(Err(declined), cancel).await;
                 if declined {
                     TransferOutcome::Declined
                 } else {
@@ -1087,13 +1086,7 @@ impl Transfers {
                 }
             }
         };
-        self.change(
-            &id,
-            TransferChange::Finished {
-                outcome: outcome.clone(),
-            },
-        );
-        outcome
+        self.change(&id, TransferChange::Finished { outcome });
     }
 
     /// Asks the user about `offer`. A decline is held for the undo window
@@ -1106,7 +1099,7 @@ impl Transfers {
         slot: OfferSlot<'_>,
         gone: impl Future,
         cancel: &mut watch::Receiver<bool>,
-    ) -> std::result::Result<ReceiveSink, bool> {
+    ) -> OfferAnswer {
         let mut answer = self.wait_answer(&offer.id, &offer.question);
         // Now counted as waiting for an answer.
         drop(slot);
@@ -1702,8 +1695,8 @@ impl Inner {
             // The listing stays tagged until the receive is over.
             let _listing = listing;
             let (inner, id) = (&inner, &task_id);
-            let carry = |sink: Option<ReceiveSink>, cancel| async move {
-                let Some(sink) = sink else {
+            let carry = |sink: OfferAnswer, cancel| async move {
+                let Ok(sink) = sink else {
                     return End::Cancelled;
                 };
                 let fetch = Fetch {
@@ -1754,8 +1747,8 @@ impl Inner {
         n0_future::task::spawn(async move {
             let expected = (total, incoming.count());
             let (inner, task_id) = (&inner, &task_id);
-            let carry = |sink: Option<ReceiveSink>, cancel| async move {
-                let Some(sink) = sink else {
+            let carry = |sink: OfferAnswer, cancel| async move {
+                let Ok(sink) = sink else {
                     return End::Cancelled;
                 };
                 let cancel = &cancel;
@@ -2016,8 +2009,8 @@ impl Inner {
         };
         let id = &receive.id.clone();
         let (inner, answer, recipient) = (&*self, &answer, &recipient);
-        let carry = |sink: Option<ReceiveSink>, cancel| async move {
-            let Some(sink) = sink else {
+        let carry = |sink: OfferAnswer, cancel| async move {
+            let Ok(sink) = sink else {
                 let _ = answer.try_send(false);
                 return End::Cancelled;
             };
@@ -2822,6 +2815,9 @@ struct Receive {
     cancel: watch::Receiver<bool>,
 }
 
+/// A destination, an explicit decline (true), or a withdrawn offer (false).
+type OfferAnswer = std::result::Result<ReceiveSink, bool>;
+
 /// Whether a receive asks the user first, and where it saves otherwise.
 enum Consent<'a> {
     /// A link or code: whoever opened it already chose, and where to.
@@ -3359,8 +3355,8 @@ mod tests {
         let slot = transfers.reserve_offer("a").unwrap();
         let handed = &Mutex::new(None);
         // Says `Done` whatever it gets: a refusal must still end cancelled.
-        let carry = |sink, _| async move {
-            *lock(handed) = Some(sink);
+        let carry = |sink: OfferAnswer, _| async move {
+            *lock(handed) = Some(sink.ok());
             End::Done
         };
         let consent = Consent::Ask {
@@ -3446,7 +3442,7 @@ mod tests {
         let carry = |sink, _| {
             let (transfers, id, from, gone) = (&transfers, &id, &from, gone.clone());
             async move {
-                assert_eq!(sink, Some(default_sink()));
+                assert_eq!(sink, Ok(default_sink()));
                 let leg = |report: Reporter| async move {
                     report.report(Step::Transferring);
                     Err(gone.into())
@@ -3488,7 +3484,7 @@ mod tests {
         let receive = started(&transfers, &id, &Recipient::Link);
         let given = Consent::Given(folder.clone());
         let carry = |sink, _| async move {
-            assert_eq!(sink, Some(folder));
+            assert_eq!(sink, Ok(folder));
             End::Done
         };
         let gone = std::future::pending::<()>();
@@ -3500,7 +3496,7 @@ mod tests {
         let receive = started(&transfers, &id, &nearby("b"));
         let auto = Consent::Auto(transfers.reserve_offer("b").unwrap());
         let carry = |sink, _| async move {
-            assert_eq!(sink, Some(default_sink()));
+            assert_eq!(sink, Ok(default_sink()));
             End::Done
         };
         let gone = std::future::pending::<()>();

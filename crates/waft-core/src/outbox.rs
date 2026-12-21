@@ -1755,7 +1755,7 @@ impl Inner {
     /// any other end lets its holder deliver it. A waiting offer gets a copy
     /// when one of my desktops on this network takes sends right away.
     pub(crate) fn follow_alongside(self: &Arc<Self>, event: &TransferEvent) {
-        let answered = match &event.change {
+        let finished = match &event.change {
             TransferChange::Recipient {
                 recipient: Recipient::Contact { id },
                 state,
@@ -1771,15 +1771,14 @@ impl Inner {
                 }
                 return;
             }
-            TransferChange::Finished { outcome } => matches!(
-                outcome,
-                TransferOutcome::Completed | TransferOutcome::Declined | TransferOutcome::Cancelled
-            ),
+            TransferChange::Finished { outcome } => outcome,
             _ => return,
         };
         let beside = |e: &OutboxEntry| e.alongside.as_ref() == Some(&event.id);
         for entry in self.outbox.list().into_iter().filter(beside) {
-            self.end_alongside(entry, answered);
+            // We may have missed this recipient's decline in a mixed send.
+            let saved = self.history.outbox_outcome(&entry, &event.id);
+            self.end_alongside(entry, answered(saved.as_ref().or(Some(finished))));
         }
     }
 

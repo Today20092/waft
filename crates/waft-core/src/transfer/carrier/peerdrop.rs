@@ -1313,21 +1313,27 @@ impl Inner {
                 drop_folder: None,
             },
         };
-        let same_guard = same_guard.as_ref();
         let (inner, answer, recipient) = (&self, &answer, &recipient);
         let (offer, offered, contact, told) = (&offer, &offered, &contact, &heard.told);
-        let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
-            if let (Some(sink), Some(tag), Some(c)) = (&sink, approving, contact) {
+        let carry = |sink: crate::transfer::OfferAnswer, cancel: watch::Receiver<bool>| async move {
+            let sink = match sink {
+                Ok(sink) => sink,
+                Err(declined) => {
+                    if declined && let Some(direct) = same_guard {
+                        direct.declined_direct();
+                    }
+                    // Another of my person's devices took it (#309): no row here.
+                    if lock(told).taken.contains(&offer.delivery_id) {
+                        inner.history.forget(id);
+                    }
+                    let _ = answer.try_send(Err(DeclineReason::UserDeclined));
+                    return End::Cancelled;
+                }
+            };
+            if let (Some(tag), Some(c)) = (approving, contact) {
                 inner.accept_drop_folder(&c.id, tag, sink.clone());
             }
-            let Some(sink) = sink.map(|sink| folder.unwrap_or(sink)) else {
-                // Another of my person's devices took it (#309): no row here.
-                if lock(told).taken.contains(&offer.delivery_id) {
-                    inner.history.forget(id);
-                }
-                let _ = answer.try_send(Err(DeclineReason::UserDeclined));
-                return End::Cancelled;
-            };
+            let sink = folder.unwrap_or(sink);
             let sink = match contact {
                 Some(c) => inner.sender_sink(Some(c), sink, drop_folder).await,
                 None => sink,
@@ -1385,15 +1391,9 @@ impl Inner {
             }
             end
         };
-        let outcome = self
-            .transfers
+        self.transfers
             .run_receive(receive, consent, answer.closed(), carry)
             .await;
-        if outcome == crate::TransferOutcome::Declined
-            && let Some(direct) = same_guard
-        {
-            direct.declined_direct();
-        }
         drop(auto);
     }
 

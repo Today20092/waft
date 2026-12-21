@@ -122,8 +122,8 @@ impl Inner {
             inner.history.forget(transfer);
         };
         let (answer, offer, guard) = (&answer, &offer, &guard);
-        let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
-            let Some(sink) = sink else {
+        let carry = |sink: crate::transfer::OfferAnswer, cancel: watch::Receiver<bool>| async move {
+            let Ok(sink) = sink else {
                 refuse(DeclineReason::UserDeclined);
                 return End::Cancelled;
             };
