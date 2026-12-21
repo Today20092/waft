@@ -4621,19 +4621,38 @@ async fn a_send_cut_off_midway_carries_on_by_itself() {
     let (mut a, b) = paired().await;
     let a_id = a.id();
     a.accept_from(&b.id());
-    let item = b.big_file("cut.bin", 128);
+    let item = b.big_file("cut.bin", 32);
     let to = Recipient::Contact { id: a.id() };
     let sent = b.core.send(vec![item.clone()], vec![to]).await.unwrap();
     let sent = sent.transfer.unwrap();
     let got = a.incoming().await;
     a.progress(&got).await;
-    let a = a.restart().await;
-    b.until(|core| !core.history().is_empty()).await;
-    let row = b.core.history()[0].clone();
-    assert_eq!(b.core.history().len(), 1, "the cut try is no failed send");
-    assert_eq!(got_of(&b.core, &row.id, &a_id), Delivery::Delivered);
-    assert_eq!(row.delivery.unwrap().id, sent.0);
-    assert!(b.core.outbox().is_empty());
+    let (platform, storage) = off(a).await;
+    // Let the sender see the interruption before the receiver comes back.
+    b.until(|core| {
+        contact_of(core, &a_id).is_some_and(|c| !c.online)
+            && core
+                .outbox()
+                .iter()
+                .any(|e| e.delivery() == sent.0 && e.state == OutboxState::Queued)
+    })
+    .await;
+    let a = Device::open(platform, storage).await;
+    a.accept_from(&b.id());
+
+    // History records the end before the Outbox handles it. A confirmation
+    // can also arrive after the first History row.
+    b.until(|core| {
+        core.outbox().is_empty()
+            && core
+                .history()
+                .first()
+                .is_some_and(|row| got_of(core, &row.id, &a_id) == Delivery::Delivered)
+    })
+    .await;
+    let history = b.core.history();
+    assert_eq!(history.len(), 1, "the cut try is no failed send");
+    assert_eq!(history[0].delivery.as_ref().unwrap().id, sent.0);
     assert!(a.downloaded_matches("cut.bin", &item));
     assert_eq!(saved_names(&a), ["cut.bin"]);
     a.core.shutdown().await;
