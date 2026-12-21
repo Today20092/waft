@@ -2367,6 +2367,7 @@ mod tests {
     #[test]
     fn interrupted_sender_needs_an_answer_for_each_offered_file() {
         let sent = SentDelivery {
+            replacements: Default::default(),
             id: "delivery".into(),
             root: String::new(),
             files: 2,

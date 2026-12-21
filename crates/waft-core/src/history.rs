@@ -193,6 +193,7 @@ impl HistoryEntry {
         self.retries.running.push(to.clone());
         // What its attempts are known by, on a row from before that was kept.
         self.delivery.get_or_insert_with(|| SentDelivery {
+            replacements: Default::default(),
             id: self.id.0.clone(),
             root: String::new(),
             files: 0,
@@ -289,6 +290,7 @@ impl HistoryEntry {
             }
         }
         if changed {
+            self.all_arrived();
             self.settle();
         }
         changed
@@ -374,7 +376,7 @@ struct Running {
 }
 
 /// The row a restart would leave, including the mapping needed to fold a retry.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct SendEnd {
     row: HistoryEntry,
     taken: Vec<(Recipient, Recipient)>,
@@ -495,6 +497,8 @@ pub(crate) struct History {
     storage: Arc<dyn Storage>,
     events: EventBus,
     entries: Mutex<Vec<HistoryEntry>>,
+    // Finished sends must survive subsequent writes to SENDING until KEY is durable.
+    unsaved: Mutex<Vec<SendEnd>>,
     running: Mutex<HashMap<TransferId, Running>>,
     details: Mutex<HashMap<TransferId, Details>>,
 }
@@ -505,14 +509,20 @@ impl History {
         let mut interrupted: Vec<SendEnd> = load_json(storage.as_ref(), SENDING);
         if !interrupted.is_empty() {
             interrupted.sort_by_key(|end| end.row.started_at_ms);
-            for end in interrupted {
+            for end in interrupted.iter().cloned() {
                 // The normal end may have reached disk just before the crash.
                 if !entries.iter().any(|e| e.id == end.row.id) {
                     Self::insert(&mut entries, end.row, &end.taken);
                 }
             }
-            if save_json(storage.as_ref(), KEY, &entries).is_ok() {
-                let _ = save_json(storage.as_ref(), SENDING, &Vec::<SendEnd>::new());
+            match save_json(storage.as_ref(), KEY, &entries) {
+                Ok(()) => {
+                    interrupted.clear();
+                    if let Err(e) = save_json(storage.as_ref(), SENDING, &interrupted) {
+                        log::warn!("could not clear recovered sends: {e}");
+                    }
+                }
+                Err(e) => log::warn!("could not save recovered History: {e}"),
             }
         }
         for e in &mut entries {
@@ -550,6 +560,7 @@ impl History {
             storage,
             events,
             entries: Mutex::new(entries),
+            unsaved: Mutex::new(interrupted),
             running: Mutex::new(HashMap::new()),
             details: Mutex::new(HashMap::new()),
         }
@@ -580,7 +591,7 @@ impl History {
     // The running lock orders these writes with Finished and forget.
     fn save_sends(&self, running: &HashMap<TransferId, Running>) {
         let details = lock(&self.details);
-        let sends: Vec<_> = running
+        let mut sends: Vec<_> = running
             .iter()
             .filter_map(|(id, r)| {
                 let d = details.get(id).filter(|d| d.direct)?;
@@ -588,7 +599,10 @@ impl History {
             })
             .collect();
         drop(details);
-        let _ = save_json(self.storage.as_ref(), SENDING, &sends);
+        sends.extend(lock(&self.unsaved).iter().cloned());
+        if let Err(e) = save_json(self.storage.as_ref(), SENDING, &sends) {
+            log::warn!("could not save interrupted sends: {e}");
+        }
     }
 
     pub(crate) fn remember_sources(&self, id: &TransferId, sources: Vec<SendItem>) {
@@ -601,18 +615,33 @@ impl History {
 
     /// The files in this offer. A retry may offer fewer.
     pub(crate) fn remember_files(&self, id: &TransferId, offered: Vec<(String, u32)>) {
+        self.update_delivery(id, |sent| {
+            if offered.len() <= sent.files {
+                return false;
+            }
+            sent.files = offered.len();
+            sent.offered = offered;
+            true
+        });
+    }
+
+    /// Save the id this peer will actually be offered before sending again.
+    pub(crate) fn replace_delivery(&self, id: &TransferId, peer: String, delivery: String) {
+        self.update_delivery(id, |sent| {
+            sent.replacements.insert(peer, delivery);
+            true
+        });
+    }
+
+    fn update_delivery(&self, id: &TransferId, update: impl FnOnce(&mut SentDelivery) -> bool) {
         let running = lock(&self.running);
         let mut details = lock(&self.details);
         if let Some(d) = details.get_mut(id)
-            && let Some(sent) = &mut d.delivery
-            && offered.len() > sent.files
+            && d.delivery.as_mut().is_some_and(update)
+            && d.direct
         {
-            sent.files = offered.len();
-            sent.offered = offered;
-            if d.direct {
-                drop(details);
-                self.save_sends(&running);
-            }
+            drop(details);
+            self.save_sends(&running);
         }
     }
 
@@ -818,9 +847,10 @@ impl History {
 
     /// Saves and shows the rows as they are now.
     fn changed(&self, entries: std::sync::MutexGuard<'_, Vec<HistoryEntry>>) {
-        // shortcut: a failed write keeps the change in memory only; it is lost on
-        // restart. Surface it once the core has a diagnostics event.
-        let _ = save_json(self.storage.as_ref(), KEY, &*entries);
+        match save_json(self.storage.as_ref(), KEY, &*entries) {
+            Ok(()) => lock(&self.unsaved).clear(),
+            Err(e) => log::warn!("could not save History: {e}"),
+        }
         let snapshot = entries.clone();
         drop(entries);
         self.events.emit(CoreEvent::History(snapshot));
@@ -829,6 +859,28 @@ impl History {
     /// How many items a running transfer offered.
     pub(crate) fn offered(&self, id: &TransferId) -> usize {
         lock(&self.running).get(id).map_or(0, |r| r.items.len())
+    }
+
+    /// A standby copy takes over an unanswered offer on restart. Its eventual
+    /// row belongs to this send, just like a recipient queued while offline.
+    pub(crate) fn recover_alongside(&self, id: &TransferId, entry: &OutboxEntry) {
+        let mut entries = lock(&self.entries);
+        let Some(row) = entries.iter_mut().find(|row| row.id == *id) else {
+            return;
+        };
+        let to = Recipient::Contact {
+            id: entry.contact.clone(),
+        };
+        let key = recipient_key(&to);
+        if row
+            .results
+            .get(&key)
+            .is_some_and(|r| r.delivery == Delivery::Unconfirmed)
+        {
+            row.queued.push((to, entry.id.clone()));
+            row.queued_is(&entry.id, &Delivery::Queued.into());
+            self.changed(entries);
+        }
     }
 
     /// The Outbox is now `outbox`: rows whose recipients wait there say
@@ -999,7 +1051,12 @@ impl History {
                 let end = r.end(&event.id, details, Some(outcome));
                 // `running` is held until here, so a recipient queued
                 // meanwhile finds the transfer running or its row.
-                self.push(end.row, &end.taken);
+                let mut entries = lock(&self.entries);
+                if direct {
+                    lock(&self.unsaved).push(end.clone());
+                }
+                Self::insert(&mut entries, end.row, &end.taken);
+                self.changed(entries);
                 if direct {
                     self.save_sends(&running);
                 }
@@ -1050,12 +1107,6 @@ impl History {
     /// cancelled send that turned out delivered). A row under an Outbox
     /// entry's id is that entry's end, which the send it came from shows too.
     /// `taken`: each Recipient named, and the device that answered for it.
-    fn push(&self, entry: HistoryEntry, taken: &[(Recipient, Recipient)]) {
-        let mut entries = lock(&self.entries);
-        Self::insert(&mut entries, entry, taken);
-        self.changed(entries);
-    }
-
     fn insert(
         entries: &mut Vec<HistoryEntry>,
         mut entry: HistoryEntry,
@@ -1318,6 +1369,7 @@ mod tests {
         };
         h.remember_sources(&TransferId(id.into()), vec![source]);
         let delivery = SentDelivery {
+            replacements: Default::default(),
             id: delivery.into(),
             root: "r".into(),
             files: 0,
@@ -1337,6 +1389,101 @@ mod tests {
     fn sent(h: &History, id: &str, delivery: &str, ends: &[(&str, RecipientState)]) {
         sending(h, id, delivery, ends);
         h.record(&finished(id, TransferOutcome::Completed));
+    }
+
+    #[test]
+    fn interrupted_sender_standby_settles_the_original() {
+        let (h, storage) = history();
+        sending(&h, "s", "s", &[("c", RecipientState::Waiting)]);
+        let id = TransferId("s".into());
+        let mut copy = entry(
+            "copy",
+            OutboxState::Held {
+                holder: crate::ContactId("pc".into()),
+                holder_name: "PC".into(),
+                root: "root".into(),
+                copies: vec![],
+            },
+        );
+        copy.alongside = Some(id.clone());
+        save_json(storage.as_ref(), "outbox", &[copy]).unwrap();
+        let h = Arc::new(History::load(storage.clone(), EventBus::new()));
+        let folders = crate::drop_folder::DropFolders::load(storage.clone(), EventBus::new());
+        let _outbox =
+            crate::outbox::Outbox::load(storage, EventBus::new(), Arc::new(folders), h.clone());
+        let row = h.get(&id).unwrap();
+        let key = recipient_key(&row.recipients[0]);
+        assert_eq!(row.results[&key].delivery, Delivery::Held);
+        sent(&h, "copy", "copy", &[("c", RecipientState::Done)]);
+        let row = h.origin(&TransferId("copy".into())).unwrap();
+        assert_eq!(row.id, id);
+        assert_eq!(row.results[&key].delivery, Delivery::Delivered);
+        assert_eq!(row.outcome, TransferOutcome::Completed);
+        assert!(!row.needs_attention);
+    }
+
+    #[test]
+    fn interrupted_sender_partial_retry_waits_for_confirmation() {
+        let (h, storage) = history();
+        let partial = RecipientState::Partial {
+            items: crate::transfer::ItemTally {
+                total: 10,
+                delivered: 9,
+                failed: 1,
+                ..Default::default()
+            },
+            error: CoreError::network("cut off"),
+        };
+        sent(&h, "s", "s", &[("c", partial)]);
+        let id = TransferId("s".into());
+        assert_eq!(h.claim_failed(&id, None).unwrap().1.len(), 1);
+        sending(&h, "retry", "s", &[("c", RecipientState::Transferring)]);
+        let h = History::load(storage, EventBus::new());
+        let row = h.get(&id).unwrap();
+        let key = recipient_key(&row.recipients[0]);
+        assert_eq!(row.results[&key].delivery, Delivery::Unconfirmed);
+        assert_eq!(row.action(), Some(SendAction::Check));
+        assert!(row.retries.to.is_empty());
+        h.confirm(
+            &TransferId("retry".into()),
+            &row.recipients[0],
+            Delivery::Failed.into(),
+            None,
+        )
+        .unwrap();
+        let row = h.get(&id).unwrap();
+        assert_eq!(row.results[&key].items.unwrap().delivered, 9);
+        assert_eq!(row.retries.to, row.recipients);
+    }
+
+    #[test]
+    fn interrupted_sender_survives_failed_history_writes() {
+        #[derive(Default)]
+        struct Fault(MemoryStorage);
+        impl Storage for Fault {
+            fn load(&self, key: &str) -> Result<Option<String>> {
+                self.0.load(key)
+            }
+            fn save(&self, key: &str, value: &str) -> Result<()> {
+                if key == KEY {
+                    return Err(CoreError::storage("full"));
+                }
+                self.0.save(key, value)
+            }
+        }
+        let storage = Arc::new(Fault::default());
+        let h = History::load(storage.clone(), EventBus::new());
+        sent(&h, "first", "first", &[("c", RecipientState::Done)]);
+        sending(&h, "second", "second", &[("c", RecipientState::Waiting)]);
+        let h = History::load(storage.clone(), EventBus::new());
+        assert_eq!(h.list().len(), 2);
+        sending(&h, "third", "third", &[("c", RecipientState::Waiting)]);
+        let h = History::load(Arc::new(storage.0.snapshot()), EventBus::new());
+        assert_eq!(h.list().len(), 3);
+        assert_eq!(
+            h.get(&TransferId("first".into())).unwrap().outcome,
+            TransferOutcome::Completed
+        );
     }
 
     #[test]

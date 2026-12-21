@@ -1333,6 +1333,7 @@ impl Inner {
         }
         self.history.remember_sources(&id, items.clone());
         let delivery = SentDelivery {
+            replacements: Default::default(),
             id: content.delivery.clone().unwrap_or_else(|| id.0.clone()),
             root: if content.read() {
                 content.root.to_string()
@@ -1871,6 +1872,7 @@ impl Inner {
         self.history.remember_sources(&id, items);
         // What it sent was sealed: the plain root isn't known any more.
         let delivery = SentDelivery {
+            replacements: Default::default(),
             id: delivery,
             root: String::new(),
             files: 0,

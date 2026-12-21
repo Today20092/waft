@@ -4530,6 +4530,46 @@ fn saved_names(device: &Device) -> Vec<String> {
     names
 }
 
+/// Simulate a retry whose offer metadata no longer matches the first offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_sender_checks_the_replacement_delivery() {
+    let (mut a, mut b) = paired().await;
+    let file = b.big_file("first.bin", 2);
+    save_to_tree(&a, "content://tree/Waft");
+    stop_writes_after(&a, MIB as u64, false);
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send_one(vec![file], to.clone()).await.unwrap();
+    let first = a.asked().await;
+    a.core.respond_to_offer(&first.id, true).unwrap();
+    let got = a.incoming().await;
+    a.finished(&got).await;
+    b.finished(&sent).await;
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Failed);
+    let other = b.big_file("different.bin", 2);
+    b.core.inner.history.edit(&sent, |row| {
+        row.sources = vec![other];
+        row.delivery.as_mut().unwrap().root.clear();
+    });
+    let retry = b.core.retry_failed(&sent, None).await.unwrap();
+    let attempt = retry[0].transfer.as_ref().unwrap();
+    let replacement = a.asked().await;
+    b.storage = Arc::new(b.storage.snapshot());
+    a.core.respond_to_offer(&replacement.id, true).unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(attempt).await, TransferOutcome::Completed);
+    let b = b.restart().await;
+    b.until(|core| contact_of(core, &a.id()).is_some_and(|c| c.online))
+        .await;
+    assert_eq!(
+        b.core.check_delivery(&sent, &to).await.unwrap(),
+        DeliveryCheck::Settled
+    );
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// Disconnect during the transfer. Shutdown may write a final event that a
 /// killed process never would, so restart with just the writes at the cut.
 #[tokio::test(flavor = "multi_thread")]

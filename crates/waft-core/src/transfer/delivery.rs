@@ -33,6 +33,9 @@ pub struct SentDelivery {
     /// PeerDrop file ids and their top-level items while an answer is outstanding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) offered: Vec<(String, u32)>,
+    /// A peer may require a fresh offer id. Keep the shared id for retry folding.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) replacements: HashMap<String, String>,
 }
 
 /// What checking an unconfirmed delivery came to.

@@ -338,11 +338,11 @@ impl Inner {
                 return Err(End::Cancelled);
             }
             // A retry of files touched since, though the same: a new delivery.
-            // shortcut: Check delivery then asks about the first one; keep
-            // the new id in History if that shows.
             let conflict = (result.as_ref()).is_ok_and(|r| r.declined == Some(DeliveryConflict));
             if conflict && std::mem::take(&mut again) {
                 delivery = TransferId::random().0;
+                self.history
+                    .replace_delivery(id, peer.to_string(), delivery.clone());
                 link = match self.waft_link(peer, cancel).await? {
                     Some(link) => link,
                     None => return Err(End::Unreachable(CoreError::network("the device left"))),
@@ -525,7 +525,8 @@ impl Inner {
             Ok(None) => return Ok(None),
             Err(_) => return Err(CoreError::network("the device is offline")),
         };
-        let answer = link.session.check(&sent.id).await;
+        let delivery = sent.replacements.get(&peer.to_string()).unwrap_or(&sent.id);
+        let answer = link.session.check(delivery).await;
         link.done();
         super::checked(sent, answer).map(Some)
     }

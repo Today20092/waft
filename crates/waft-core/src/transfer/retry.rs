@@ -93,7 +93,7 @@ impl Attempt {
         let saved = |r: &RecipientResult| r.items.map_or(0, |i| i.delivered);
         let (true, Some(sent), Some(mut items)) = (self.part, &self.left, self.was.items) else {
             return match got.delivery {
-                d if d.arrived() => (got.clone(), None),
+                d if d.arrived() || d == Delivery::Unconfirmed => (got.clone(), None),
                 Delivery::Partial if saved(got) > saved(&self.was) => {
                     (got.clone(), got_left.cloned())
                 }
