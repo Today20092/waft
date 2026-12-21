@@ -324,6 +324,15 @@ struct Links {
     preferred_hellos: HashMap<EndpointId, Connection>,
 }
 
+impl Links {
+    // A closed Hello can be waiting for its task to resume and clean up.
+    fn preferred_hello(&self, peer: EndpointId) -> Option<&Connection> {
+        self.preferred_hellos
+            .get(&peer)
+            .filter(|conn| conn.close_reason().is_none())
+    }
+}
+
 pub(crate) struct Contacts {
     storage: Arc<dyn Storage>,
     events: EventBus,
@@ -523,9 +532,11 @@ impl Contacts {
         let linked = {
             let mut links = lock(&self.links);
             let conn = presence.conn();
+            if conn.close_reason().is_some() {
+                return Linked::Lost;
+            }
             if links
-                .preferred_hellos
-                .get(&peer)
+                .preferred_hello(peer)
                 .is_some_and(|pending| pending.stable_id() != conn.stable_id())
             {
                 conn.close(0u32.into(), b"duplicate");
@@ -1027,7 +1038,7 @@ impl Inner {
                 .active
                 .get(&peer)
                 .is_some_and(|(p, _)| p.conn().close_reason().is_none())
-                || links.preferred_hellos.contains_key(&peer)
+                || links.preferred_hello(peer).is_some()
             {
                 return Ok(());
             }
@@ -1035,9 +1046,18 @@ impl Inner {
                 links.preferred_hellos.insert(peer, conn.clone());
             }
         }
+        let hello = conn.stable_id();
         let result = self.finish_dial(peer, Presence(conn, session)).await;
         if preferred {
-            lock(&self.contacts.links).preferred_hellos.remove(&peer);
+            let mut links = lock(&self.contacts.links);
+            // A redial may have taken our place while we were waiting.
+            if links
+                .preferred_hellos
+                .get(&peer)
+                .is_some_and(|pending| pending.stable_id() == hello)
+            {
+                links.preferred_hellos.remove(&peer);
+            }
         }
         result
     }
@@ -1261,6 +1281,85 @@ mod tests {
             active.stable_id()
         );
         assert!(active.close_reason().is_none());
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+
+    /// Stop polling a dial as soon as it reserves its Hello. The session
+    /// can close while the task is still waiting to run again.
+    #[tokio::test]
+    async fn a_closed_hello_does_not_block_a_redial_or_lose_its_replacement() {
+        use crate::tests_network::Device;
+        use std::task::Poll;
+
+        let a = Device::start("Alpha").await;
+        let b = Device::start("Bravo").await;
+        let (mut lower, mut higher) = (&a.core.inner, &b.core.inner);
+        if lower.node.endpoint.id().as_bytes() > higher.node.endpoint.id().as_bytes() {
+            std::mem::swap(&mut lower, &mut higher);
+        }
+        let peer = higher.node.endpoint.id();
+        let me = lower.node.endpoint.id();
+        // Own both dials so the presence loops cannot reconnect for us.
+        for (side, other) in [(lower, peer), (higher, me)] {
+            lock(&side.contacts.redials)
+                .start(other, Instant::now())
+                .unwrap();
+            side.contacts.upsert(contact(&other.to_string())).unwrap();
+        }
+        let pending = || {
+            lock(&lower.contacts.links)
+                .preferred_hellos
+                .get(&peer)
+                .cloned()
+        };
+        let mut old = std::pin::pin!(lower.dial(peer));
+        let closed = std::future::poll_fn(|cx| {
+            assert!(old.as_mut().poll(cx).is_pending());
+            pending().map_or(Poll::Pending, Poll::Ready)
+        })
+        .await;
+        closed.close(0u32.into(), b"network changed");
+        closed.closed().await;
+
+        lower.contacts.wake();
+        lock(&lower.contacts.redials)
+            .start(peer, Instant::now())
+            .unwrap();
+        let mut fresh = std::pin::pin!(lower.dial(peer));
+        let replacement = std::future::poll_fn(|cx| {
+            if fresh.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            match pending() {
+                Some(conn) if conn.stable_id() != closed.stable_id() => Poll::Ready(Some(conn)),
+                _ => Poll::Pending,
+            }
+        })
+        .await;
+
+        // A crossing greeting arrives before the old task cleans up.
+        let (conn, session) = lower
+            .waft_session(peer.into(), true)
+            .await
+            .unwrap()
+            .unwrap();
+        lower.contacts.connected(
+            peer,
+            Presence(conn, session),
+            higher.contact_profile(),
+            false,
+        );
+        let _ = old.await;
+        if let Some(replacement) = replacement {
+            assert_eq!(pending().unwrap().stable_id(), replacement.stable_id());
+            fresh.await.unwrap();
+        }
+        assert!(
+            lower.contacts.link(peer).is_some(),
+            "both fresh greetings lost"
+        );
+        assert!(pending().is_none());
         a.core.shutdown().await;
         b.core.shutdown().await;
     }
