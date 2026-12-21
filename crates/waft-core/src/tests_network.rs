@@ -8195,13 +8195,13 @@ async fn a_headless_holder_pairs_only_by_its_link_and_holds_for_my_devices() {
     let addr = h.core.inner.node.endpoint.addr();
     let joiner = stranger.core.inner.clone();
     let joining = joiner.pair_peerdrop(addr, None, None, Flow::Nearby);
-    let confirm = async {
-        let mine = stranger.pair_request().await;
-        // The holder's refusal may already have dropped the request.
-        let _ = stranger.core.respond_to_pair_request(&mine.id, true);
-    };
-    let (joined, ()) = tokio::join!(joining, confirm);
-    assert!(joined.is_err(), "{joined:?}");
+    // Mallory says yes if asked. The holder can refuse before a prompt appears.
+    let (joined, _) = with_a_willing_host(&mut stranger, joining).await;
+    assert!(
+        matches!(joined, Err(CoreError::InvalidInput { .. })),
+        "{joined:?}"
+    );
+    assert!(stranger.core.contacts().is_empty());
     assert!(h.core.contacts().is_empty());
     assert!(h.core.questions().pair_requests.is_empty());
 
