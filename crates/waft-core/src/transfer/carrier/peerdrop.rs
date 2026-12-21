@@ -1264,9 +1264,10 @@ impl Inner {
         let Ok((receive, offered)) = begun else {
             return refuse(DeclineReason::Busy);
         };
-        let same_guard = (contact.is_some() && offer.token.is_none()).then(|| {
-            let key = format!("same {} {}", offer.conn.remote_id(), offer.delivery_id);
-            self.held_receives.mark(&key)
+        let direct = contact.as_ref().filter(|_| offer.token.is_none()).map(|c| {
+            let scope = crate::transfer::held_receive::scope(c, &self.node.device_id());
+            let key = format!("same {scope} {}", offer.delivery_id);
+            (scope, self.held_receives.mark(&key))
         });
         let id = &receive.id.clone();
         // A token opens one folder, whoever says yes.
@@ -1322,11 +1323,12 @@ impl Inner {
             let sink = match sink {
                 Ok(sink) => sink,
                 Err(declined) => {
-                    if declined && same_guard.is_some() {
+                    if declined && let Some((scope, _)) = &direct {
                         let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
-                        inner
-                            .sync_decline(&offer.conn.remote_id().to_string(), attempt, None)
-                            .await;
+                        if let Err(e) = inner.sync_decline(scope, attempt, None).await {
+                            let _ = answer.try_send(Err(DeclineReason::Internal));
+                            return End::Failed(e);
+                        }
                     }
                     // Another of my person's devices took it (#309): no row here.
                     if lock(told).taken.contains(&offer.delivery_id) {
@@ -1387,15 +1389,13 @@ impl Inner {
                 };
                 inner
                     .ended(id, &place, received, offered, offer.already_here, &report)
-                    .await
+                    .await?;
+                if let Some((_, guard)) = direct {
+                    inner.sync_save(guard.got_direct()?).await;
+                }
+                Ok(End::Done)
             };
-            let end = inner.transfers.run_leg(id, recipient, leg).await;
-            if end == End::Done
-                && let Some(direct) = same_guard
-            {
-                direct.got_direct();
-            }
-            end
+            inner.transfers.run_leg(id, recipient, leg).await
         };
         self.transfers
             .run_receive(receive, consent, answer.closed(), carry)

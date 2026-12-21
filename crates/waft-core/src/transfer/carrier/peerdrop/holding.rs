@@ -131,11 +131,17 @@ impl Holds {
 
     fn hear(&mut self, inner: &Inner, peer: &str, body: Body) -> Option<Body> {
         let msg: Hold = serde_json::from_value(Value::Object(body)).ok()?;
-        if msg
-            .expires_at_ms
-            .is_some_and(|until| until <= crate::history::now_ms())
-        {
-            return None;
+        if msg.expires_at_ms.is_some_and(|until| {
+            let grace = if msg.held {
+                crate::transfer::held_receive::SKEW_MS
+            } else {
+                0
+            };
+            until.saturating_add(grace) <= crate::history::now_ms()
+        }) {
+            // A missing body means refusal to older holders. Leave their
+            // copy in place until their own clock reaches its deadline.
+            return Some(Map::from_iter([("busy".into(), true.into())]));
         }
         msg.id.parse::<Hash>().ok()?;
         net::parse_id(&msg.target).ok()?;
@@ -580,6 +586,51 @@ mod tests {
         let files = vec![("a.txt".into(), 5)];
         let header = crate::seal::seal(&sender, &[recipient], root, &key, files, None).unwrap();
         (root, recipient.to_string(), header)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn holder_copy_clock_skew_is_never_a_user_decline() {
+        use crate::tests_network::{Device, pair};
+        let mut sender = Device::start("Sender").await;
+        let r = Device::start("Recipient").await;
+        pair(&mut sender, &r).await;
+        let holder = Device::start("Holder").await;
+        let target = r.id().0;
+        let inner = &sender.core.inner;
+        let plain = inner
+            .import(&[sender.file("one.txt", b"one")])
+            .await
+            .unwrap();
+        let content = inner
+            .seal_content(&plain, &[net::parse_id(&target).unwrap()])
+            .await
+            .unwrap();
+        let now = crate::history::now_ms();
+        let hear = |age| {
+            let body = SendHold {
+                root: content.root,
+                size: content.total,
+                header: content.sealed.as_ref().unwrap(),
+                target: &target,
+                ask: None,
+                expires_at_ms: Some(now - age),
+            }
+            .body("offer", true)
+            .unwrap();
+            Holds::default().hear(
+                &r.core.inner,
+                &holder.id().0,
+                body.as_object().unwrap().clone(),
+            )
+        };
+        assert_eq!(hear(180_000u64), Some(Body::new()));
+        assert_eq!(
+            hear(8 * 86_400_000u64).unwrap().get("busy"),
+            Some(&json!(true))
+        );
+        for d in [sender, r, holder] {
+            d.core.shutdown().await;
+        }
     }
 
     #[test]

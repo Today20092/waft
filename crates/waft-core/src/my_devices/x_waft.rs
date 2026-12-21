@@ -279,6 +279,7 @@ mod tests {
         let synced = Synced {
             digest: Some(Box::new(Digest {
                 declines: None,
+                saves: None,
                 profile_ms: 3,
                 faces: None,
                 contacts: vec![("c".into(), 9, true)],

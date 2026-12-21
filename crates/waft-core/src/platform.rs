@@ -362,6 +362,8 @@ pub trait Storage: Send + Sync {
 /// Keeps everything in memory. For tests and for browsers without storage.
 #[derive(Debug, Default)]
 pub struct MemoryStorage {
+    #[cfg(test)]
+    pub(crate) fail_saves: Mutex<Option<(&'static str, usize)>>,
     values: Mutex<HashMap<String, String>>,
 }
 
@@ -371,6 +373,7 @@ impl MemoryStorage {
     pub(crate) fn snapshot(&self) -> Self {
         Self {
             values: Mutex::new(lock(&self.values).clone()),
+            ..Self::default()
         }
     }
 }
@@ -381,6 +384,14 @@ impl Storage for MemoryStorage {
     }
 
     fn save(&self, key: &str, value: &str) -> Result<()> {
+        #[cfg(test)]
+        if let Some((name, left)) = lock(&self.fail_saves).as_mut()
+            && *name == key
+            && *left > 0
+        {
+            *left -= 1;
+            return Err(CoreError::storage("simulated write failure"));
+        }
         lock(&self.values).insert(key.to_owned(), value.to_owned());
         Ok(())
     }

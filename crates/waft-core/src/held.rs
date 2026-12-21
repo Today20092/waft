@@ -618,7 +618,7 @@ impl HeldStore {
         let deadline_ms = incoming
             .as_ref()
             .and_then(|h| h.expires_at_ms)
-            .unwrap_or(local)
+            .unwrap_or_else(|| hold_limit(now))
             .min(hold_limit(now));
         let expires_at_ms = deadline_ms.min(local);
         if expires_at_ms <= now {

@@ -39,13 +39,19 @@ impl Inner {
             return refuse(DeclineReason::Unauthorized);
         };
         let (id, target) = (&msg.id, &msg.target);
-        let received = || {
-            self.receipt_to_sender(sender, id, target);
+        let received = |here: bool| {
+            if here {
+                self.receipt_to_sender(sender, id, target);
+            }
             let end = HoldRequest::Ended {
                 root: id.clone(),
                 for_device: target.clone(),
                 outcome: HeldOutcome::Delivered,
-                receipt: self.held_receipt(id, target),
+                receipt: if here {
+                    self.held_receipt(id, target)
+                } else {
+                    None
+                },
                 outdated: false,
             };
             if let Some((_, body)) = x_hold::message(&end) {
@@ -56,30 +62,46 @@ impl Inner {
             Ok(guard) => guard,
             Err(false) => return refuse(DeclineReason::Busy),
             Err(true) => {
-                received();
+                received(true);
                 return refuse(DeclineReason::DeliveryConflict);
             }
         };
+        let scope = crate::transfer::held_receive::scope(&contact, target);
         let same = opened
             .delivery
             .as_deref()
-            .map(|d| format!("same {sender} {d}"))
-            .or_else(|| opened.plain.map(|plain| format!("same {sender} {plain}")));
+            .map(|d| format!("same {scope} {d}"))
+            .or_else(|| opened.plain.map(|plain| format!("same {scope} {plain}")));
         // A standby shares the direct attempt's answer. For a send that
         // only went through holders, every copy has the same sealed root.
         let attempt = opened.standby.unwrap_or_else(|| format!("held {id}"));
-        if self.held_receives.declined(&sender.to_string(), &attempt) {
+        let ledger = &self.held_receives;
+        let declined = || ledger.declined(&scope, &attempt);
+        let elsewhere = || ledger.elsewhere(id, target, same.as_deref());
+        let decline = || self.sync_decline(&scope, &attempt, msg.expires_at_ms);
+        if declined() {
+            if let Err(e) = decline().await {
+                log::warn!("could not extend decline: {e}");
+                return refuse(DeclineReason::Internal);
+            }
             return refuse(DeclineReason::UserDeclined);
         }
-        if let Some(key) = same
-            && let Some(got) = self.held_receives.state(&key)
+        if let Some(key) = &same
+            && let Some(got) = ledger.state(key)
         {
             if got {
-                guard.got_held(target);
-                received();
+                if let Err(e) = guard.got_held(target) {
+                    log::warn!("could not record held receipt: {e}");
+                    return refuse(DeclineReason::Internal);
+                }
+                received(true);
                 return refuse(DeclineReason::DeliveryConflict);
             }
             return refuse(DeclineReason::Busy);
+        }
+        if elsewhere() {
+            received(false);
+            return refuse(DeclineReason::DeliveryConflict);
         }
         let Some(slot) = self.transfers.reserve_offer(&offer.peer) else {
             return refuse(DeclineReason::Busy);
@@ -115,7 +137,10 @@ impl Inner {
         let inner = &self;
         let transfer = &receive.id.clone();
         let gone = async {
-            answer.closed().await;
+            tokio::select! {
+                _ = answer.closed() => {},
+                _ = ledger.until_answered(|| declined() || elsewhere()) => {},
+            }
             let delivered = lock(&heard.told).taken.contains(&offer.delivery_id);
             let mut withdrawn = lock(&inner.transfers.withdrawn);
             withdrawn.retain(|_, (_, at)| at.elapsed() < WITHDRAWN_KEEP);
@@ -124,12 +149,21 @@ impl Inner {
         };
         let (answer, offer, guard) = (&answer, &offer, &guard);
         let carry = |sink: crate::transfer::OfferAnswer, cancel: watch::Receiver<bool>| async move {
+            // Recheck even after Accept: the sync can win while the
+            // question and its answer are both ready.
+            if elsewhere() {
+                received(false);
+                refuse(DeclineReason::DeliveryConflict);
+                return End::Cancelled;
+            }
+            let sink = if declined() { Err(true) } else { sink };
             let Ok(sink) = sink else {
                 // "Leave it for my phone" on another device isn't a no.
-                if target_here && sink == Err(true) {
-                    inner
-                        .sync_decline(&sender.to_string(), &attempt, msg.expires_at_ms)
-                        .await;
+                if (declined() || (target_here && sink == Err(true)))
+                    && let Err(e) = decline().await
+                {
+                    refuse(DeclineReason::Internal);
+                    return End::Failed(e);
                 }
                 refuse(DeclineReason::UserDeclined);
                 return End::Cancelled;
@@ -155,14 +189,12 @@ impl Inner {
                     .map_err(no_room)?;
                 inner
                     .ended(transfer, &place, result, &offered, 0, &report)
-                    .await
+                    .await?;
+                inner.sync_save(guard.got_held(target)?).await;
+                received(true);
+                Ok(End::Done)
             };
-            let end = inner.transfers.run_leg(transfer, &from, leg).await;
-            if end == End::Done {
-                guard.got_held(target);
-                received();
-            }
-            end
+            inner.transfers.run_leg(transfer, &from, leg).await
         };
         self.transfers
             .run_receive(receive, consent, gone, carry)
