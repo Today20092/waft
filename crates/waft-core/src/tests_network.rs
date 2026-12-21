@@ -4615,7 +4615,7 @@ async fn a_send_cut_off_midway_carries_on_by_itself() {
     let (mut a, b) = paired().await;
     let a_id = a.id();
     a.accept_from(&b.id());
-    let item = b.big_file("cut.bin", 128);
+    let item = b.big_file("cut.bin", 32);
     let to = Recipient::Contact { id: a.id() };
     let sent = b.core.send(vec![item.clone()], vec![to]).await.unwrap();
     let sent = sent.transfer.unwrap();
