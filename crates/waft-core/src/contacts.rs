@@ -316,13 +316,21 @@ impl Contact {
     }
 }
 
+#[derive(Default)]
+struct Links {
+    active: HashMap<EndpointId, (Presence, bool)>,
+    /// The lower id has sent Hello on this session. Don't publish the
+    /// crossing dial as online while this one can still displace it.
+    preferred_hellos: HashMap<EndpointId, Connection>,
+}
+
 pub(crate) struct Contacts {
     storage: Arc<dyn Storage>,
     events: EventBus,
     list: Mutex<Vec<Contact>>,
     /// The live presence link to each online contact, each with whether it
     /// is the one both sides keep (see `connected`).
-    links: Mutex<HashMap<EndpointId, (Presence, bool)>>,
+    links: Mutex<Links>,
     /// Wakes presence to dial contacts now (start-up, network change).
     wake: Arc<Notify>,
     /// Wakes presence to redial a contact whose link just closed, keeping the
@@ -343,7 +351,7 @@ impl Contacts {
             storage,
             events,
             list: Mutex::new(list),
-            links: Mutex::new(HashMap::new()),
+            links: Mutex::default(),
             wake: Arc::new(Notify::new()),
             redial: Arc::new(Notify::new()),
             redials: Mutex::default(),
@@ -492,6 +500,7 @@ impl Contacts {
 
     pub(crate) fn presence(&self, peer: EndpointId) -> Option<Presence> {
         lock(&self.links)
+            .active
             .get(&peer)
             .map(|(p, _)| p)
             .filter(|p| p.conn().close_reason().is_none())
@@ -514,7 +523,15 @@ impl Contacts {
         let linked = {
             let mut links = lock(&self.links);
             let conn = presence.conn();
-            let old = links.get(&peer).map(|(old, old_preferred)| OldLink {
+            if links
+                .preferred_hellos
+                .get(&peer)
+                .is_some_and(|pending| pending.stable_id() != conn.stable_id())
+            {
+                conn.close(0u32.into(), b"duplicate");
+                return Linked::Lost;
+            }
+            let old = links.active.get(&peer).map(|(old, old_preferred)| OldLink {
                 same: old.conn().stable_id() == conn.stable_id(),
                 live: old.conn().close_reason().is_none(),
                 duplicate: closed_as_duplicate(old.conn()),
@@ -525,7 +542,7 @@ impl Contacts {
                 Linked::Same => {}
                 Linked::Lost => conn.close(0u32.into(), b"duplicate"),
                 Linked::Replaced | Linked::Online => {
-                    if let Some((old, _)) = links.insert(peer, (presence, preferred))
+                    if let Some((old, _)) = links.active.insert(peer, (presence, preferred))
                         && old.conn().close_reason().is_none()
                     {
                         old.conn().close(0u32.into(), b"duplicate");
@@ -547,9 +564,9 @@ impl Contacts {
     fn disconnected(&self, peer: EndpointId, conn: &Connection) {
         {
             let mut links = lock(&self.links);
-            match links.get(&peer) {
+            match links.active.get(&peer) {
                 Some((current, _)) if current.conn().stable_id() == conn.stable_id() => {
-                    links.remove(&peer);
+                    links.active.remove(&peer);
                 }
                 _ => return,
             }
@@ -576,6 +593,7 @@ impl Contacts {
     /// Every live presence link, one per online contact.
     pub(crate) fn live_links(&self) -> Vec<Presence> {
         lock(&self.links)
+            .active
             .values()
             .map(|(p, _)| p.clone())
             .filter(|p| p.conn().close_reason().is_none())
@@ -584,7 +602,7 @@ impl Contacts {
 
     /// Closes the live connection to `peer` (block, forget).
     pub(crate) fn drop_link(&self, peer: EndpointId) {
-        if let Some((presence, _)) = lock(&self.links).remove(&peer) {
+        if let Some((presence, _)) = lock(&self.links).active.remove(&peer) {
             presence.conn().close(0u32.into(), b"blocked");
         }
     }
@@ -999,7 +1017,32 @@ impl Inner {
             }
             Err(e) => return Err(e),
         };
-        let presence = Presence(conn, session);
+        // A dial can spend a long time connecting. If the peer got through
+        // first, a transfer may already be using that link. Decide under the
+        // same lock as connected(), before either side can act on our Hello.
+        let preferred = self.node.endpoint.id().as_bytes() < peer.as_bytes();
+        {
+            let mut links = lock(&self.contacts.links);
+            if links
+                .active
+                .get(&peer)
+                .is_some_and(|(p, _)| p.conn().close_reason().is_none())
+                || links.preferred_hellos.contains_key(&peer)
+            {
+                return Ok(());
+            }
+            if preferred {
+                links.preferred_hellos.insert(peer, conn.clone());
+            }
+        }
+        let result = self.finish_dial(peer, Presence(conn, session)).await;
+        if preferred {
+            lock(&self.contacts.links).preferred_hellos.remove(&peer);
+        }
+        result
+    }
+
+    async fn finish_dial(self: &Arc<Self>, peer: EndpointId, presence: Presence) -> Result<()> {
         let sent = self.contact_profile();
         let reply = presence.hello(&sent).await;
         // Still holding the old link, the peer closed this one: not a failed
@@ -1193,6 +1236,34 @@ mod tests {
         duplicate: false,
         preferred: true,
     };
+
+    /// A dial started while the contact was offline may get its session
+    /// after the other side's Hello. A send can already be using that link.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_dial_keeps_the_link_already_in_use() {
+        use crate::tests_network::{Device, pair};
+
+        let mut a = Device::start("Alpha").await;
+        let b = Device::start("Bravo").await;
+        pair(&mut a, &b).await;
+        let (left, right) = (&a.core.inner, &b.core.inner);
+        let (lower, higher) =
+            if left.node.endpoint.id().as_bytes() < right.node.endpoint.id().as_bytes() {
+                (left, right)
+            } else {
+                (right, left)
+            };
+        let peer = higher.node.endpoint.id();
+        let active = lower.contacts.link(peer).unwrap();
+        lower.dial(peer).await.unwrap();
+        assert_eq!(
+            lower.contacts.link(peer).unwrap().stable_id(),
+            active.stable_id()
+        );
+        assert!(active.close_reason().is_none());
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
 
     /// Of two live links to one contact, both sides keep the one the lower
     /// device id dialed; a newer link of the same kind replaces the old one.
