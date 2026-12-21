@@ -31,4 +31,42 @@ class NotificationPolicyTest {
     assertFalse(showWaiting(true, true, false, false))
     assertFalse(showWaiting(true, true, true, true))
   }
+
+  @Test fun aBurstPostsFirstAndLatestPerTagAndNeverRevivesAnOldResult() {
+    val posted = mutableListOf<Int>()
+    val timers = mutableListOf<() -> Unit>()
+    val updates = ResultUpdates<Int>({ timers.add(it) }, { posted.add(it) })
+    fun tick() {
+      val ready = timers.toList()
+      timers.clear()
+      ready.forEach { it() }
+    }
+    repeat(100) { updates.update("a", it) }
+    updates.update("b", 100)
+    updates.update("b", 101)
+    updates.remove("b")
+    assertEquals(listOf(0, 100), posted)
+    tick()
+    assertEquals(listOf(0, 100, 99), posted)
+    updates.update("a", 102)
+    updates.clear()
+    tick()
+    assertEquals(listOf(0, 100, 99), posted)
+  }
+
+  @Test fun aDelayedPushCannotCoverASpecificAlert() {
+    assertFalse(showWaiting(true, true, true, false, specific = true))
+    assertFalse(showWaiting(true, true, false, false, specific = false))
+  }
+
+  @Test fun onlyAnActivePushNeedsAFallbackWhenPromotionFails() {
+    val window = PushWindow()
+    assertFalse(window.active(5))
+    window.hold(5, 100)
+    assertTrue(window.active(6))
+    window.end()
+    assertFalse(window.active(7))
+    window.hold(8, 100)
+    assertFalse(window.active(108))
+  }
 }

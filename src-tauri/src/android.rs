@@ -724,6 +724,17 @@ pub extern "system" fn Java_app_usewaft_android_PresenceService_nativeTransferDr
     }
 }
 
+/// As with nativeTransferDropped, never wait on the plugin from its main thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_PresenceService_nativePromotionRefused(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    if let Some(platform) = PLATFORM.get() {
+        tauri::async_runtime::spawn_blocking(|| platform.promotion_refused());
+    }
+}
+
 /// Called by `WaftPlugin` when Android or the user stopped the offline network.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeHotspotStopped(

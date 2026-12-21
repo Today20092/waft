@@ -10,6 +10,7 @@ private struct Notice: Decodable {
     let title: String
   }
   let tag: String
+  let clear: Bool
   let remove: Bool
   let question: Bool
   let title: String
@@ -33,6 +34,12 @@ final class PhoneNotifications: NSObject, UNUserNotificationCenterDelegate {
 
   func update(_ invoke: Invoke) throws {
     let note = try invoke.parseArgs(Notice.self)
+    if note.clear {
+      center.removeAllPendingNotificationRequests()
+      center.removeAllDeliveredNotifications()
+      invoke.resolve()
+      return
+    }
     if note.remove {
       center.removePendingNotificationRequests(withIdentifiers: [note.tag])
       center.removeDeliveredNotifications(withIdentifiers: [note.tag])

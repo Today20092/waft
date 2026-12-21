@@ -180,3 +180,15 @@ test('closing the tab asks first only while a transfer runs', () => {
 	guard(false)
 	expect(target.removeEventListener).toHaveBeenCalledWith('beforeunload', warn)
 })
+
+test('Hide names closes old questions and the latest result in each batch', async () => {
+	const { shown, Notice } = noticeRecorder()
+	const host = await hostWith(Notice)
+	host.notify(offer('q'))
+	host.notify(received('one', 'one'))
+	host.notify(received('two', 'one'))
+	host.notify({ key: 'clear' })
+	host.notify({ key: 'clear' })
+	expect(shown[0].close).toHaveBeenCalledOnce()
+	expect(shown[2].close).toHaveBeenCalledOnce()
+})

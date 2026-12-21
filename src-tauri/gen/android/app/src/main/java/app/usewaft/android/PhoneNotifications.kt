@@ -9,6 +9,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.tauri.annotation.InvokeArg
@@ -22,6 +25,7 @@ class NoticeButton {
 @InvokeArg
 class Notice {
   lateinit var tag: String
+  var clear = false
   var remove = false
   var question = false
   var ongoing = false
@@ -59,7 +63,44 @@ object PhoneNotifications {
   private const val ID = 4
   private const val QUESTION = "waft.question"
   val taps = PendingTaps()
-  @Volatile var visible = false
+  private var visible = false
+  private var specificUntil = 0L
+  private val handler = Handler(Looper.getMainLooper())
+  private val results = ResultUpdates<Pair<Context, Notice>>(
+    later = { tick -> handler.postDelayed({ synchronized(this) { tick() } }, 1_000L) },
+    post = { (context, note) ->
+      try {
+        post(context, note)
+      } catch (_: SecurityException) {
+        // Permission changed between the check and a delayed update.
+      }
+    },
+  )
+
+  @Synchronized
+  fun inView(context: Context, shown: Boolean) {
+    visible = shown
+    if (shown) cancelWaiting(context)
+  }
+
+  @Synchronized
+  fun cancelWaiting(context: Context) {
+    NotificationManagerCompat.from(context).cancel(WakeService.NOTIFICATION_ID)
+  }
+
+  /** Push has no transfer ID. Prefer a specific alert during this wake
+   * window, including one still in the shade after a process restart. */
+  @Synchronized
+  fun waiting(context: Context, post: () -> Unit) {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val specific = SystemClock.elapsedRealtime() < specificUntil || manager.activeNotifications.any {
+      it.id == ID && (it.notification.extras.getBoolean(QUESTION) ||
+        it.postTime >= System.currentTimeMillis() - WakeWindow.MS)
+    }
+    if (showWaiting(Push.enabled(context), Push.notifications(context), allowed(context), visible, specific)) {
+      post()
+    }
+  }
 
   fun allowed(context: Context): Boolean {
     if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
@@ -78,8 +119,11 @@ object PhoneNotifications {
     }
   }
 
+  @Synchronized
   fun dismiss(context: Context, tag: String?) {
-    if (tag != null) context.getSystemService(NotificationManager::class.java).cancel(tag, ID)
+    if (tag == null) return
+    results.remove(tag)
+    context.getSystemService(NotificationManager::class.java).cancel(tag, ID)
   }
 
   private fun tap(context: Context, note: Notice, action: String): PendingIntent {
@@ -94,13 +138,25 @@ object PhoneNotifications {
     return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
   }
 
+  @Synchronized
   fun update(context: Context, note: Notice) {
-    val manager = context.getSystemService(NotificationManager::class.java)
-    if (note.remove) {
-      manager.cancel(note.tag, ID)
-      return
+    when {
+      note.clear -> {
+        results.clear()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        for (shown in manager.activeNotifications) {
+          if (shown.id == ID) manager.cancel(shown.tag, ID)
+        }
+      }
+      note.remove -> dismiss(context, note.tag)
+      note.question -> post(context, note)
+      else -> results.update(note.tag, context.applicationContext to note)
     }
+  }
+
+  private fun post(context: Context, note: Notice) {
     if (!allowed(context)) return
+    val manager = context.getSystemService(NotificationManager::class.java)
     if (Build.VERSION.SDK_INT >= 26) {
       val channel = NotificationChannel(CHANNEL, "Transfers and requests", NotificationManager.IMPORTANCE_HIGH)
       channel.enableVibration(true)
@@ -128,7 +184,8 @@ object PhoneNotifications {
     for (button in note.actions) {
       builder.addAction(0, button.title, tap(context, note, button.id))
     }
-    manager.cancel(WakeService.NOTIFICATION_ID)
+    cancelWaiting(context)
     manager.notify(note.tag, ID, builder.build())
+    specificUntil = SystemClock.elapsedRealtime() + WakeWindow.MS
   }
 }

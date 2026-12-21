@@ -99,6 +99,7 @@ export function notificationText(note: Notification) {
 		}
 		// The browser shows no buttons, so no Undo; the closes take one away.
 		case 'offerDeclined':
+		case 'clear':
 		case 'offerClosed':
 		case 'myDeviceClosed':
 		case 'pairClosed':
@@ -185,11 +186,10 @@ export function notificationText(note: Notification) {
 			const { peer } = note
 			return {
 				title: peer
-					? // Only a send can go again.
-						t(`notify.transferFailed.${note.resend ? 'to' : 'from'}`, {
+					? t(`notify.transferFailed.${note.sending ? 'to' : 'from'}`, {
 							who: who(peer, 'inside'),
 						})
-					: t(note.resend ? 'outcome.failed' : 'notify.transferFailed.title'),
+					: t(note.sending ? 'outcome.failed' : 'notify.transferFailed.title'),
 				body: note.error
 					? joined(label(peer), describeError(note.error))
 					: t('notify.private.failed'),

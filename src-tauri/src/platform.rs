@@ -95,6 +95,11 @@ impl AppPlatform {
         self.background.update(apply)
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn promotion_refused(&self) {
+        self.background.promotion_refused();
+    }
+
     /// Android dropped the service's `dataSync` type (its daily budget ran out,
     /// #489): the next [`Self::update_background`] (at the latest when Waft is
     /// back on screen, which resets the budget) asks for it again.

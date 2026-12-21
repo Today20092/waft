@@ -349,7 +349,8 @@ pub fn text(note: &Notification) -> (String, String) {
             t("notify.offerDeclined.body"),
         ),
         // Never shown: they take a notification away.
-        Notification::OfferClosed { .. }
+        Notification::Clear
+        | Notification::OfferClosed { .. }
         | Notification::MyDeviceClosed { .. }
         | Notification::PairClosed { .. } => (String::new(), String::new()),
         Notification::ReceiveConflict {
@@ -452,19 +453,18 @@ pub fn text(note: &Notification) -> (String, String) {
         Notification::TransferFailed {
             error,
             peer,
-            resend,
+            sending,
             ..
         } => {
             let none = (None, "");
             let title = match peer {
-                // Only a send can go again.
-                Some(peer) => t(if *resend {
+                Some(peer) => t(if *sending {
                     "notify.transferFailed.to"
                 } else {
                     "notify.transferFailed.from"
                 })
                 .replace("{who}", &who(peer, "inside")),
-                None if *resend => t("outcome.failed"),
+                None if *sending => t("outcome.failed"),
                 None => t("notify.transferFailed.title"),
             };
             let Some(error) = error else {
@@ -558,7 +558,8 @@ mod tests {
             id: TransferId("t".into()),
             error: Some(CoreError::FilesGone),
             peer: None,
-            resend: true,
+            sending: true,
+            action: Some(waft_core::SendAction::SendAgain),
         };
         assert_eq!(text(&failed).0, "Couldn't send");
     }
@@ -638,7 +639,8 @@ mod tests {
             id: TransferId("t".into()),
             error: Some(error),
             peer: None,
-            resend: false,
+            sending: false,
+            action: None,
         };
         let reason = || "why".to_owned();
         for (note, title, body) in [
@@ -899,11 +901,12 @@ mod tests {
             content,
             names: names.iter().map(|n| (*n).to_owned()).collect(),
         };
-        let failed = |peer, resend| Notification::TransferFailed {
+        let failed = |peer, sending| Notification::TransferFailed {
             id: TransferId("t".into()),
             error: Some(CoreError::Busy),
             peer,
-            resend,
+            sending,
+            action: None,
         };
         let busy = "That device is busy with another transfer. Try again soon.";
         check([

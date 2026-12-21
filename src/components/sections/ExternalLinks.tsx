@@ -48,9 +48,7 @@ export function ExternalLinks() {
 				navigate(IS_WEB ? '/request' : '/', { state: { request: url } })
 			else navigate('/receive', { state: { link: url } })
 		}
-		const stop = client.onExternalLink(open)
-		void client.takeExternalLink().then(open, () => {})
-		return stop
+		return client.onExternalLink(open)
 	}, [client, navigate])
 
 	const [busy, setBusy] = useState(false)

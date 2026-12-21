@@ -242,6 +242,8 @@ pub struct Existing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "key", rename_all = "camelCase")]
 pub enum Notification {
+    /// A stricter privacy setting withdraws queued and visible notices.
+    Clear,
     /// `id` and `question` let the notification answer it (`Core::answer_question`).
     IncomingOffer {
         id: TransferId,
@@ -331,9 +333,9 @@ pub enum Notification {
         error: Option<CoreError>,
         /// The other side, `None` as in `Received` and `Sent`.
         peer: Option<TransferPeer>,
-        /// A send, which the notification can send again
-        /// (`Core::act_on_send`); not a receive.
-        resend: bool,
+        /// A send can fail even when History offers no further action.
+        sending: bool,
+        action: Option<SendAction>,
     },
 }
 

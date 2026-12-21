@@ -6,6 +6,7 @@ use super::{Notification, buttons, notification_text};
 #[derive(serde::Serialize)]
 pub(crate) struct Notice {
     tag: String,
+    clear: bool,
     remove: bool,
     question: bool,
     ongoing: bool,
@@ -23,28 +24,7 @@ struct Button {
 
 pub(super) fn notice(note: &Notification) -> Notice {
     use Notification::*;
-    let (tag, tap) = match note {
-        PairRequest { id, .. } | PairClosed { id } => {
-            (format!("pair:{}", id.0), format!("prompt:pair:{}", id.0))
-        }
-        MyDeviceRequest { id, .. } | MyDeviceClosed { id } => {
-            (format!("device:{}", id.0), "people".into())
-        }
-        Received { alert, id, .. } | Sent { alert, id, .. } => {
-            (format!("transfer:{}", alert.0), format!("details:{}", id.0))
-        }
-        TransferFailed { id, .. } | SendEnded { id, .. } => {
-            (format!("transfer:{}", id.0), format!("details:{}", id.0))
-        }
-        IncomingOffer { id, .. } | OfferClosed { id } | OfferDeclined { id, .. } => (
-            format!("transfer:{}", id.0),
-            format!("prompt:offer:{}", id.0),
-        ),
-        ReceiveConflict { id, .. } => (
-            format!("transfer:{}", id.0),
-            format!("prompt:conflict:{}", id.0),
-        ),
-    };
+    let (tag, tap) = super::destination(note);
     let (title, body) = notification_text::text(note);
     let actions = buttons(note)
         .into_iter()
@@ -56,6 +36,7 @@ pub(super) fn notice(note: &Notification) -> Notice {
         .collect();
     Notice {
         tag,
+        clear: matches!(note, Clear),
         remove: matches!(
             note,
             OfferClosed { .. } | PairClosed { .. } | MyDeviceClosed { .. }

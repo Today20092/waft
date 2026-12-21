@@ -563,13 +563,11 @@ fn take_external_items() -> Vec<external::ExternalItems> {
     external::take()
 }
 
-/// The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`.
+/// Acknowledge a handled link, if any, and return the latest pending tap.
 #[tauri::command]
 #[specta::specta]
-fn take_external_link() -> Option<String> {
-    let link = external::take_link();
-    log::info!("the UI took the launch link: {}", link.is_some());
-    link
+fn take_external_link(handled: Option<u32>) -> Option<external::ExternalLink> {
+    external::take_link(handled)
 }
 
 /// The command and event list. The wasm build mirrors these names in

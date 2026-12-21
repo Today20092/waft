@@ -122,7 +122,7 @@ function createWakeLock() {
 
 /** Which open notice `note` shows, replaces or closes: one per transfer (or
  * batch of finished ones) and per pair request. */
-function noticeTag(note: CoreNotification): string {
+function noticeTag(note: Exclude<CoreNotification, { key: 'clear' }>): string {
 	switch (note.key) {
 		case 'myDeviceRequest':
 		case 'myDeviceClosed':
@@ -221,6 +221,11 @@ export async function createBrowserHost(
 			})
 		},
 		notify(note) {
+			if (note.key === 'clear') {
+				for (const notice of shown.values()) notice.close()
+				shown.clear()
+				return
+			}
 			const tag = noticeTag(note)
 			if (
 				note.key === 'offerClosed' ||

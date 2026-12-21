@@ -1,6 +1,5 @@
 package app.usewaft.android
 
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -42,6 +41,7 @@ class PresenceService : Service() {
    * asked for it, so the shell asks again once Waft is back on screen.
    */
   private external fun nativeTransferDropped()
+  private external fun nativePromotionRefused()
 
   /** Tells the shell, when its library is loaded in this process (it always is once the core runs). */
   private fun transferDropped() {
@@ -135,7 +135,15 @@ class PresenceService : Service() {
     } catch (e: IllegalStateException) {
       // Android 15+ refuses dataSync once its budget is spent (also from a past process
       // run, which dataSyncSpent can't know): drop it rather than crash.
-      if (!transfer || Build.VERSION.SDK_INT < 31 || e !is ForegroundServiceStartNotAllowedException) throw e
+      if (!transfer) {
+        // The exemption may expire between startForegroundService and
+        // promotion. A later resume must retry even steady presence.
+        stopSelf()
+        if (WakeService.coreRunning) nativePromotionRefused()
+        if (WakeWindow.refused()) WakeService.waiting(this)
+        return false
+      }
+      if (Build.VERSION.SDK_INT < 31 || e !is android.app.ForegroundServiceStartNotAllowedException) throw e
       dropDataSync()
       if (!presence) {
         // About to stop, but Android still expects startForeground from this start (see onStartCommand).

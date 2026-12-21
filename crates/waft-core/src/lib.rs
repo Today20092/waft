@@ -273,7 +273,12 @@ impl Core {
             outbox::hold_retry(),
         ));
         n0_future::task::spawn(holding::run_holding(weak.clone(), holding::hold_tick()));
-        n0_future::task::spawn(notify::run_notifications(weak.clone(), notifications));
+        n0_future::task::spawn(notify::run_notifications(
+            weak.clone(),
+            notifications,
+            inner.history.list(),
+            settings.notify_private,
+        ));
         n0_future::task::spawn(transfer::delivery::run_checks(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(localsend::run(weak.clone()));

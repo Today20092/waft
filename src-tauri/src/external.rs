@@ -55,32 +55,37 @@ pub fn take() -> Vec<ExternalItems> {
 
 /// A `waft://` link opened from outside (a scanned QR code, a tapped link).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-pub struct ExternalLink(pub String);
+pub struct ExternalLink {
+    pub serial: u32,
+    pub url: String,
+}
 
-/// The link that launched the app, until the UI first asks; `None` after.
-static PENDING_LINK: Mutex<Option<Option<String>>> = Mutex::new(Some(None));
+/// A service can outlive several windows. Emitting to an absent WebView
+/// succeeds, so only the window that handled a link may retire it.
+static PENDING_LINK: Mutex<(u32, Option<String>)> = Mutex::new((0, None));
 
-// shortcut: only Android and iOS open waft:// links from other apps; desktop
-// needs the deep-link plugin. Notifications use them on every platform.
 pub fn offer_link(app: Option<&AppHandle>, url: String) {
-    let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
-    match (pending.as_mut(), app) {
-        (None, Some(app)) => {
-            let _ = ExternalLink(url).emit(app);
-        }
-        // Only the latest matters: it is what the person just opened.
-        (Some(slot), _) => *slot = Some(url),
-        (None, None) => {}
+    let serial = {
+        let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
+        pending.0 = pending.0.wrapping_add(1);
+        pending.1 = Some(url.clone());
+        pending.0
+    };
+    if let Some(app) = app {
+        let _ = ExternalLink { serial, url }.emit(app);
     }
 }
 
-/// The link that launched the app, if any. After this, links arrive as events.
-pub fn take_link() -> Option<String> {
-    PENDING_LINK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .flatten()
+/// A late acknowledgement cannot consume the next tap, even on the same URL.
+pub fn take_link(handled: Option<u32>) -> Option<ExternalLink> {
+    let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
+    if handled == Some(pending.0) {
+        pending.1 = None;
+    }
+    pending.1.clone().map(|url| ExternalLink {
+        serial: pending.0,
+        url,
+    })
 }
 
 /// The files and folders in a launch's arguments (`args[0]` is the program):
@@ -242,5 +247,26 @@ mod tests {
         assert_eq!(shares[1].items.len(), 1);
         assert_eq!(shares[1].to, Some(ContactId("phone".into())));
         assert!(take().is_empty());
+    }
+}
+
+#[test]
+fn a_new_window_gets_the_tap_missed_by_the_previous_window() {
+    assert!(take_link(None).is_none());
+    for url in [
+        "waft://history#second",
+        "waft://people",
+        "waft://prompt#offer:undo",
+    ] {
+        // The process is alive, but no WebView can hear the event.
+        offer_link(None, url.into());
+        let first = take_link(None).unwrap();
+        assert_eq!(first.url, url);
+        assert_eq!(take_link(None).unwrap().serial, first.serial);
+        offer_link(None, url.into());
+        let next = take_link(Some(first.serial)).unwrap();
+        assert_ne!(next.serial, first.serial);
+        assert!(take_link(Some(next.serial)).is_none());
+        assert!(take_link(None).is_none());
     }
 }

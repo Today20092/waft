@@ -68,6 +68,13 @@ impl BackgroundState {
         true
     }
 
+    /// A successful start request was refused when the service tried
+    /// to promote itself. Resume must ask again even for steady presence.
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub fn promotion_refused(&self) {
+        *self.told.lock().unwrap_or_else(|e| e.into_inner()) = BackgroundWant::default();
+    }
+
     /// The service no longer runs a transfer though one is wanted (Android
     /// dropped its `dataSync` type, #489), so the next [`Self::update`] asks
     /// for it again.
@@ -152,4 +159,18 @@ mod tests {
         assert_eq!(update(&state, true), (Some(transfer), true));
         assert_eq!(update(&state, true), (None, true));
     }
+}
+
+#[test]
+fn promotion_refused_after_start_can_be_retried_on_resume() {
+    let state = BackgroundState::default();
+    state.set_presence(true);
+    assert!(state.update(|_| true));
+    state.promotion_refused();
+    let mut retried = false;
+    state.update(|_| {
+        retried = true;
+        true
+    });
+    assert!(retried);
 }

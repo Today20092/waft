@@ -12,13 +12,13 @@ class MainActivity : TauriActivity() {
 
   override fun onStart() {
     super.onStart()
-    PhoneNotifications.visible = true
+    PhoneNotifications.inView(this, true)
     nativeBackgrounded(false)
   }
 
   override fun onStop() {
     if (!isChangingConfigurations) {
-      PhoneNotifications.visible = false
+      PhoneNotifications.inView(this, false)
       nativeBackgrounded(true)
     }
     super.onStop()
@@ -45,12 +45,6 @@ class MainActivity : TauriActivity() {
     // dataSync budget, so a transfer dropped by onTimeout gets it back.
     PresenceService.foregrounded()
     super.onResume()
-    // Waft is open, so a waiting send shows here with its own notification.
-    // The plain "Something is waiting for you" goes, also when the send
-    // behind it was cancelled meanwhile.
-    NotificationManagerCompat.from(this).apply {
-      cancel(WakeService.NOTIFICATION_ID)
-      cancel(UpdatedReceiver.NOTIFICATION_ID)
-    }
+    NotificationManagerCompat.from(this).cancel(UpdatedReceiver.NOTIFICATION_ID)
   }
 }

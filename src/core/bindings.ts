@@ -98,8 +98,8 @@ export const commands = {
 	 *  `ExternalItems` events.
 	 */
 	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<ExternalItems_Serialize[]>("take_external_items", undefined, options),
-	/**  The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`. */
-	takeExternalLink: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_external_link", undefined, options),
+	/**  Acknowledge a handled link, if any, and return the latest pending tap. */
+	takeExternalLink: (handled: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ExternalLink | null>("take_external_link", { handled }, options),
 	/**  Whether this device's firewall keeps others from connecting to Waft. */
 	firewallBlocksWaft: (options?: InvokeOptions) => typedError<FirewallBlock, CoreError>(__TAURI_INVOKE("firewall_blocks_waft", undefined, options)),
 	/**  Asks Windows (a UAC prompt) to let other devices connect to Waft. */
@@ -709,7 +709,10 @@ export type ExternalItems_Serialize = {
 };
 
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
-export type ExternalLink = string;
+export type ExternalLink = {
+	serial: number,
+	url: string,
+};
 
 /**
  *  Whether the firewall keeps other devices from reaching Waft, and whether
@@ -1201,6 +1204,8 @@ export type Notification = Notification_Serialize | Notification_Deserialize;
  *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification_Deserialize = 
+/**  A stricter privacy setting withdraws queued and visible notices. */
+{ key: "clear" } | 
 /**  `id` and `question` let the notification answer it (`Core::answer_question`). */
 { key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Deserialize; content: ContentSummary; 
 /**  A held send for another of my devices, by name: "Take it here instead?". */
@@ -1255,11 +1260,8 @@ action?: SendAction | null } | { key: "transferFailed"; id: TransferId;
 error?: CoreError | null; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer?: TransferPeer_Deserialize | null; 
-/**
- *  A send, which the notification can send again
- *  (`Core::act_on_send`); not a receive.
- */
-resend: boolean };
+/**  A send can fail even when History offers no further action. */
+sending: boolean; action?: SendAction | null };
 
 /**
  *  A notification the core asks the platform to show: a message key and its
@@ -1267,6 +1269,8 @@ resend: boolean };
  *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification_Serialize = 
+/**  A stricter privacy setting withdraws queued and visible notices. */
+{ key: "clear" } | 
 /**  `id` and `question` let the notification answer it (`Core::answer_question`). */
 { key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Serialize; content: ContentSummary; 
 /**  A held send for another of my devices, by name: "Take it here instead?". */
@@ -1321,11 +1325,8 @@ action: SendAction | null } | { key: "transferFailed"; id: TransferId;
 error: CoreError | null; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer: TransferPeer_Serialize | null; 
-/**
- *  A send, which the notification can send again
- *  (`Core::act_on_send`); not a receive.
- */
-resend: boolean };
+/**  A send can fail even when History offers no further action. */
+sending: boolean; action: SendAction | null };
 
 /**  A link or QR ticket to receive from. */
 export type Offer = {

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -70,7 +71,7 @@ object Push {
   fun setEnabled(context: Context, enabled: Boolean, notifications: Boolean) {
     prefs(context).edit().putBoolean("notifications", notifications)
       .putBoolean("enabled", enabled).putBoolean("synced", false).apply()
-    if (!enabled || !notifications) NotificationManagerCompat.from(context).cancel(WakeService.NOTIFICATION_ID)
+    if (!enabled || !notifications) PhoneNotifications.cancelWaiting(context)
     sync(context)
   }
 
@@ -141,6 +142,17 @@ object Push {
 object WakeWindow {
   const val MS = 120_000L // The shell's WAKE_WINDOW.
 
+  private val window = PushWindow()
+
+  /** Promotion can fail after nativeWake returned success. Only a real
+   * push window is eligible for the fallback, never steady presence. */
+  @Synchronized
+  fun refused(): Boolean {
+    if (!window.active(SystemClock.elapsedRealtime())) return false
+    end()
+    return true
+  }
+
   private var wakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
   private val handler = Handler(Looper.getMainLooper())
@@ -149,6 +161,7 @@ object WakeWindow {
   /** Ends the window at once: the core couldn't take the wake, so nothing will arrive. */
   @Synchronized
   fun end() {
+    window.end()
     handler.removeCallbacks(release)
     wakeLock?.takeIf { it.isHeld }?.release()
     wifiLock?.takeIf { it.isHeld }?.release()
@@ -156,6 +169,7 @@ object WakeWindow {
 
   @Synchronized
   fun hold(context: Context) {
+    window.hold(SystemClock.elapsedRealtime(), MS)
     val app = context.applicationContext
     val wake = wakeLock ?: app.getSystemService(PowerManager::class.java)
       ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "waft:wake")
@@ -183,47 +197,45 @@ object WakeWindow {
  * notification asks to open Waft.
  */
 class WakeService : FirebaseMessagingService() {
-  /** True when the core took the wake (or its notifications are off), false to show [showWaiting]. */
+  /** True when the core took the wake (or its notifications are off), false to show [waiting]. */
   private external fun nativeWake(): Boolean
 
   override fun onNewToken(token: String) = Push.tokenChanged(this)
 
   override fun onMessageReceived(message: RemoteMessage) {
     if (message.data["wake"] == null || !Push.enabled(this)) return
-    if (!coreRunning) return showWaiting()
+    if (!coreRunning) return waiting(this)
     WakeWindow.hold(this)
     // False also before the core has started, or when Android refused the background service:
     // then nothing will arrive in the window, so the locks go at once.
     if (!nativeWake()) {
       WakeWindow.end()
-      showWaiting()
-    }
-  }
-
-  private fun showWaiting() {
-    val permission = NotificationManagerCompat.from(this).areNotificationsEnabled()
-    if (!showWaiting(Push.enabled(this), Push.notifications(this), permission, PhoneNotifications.visible)) return
-    if (Build.VERSION.SDK_INT >= 26) {
-      val channel = NotificationChannel(CHANNEL, "Waiting for you", NotificationManager.IMPORTANCE_HIGH)
-      getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    }
-    val notification = NotificationCompat.Builder(this, CHANNEL)
-      .setSmallIcon(R.drawable.ic_stat_waft)
-      .setContentTitle("Something is waiting for you")
-      .setContentText("Open Waft to receive it.")
-      .setContentIntent(PresenceService.openApp(this))
-      .setOnlyAlertOnce(true)
-      .setAutoCancel(true)
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
-      .build()
-    try {
-      NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
-    } catch (e: SecurityException) {
-      // Notifications are off: the offer waits until Waft is opened.
+      waiting(this)
     }
   }
 
   companion object {
+    fun waiting(context: Context) = PhoneNotifications.waiting(context) {
+      if (Build.VERSION.SDK_INT >= 26) {
+        val channel = NotificationChannel(CHANNEL, "Waiting for you", NotificationManager.IMPORTANCE_HIGH)
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+      }
+      val notification = NotificationCompat.Builder(context, CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat_waft)
+        .setContentTitle("Something is waiting for you")
+        .setContentText("Open Waft to receive it.")
+        .setContentIntent(PresenceService.openApp(context))
+        .setOnlyAlertOnce(true)
+        .setAutoCancel(true)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .build()
+      try {
+        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+      } catch (e: SecurityException) {
+        // Notifications are off: the offer waits until Waft is opened.
+      }
+    }
+
     const val CHANNEL = "wake"
     const val NOTIFICATION_ID = 2
 

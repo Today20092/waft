@@ -1,6 +1,7 @@
 //! OS notifications for core [`Notification`]s, and their buttons' answers.
 
-use std::sync::{Arc, OnceLock, mpsc};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use tauri::AppHandle;
 use tauri_plugin_notification::Action;
@@ -9,25 +10,91 @@ use tauri_plugin_notification::{ActionType, NotificationExt};
 
 #[cfg(any(mobile, test))]
 pub(crate) mod mobile;
-use waft_core::{Core, Notification, QuestionAnswer, QuestionId, SendAction, TransferId};
+use waft_core::{Core, Notification, QuestionAnswer, QuestionId, TransferId};
 
 use crate::notification_text;
 #[cfg(desktop)]
 use waft_core::PairRequestId;
 
-/// Shows notifications in order on their own thread: Kotlin and Swift calls
-/// can be slow, and the core notifies from its async tasks.
-pub struct Notifier(mpsc::Sender<Notification>);
+/// The tag is stable across a batch. Every body tap targets the latest row.
+fn destination(note: &Notification) -> (String, String) {
+    use Notification::*;
+    match note {
+        Clear => (String::new(), String::new()),
+        PairRequest { id, .. } | PairClosed { id } => {
+            (format!("pair:{}", id.0), format!("prompt:pair:{}", id.0))
+        }
+        MyDeviceRequest { id, .. } | MyDeviceClosed { id } => {
+            (format!("device:{}", id.0), "people".into())
+        }
+        Received { alert, id, .. } | Sent { alert, id, .. } => {
+            (format!("transfer:{}", alert.0), format!("details:{}", id.0))
+        }
+        TransferFailed { id, .. } | SendEnded { id, .. } => {
+            (format!("transfer:{}", id.0), format!("details:{}", id.0))
+        }
+        IncomingOffer { id, .. } | OfferClosed { id } | OfferDeclined { id, .. } => (
+            format!("transfer:{}", id.0),
+            format!("prompt:offer:{}", id.0),
+        ),
+        ReceiveConflict { id, .. } => (
+            format!("transfer:{}", id.0),
+            format!("prompt:conflict:{}", id.0),
+        ),
+    }
+}
 
+/// One queued change per tag. A privacy reset supersedes *all* pending
+/// posts, including results already waiting behind a slow OS call.
+#[derive(Default)]
+struct Pending {
+    order: VecDeque<String>,
+    latest: HashMap<String, Notification>,
+}
+impl Pending {
+    fn push(&mut self, note: Notification) {
+        if matches!(note, Notification::Clear) {
+            *self = Self::default();
+        }
+        let (tag, _) = destination(&note);
+        if self.latest.insert(tag.clone(), note).is_none() {
+            self.order.push_back(tag);
+        }
+    }
+    fn pop(&mut self) -> Option<Notification> {
+        self.latest.remove(&self.order.pop_front()?)
+    }
+}
+
+/// Never block a core task on a native call. One wake drains all ready tags.
+pub struct Notifier {
+    pending: Arc<Mutex<Pending>>,
+    wake: mpsc::SyncSender<()>,
+}
 impl Notifier {
     pub fn start(app: AppHandle) -> Self {
-        let (jobs, queue) = mpsc::channel();
-        std::thread::spawn(move || run_jobs(app, queue));
-        Self(jobs)
+        let (wake, rx) = mpsc::sync_channel(1);
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let reader = pending.clone();
+        std::thread::spawn(move || {
+            let jobs = std::iter::from_fn(move || {
+                loop {
+                    if let Some(note) = reader.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+                        return Some(note);
+                    }
+                    rx.recv().ok()?;
+                }
+            });
+            run_jobs(app, jobs);
+        });
+        Self { pending, wake }
     }
-
     pub fn show(&self, note: Notification) {
-        let _ = self.0.send(note);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(note);
+        let _ = self.wake.try_send(());
     }
 }
 
@@ -65,6 +132,7 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>
             rows.find(|id| shown == Some(notification_id(&id.0)))
         };
         let tap = tap_of(done.action_id())
+            .or_else(|| body_tap(done))
             .or_else(|| core.get().and_then(|c| finished(c)).map(Tap::Details));
         let tap = tap.or_else(|| {
             let contacts = core.get()?.contacts();
@@ -78,6 +146,12 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>
     if let Err(err) = result {
         log::warn!("notification actions unavailable: {err}");
     }
+}
+
+#[cfg(desktop)]
+fn body_tap(done: &tauri_plugin_notification::ActionPerformed) -> Option<Tap> {
+    let action = done.notification()?.extra().get("waftTap")?.as_str()?;
+    tap_of(action).filter(|t| matches!(t, Tap::Details(_) | Tap::Prompt(_) | Tap::People))
 }
 
 fn dispatch(handle: &AppHandle, core: Option<&Arc<Core>>, tap: Option<Tap>) {
@@ -194,14 +268,8 @@ fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
             }
             (alert, actions)
         }
-        Notification::TransferFailed { id, resend, .. } => {
-            let mut actions = vec![details(id)];
-            if *resend {
-                actions.insert(0, act(id, SendAction::SendAgain));
-            }
-            (id, actions)
-        }
-        Notification::SendEnded { id, action, .. } => {
+        Notification::TransferFailed { id, action, .. }
+        | Notification::SendEnded { id, action, .. } => {
             let mut actions = vec![details(id)];
             if let Some(action) = action {
                 actions.insert(0, act(id, *action));
@@ -332,40 +400,55 @@ fn tap_of(action_id: &str) -> Option<Tap> {
     Some(Tap::Answer(id, question, answer))
 }
 
-// Listen before the phone plugin loads. Only drain the queue once Core is
-// ready to recheck the exact question or read saved History.
+// The phone can send taps before Core has started. One wake drains
+// the batch in order. Multiple copies of the same pending action need
+// only one answer, even when the process is stalled during startup.
 #[cfg(any(mobile, test))]
-static TAPS: OnceLock<tokio::sync::mpsc::UnboundedSender<String>> = OnceLock::new();
+#[derive(Default)]
+pub struct Taps {
+    pending: Mutex<Vec<String>>,
+    ready: tokio::sync::Notify,
+}
 
 #[cfg(any(mobile, test))]
-pub fn listen() -> tokio::sync::mpsc::UnboundedReceiver<String> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let _ = TAPS.set(tx);
-    rx
+static TAPS: OnceLock<Taps> = OnceLock::new();
+
+#[cfg(any(mobile, test))]
+pub fn listen() -> &'static Taps {
+    TAPS.get_or_init(Taps::default)
 }
 
 #[cfg(any(mobile, test))]
 pub fn tapped(action: String) {
-    if let Some(tx) = TAPS.get() {
-        let _ = tx.send(action);
+    let taps = listen();
+    let mut pending = taps.pending.lock().unwrap_or_else(|e| e.into_inner());
+    if !pending.contains(&action) {
+        pending.push(action);
+        taps.ready.notify_one();
+    }
+}
+
+#[cfg(any(mobile, test))]
+impl Taps {
+    async fn next(&self) -> Vec<String> {
+        self.ready.notified().await;
+        std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
 #[cfg(mobile)]
-pub fn answer_mobile(
-    app: AppHandle,
-    core: Arc<Core>,
-    mut taps: tokio::sync::mpsc::UnboundedReceiver<String>,
-) {
+pub fn answer_mobile(app: AppHandle, core: Arc<Core>, taps: &'static Taps) {
     tauri::async_runtime::spawn(async move {
-        while let Some(action) = taps.recv().await {
-            dispatch(&app, Some(&core), tap_of(&action));
+        loop {
+            for action in taps.next().await {
+                dispatch(&app, Some(&core), tap_of(&action));
+            }
         }
     });
 }
 
 #[cfg(mobile)]
-fn run_jobs(_app: AppHandle, jobs: mpsc::Receiver<Notification>) {
+fn run_jobs(_app: AppHandle, jobs: impl Iterator<Item = Notification>) {
     #[cfg(target_os = "android")]
     use crate::android as phone;
     #[cfg(target_os = "ios")]
@@ -378,7 +461,7 @@ fn run_jobs(_app: AppHandle, jobs: mpsc::Receiver<Notification>) {
 }
 
 #[cfg(desktop)]
-fn run_jobs(app: AppHandle, jobs: mpsc::Receiver<Notification>) {
+fn run_jobs(app: AppHandle, jobs: impl Iterator<Item = Notification>) {
     let mut slots = ActionSlots::default();
     for note in jobs {
         show(&app, &mut slots, note);
@@ -389,6 +472,11 @@ fn run_jobs(app: AppHandle, jobs: mpsc::Receiver<Notification>) {
 fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
     let notifications = app.notification();
     match &note {
+        Notification::Clear => {
+            *slots = ActionSlots::default();
+            let _ = notifications.remove_all_active();
+            return;
+        }
         Notification::OfferClosed { id } => {
             slots.free(id);
             let _ = notifications.remove_active(vec![notification_id(&id.0)]);
@@ -405,7 +493,11 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         _ => {}
     }
     let (title, body) = notification_text::text(&note);
-    let mut builder = notifications.builder().title(title).body(body);
+    let mut builder = notifications
+        .builder()
+        .title(title)
+        .body(body)
+        .extra("waftTap", destination(&note).1);
     match &note {
         Notification::IncomingOffer { id, .. }
         | Notification::OfferDeclined { id, .. }
@@ -439,6 +531,71 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use waft_core::SendAction;
+
+    #[test]
+    fn queued_updates_keep_only_the_latest_and_hide_names_discards_the_backlog() {
+        let mut pending = Pending::default();
+        let sent = |id: &str| Notification::Sent {
+            id: TransferId(id.into()),
+            alert: TransferId("first".into()),
+            to: None,
+            content: waft_core::ContentSummary {
+                kind: waft_core::ContentKind::File,
+                count: 2,
+                size: 10,
+                names: vec![id.into()],
+            },
+        };
+        for n in 0..500 {
+            pending.push(sent(&n.to_string()));
+        }
+        assert_eq!(pending.pop(), Some(sent("499")));
+        assert_eq!(pending.pop(), None);
+        pending.push(sent("secret"));
+        pending.push(Notification::Clear);
+        assert_eq!(pending.pop(), Some(Notification::Clear));
+        assert_eq!(pending.pop(), None);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn desktop_body_uses_the_displayed_row_and_question() {
+        let id = |s: &str| TransferId(s.into());
+        let body = |note| {
+            let (_, tap) = destination(&note);
+            let done=serde_json::from_value(serde_json::json!({
+                "actionId":"default", "notification":{"id":notification_id("first"),"extra":{"waftTap":tap}}
+            })).unwrap();
+            body_tap(&done)
+        };
+        let note = Notification::Sent {
+            id: id("second"),
+            alert: id("first"),
+            to: None,
+            content: waft_core::ContentSummary {
+                kind: waft_core::ContentKind::File,
+                count: 2,
+                size: 10,
+                names: vec!["second.pdf".into()],
+            },
+        };
+        assert_eq!(body(note), Some(Tap::Details(id("second"))));
+        assert_eq!(
+            body(Notification::PairRequest {
+                id: PairRequestId("b".into()),
+                name: "Sam".into()
+            }),
+            Some(Tap::Prompt("pair:b".into()))
+        );
+        assert_eq!(
+            body(Notification::OfferDeclined {
+                id: id("a"),
+                question: QuestionId("q".into())
+            }),
+            Some(Tap::Prompt("offer:a".into()))
+        );
+    }
 
     /// What each of `note`'s buttons asks for, read back from its id alone.
     fn taps(note: &Notification) -> Vec<Tap> {
@@ -457,17 +614,19 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn taps_wait_for_startup_in_order_and_are_consumed_once() {
-        let mut taps = listen();
+    #[tokio::test]
+    async fn taps_wait_for_startup_in_order_and_are_consumed_once() {
+        let taps = listen();
+        tapped("accept:q1:a".into());
         tapped("accept:q1:a".into());
         tapped("decline:q2:b".into());
+        let mut pending = taps.next().await.into_iter();
         for (id, q, answer) in [
             ("a", "q1", QuestionAnswer::Accept),
             ("b", "q2", QuestionAnswer::Decline),
         ] {
             assert_eq!(
-                tap_of(&taps.try_recv().unwrap()),
+                tap_of(&pending.next().unwrap()),
                 Some(Tap::Answer(
                     TransferId(id.into()),
                     QuestionId(q.into()),
@@ -475,7 +634,7 @@ mod tests {
                 ))
             );
         }
-        assert!(taps.try_recv().is_err());
+        assert!(pending.next().is_none());
     }
 
     #[test]
@@ -541,15 +700,16 @@ mod tests {
         assert_eq!(taps(&received(true)), both);
         assert_eq!(taps(&received(false)), [Tap::Details(t("new"))]);
         assert_eq!(buttons(&received(true)).unwrap().0, &t("first"));
-        let failed = |resend| Notification::TransferFailed {
+        let failed = |action: Option<SendAction>| Notification::TransferFailed {
             id: t("t1"),
             error: None,
             peer: None,
-            resend,
+            sending: true,
+            action,
         };
         let again = [Tap::Resend(t("t1")), Tap::Details(t("t1"))];
-        assert_eq!(taps(&failed(true)), again);
-        assert_eq!(taps(&failed(false)), [Tap::Details(t("t1"))]);
+        assert_eq!(taps(&failed(Some(SendAction::SendAgain))), again);
+        assert_eq!(taps(&failed(None)), [Tap::Details(t("t1"))]);
         let ended = |action| Notification::SendEnded {
             id: t("t1"),
             to: None,
@@ -563,6 +723,8 @@ mod tests {
             (SendAction::Check, "Check delivery"),
             (SendAction::SendAgain, "Send again"),
         ] {
+            let note = failed(Some(action));
+            assert_eq!(buttons(&note).unwrap().1[0].title(), label);
             let note = ended(Some(action));
             assert_eq!(taps(&note), again);
             assert_eq!(buttons(&note).unwrap().1[0].title(), label);

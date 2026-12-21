@@ -173,7 +173,8 @@ pub(super) fn private(mut note: Notification) -> Notification {
             *error = None;
             (peer.as_mut(), None)
         }
-        Notification::OfferDeclined { .. }
+        Notification::Clear
+        | Notification::OfferDeclined { .. }
         | Notification::OfferClosed { .. }
         | Notification::MyDeviceClosed { .. }
         | Notification::PairClosed { .. } => (None, None),
@@ -376,7 +377,8 @@ mod tests {
                 id: t,
                 error: Some(CoreError::storage(secret())),
                 peer: Some(contact()),
-                resend: false,
+                sending: false,
+                action: None,
             },
         ];
         for note in notes {

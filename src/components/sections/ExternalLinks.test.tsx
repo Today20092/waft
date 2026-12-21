@@ -13,8 +13,10 @@ function HistoryProbe() {
 function mount(launchLink: string | null) {
 	const client = {
 		onEvent: () => () => {},
-		onExternalLink: () => () => {},
-		takeExternalLink: async () => launchLink,
+		onExternalLink: (listener: (url: string) => void) => {
+			if (launchLink) listener(launchLink)
+			return () => {}
+		},
 	} as unknown as WaftClient
 	render(
 		<MemoryRouter>
@@ -42,7 +44,6 @@ describe('a waft:// link that launched the app', () => {
 				follow = listener
 				return () => {}
 			},
-			takeExternalLink: async () => null,
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>

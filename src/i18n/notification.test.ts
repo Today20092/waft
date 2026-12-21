@@ -13,7 +13,8 @@ const failed = (error: CoreError): Notification => ({
 	id: 't',
 	error,
 	peer: null,
-	resend: false,
+	sending: false,
+	action: null,
 })
 
 const laptop: TransferPeer = { kind: 'myDevice', name: 'Laptop' }
@@ -170,7 +171,8 @@ describe('notificationText', () => {
 				id: 't',
 				error: { kind: 'busy' },
 				peer: stranger,
-				resend: true,
+				sending: true,
+				action: 'sendAgain',
 			},
 			'Transfer to someone not in your contacts failed',
 			'{what} 8 (not in your contacts) · That device is busy with another transfer. Try again soon.',
