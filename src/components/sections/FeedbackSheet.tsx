@@ -106,13 +106,17 @@ function useDiagnostics(active: boolean, errorKind?: string): DiagnosticItem[] {
 					text: methods.map((m) => t(METHODS[m])).join(', '),
 					value: methods.join(', '),
 				})
-			if (errors.length) {
-				const value = errors.map((e) => `${e.kind} (${e.method})`).join(', ')
+			if (errors.length || found?.historyNotSaved) {
+				const codes = errors.map((e) => `${e.kind} (${e.method})`)
 				list.push({
 					key: 'recentErrors',
 					label: t('feedback.diagErrors'),
-					text: value,
-					value,
+					text: found?.historyNotSaved
+						? [t('feedback.historyNotSaved'), ...codes].join(', ')
+						: codes.join(', '),
+					value: found?.historyNotSaved
+						? ['historyNotSaved', ...codes].join(', ')
+						: codes.join(', '),
 				})
 			}
 			if (errorKind)

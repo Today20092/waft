@@ -468,6 +468,15 @@ pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(
     storage: &dyn Storage,
     key: &str,
 ) -> T {
+    load_json_or(storage, key, |_| T::default())
+}
+
+/// Keep the raw backup even when a caller can salvage individual records.
+pub(crate) fn load_json_or<T: serde::de::DeserializeOwned + Default>(
+    storage: &dyn Storage,
+    key: &str,
+    salvage: impl FnOnce(&str) -> T,
+) -> T {
     // shortcut: the fallback is silent and one bad copy is kept per key; add a
     // diagnostics event when the core grows logging.
     let Some(raw) = storage.load(key).ok().flatten() else {
@@ -475,7 +484,7 @@ pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(
     };
     serde_json::from_str(&raw).unwrap_or_else(|_| {
         let _ = storage.save(&bad_key(key), &raw);
-        T::default()
+        salvage(&raw)
     })
 }
 

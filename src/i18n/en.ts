@@ -881,6 +881,7 @@ export const en = {
 	'feedback.diagVersion': 'Waft version',
 	'feedback.diagDevice': 'Device',
 	'feedback.diagMethods': 'How recent transfers connected',
+	'feedback.historyNotSaved': "History couldn't be saved",
 	'feedback.diagErrors': 'Recent error codes',
 	'feedback.diagReported': 'This error',
 	'feedback.methodDirect': 'Direct',

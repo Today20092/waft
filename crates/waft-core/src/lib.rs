@@ -823,7 +823,7 @@ impl Core {
     /// What a feedback report may attach: recent error kinds and how recent
     /// transfers connected, derived from History.
     pub fn diagnostics(&self) -> Diagnostics {
-        diagnostics::derive(&self.inner.history.list())
+        self.inner.history.diagnostics()
     }
 
     pub fn clear_history(&self) -> Result<()> {

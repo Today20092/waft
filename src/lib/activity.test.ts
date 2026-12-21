@@ -7,6 +7,7 @@ import type {
 	TransferView,
 } from '@/core'
 import { placeActivity } from './activity'
+import { originOf } from './recovery'
 
 const to = (id: string): Recipient => ({ kind: 'contact', id })
 const view = (id: string, more: object = {}) =>
@@ -44,6 +45,12 @@ const places = (input: Parameters<typeof placeActivity>[0]) =>
 			.filter(([, list]) => list.length)
 			.map(([place, list]) => [place, list.map((x: { id: string }) => x.id)])
 	)
+
+it('resolves a queued standby copy through its retry to the original send', () => {
+	const retry = record('retry', { queued: [[to('sam'), 'copy']] })
+	const original = record('original', { retries: { rows: ['retry'] } })
+	expect(originOf([record('copy'), retry, original], 'copy')).toBe(original)
+})
 
 describe('placeActivity', () => {
 	it('puts each kind of work in its place', () => {
