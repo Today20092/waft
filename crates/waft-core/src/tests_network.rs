@@ -9320,15 +9320,22 @@ async fn a_copy_delivered_before_the_sender_heard_of_it_passes_on_the_receipt() 
     h2.until(|core| holds_one(core, &a_id, &[&h1_id])).await;
     h1.until(|core| holds_one(core, &a_id, &[&h2_id])).await;
 
-    // Holder1 is off, so Holder2 delivers, and only Holder1 can tell the sender.
+    // Let Holder2 get the receipt, then take Romeo offline so Holder1
+    // can only get it from Holder2 when it comes back.
     h1.core.shutdown().await;
     let mut r = r.restart().await;
-    (r.core.inner.mute_notices).store(true, std::sync::atomic::Ordering::SeqCst);
     let got = r.incoming().await;
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    h2.until(|core| core.inner.held.notices().iter().any(|n| n.to == h1_id.0))
+        .await;
+    r.core.shutdown().await;
+
+    // A holder removes the send before it queues the notice (#683).
     let h1 = h1.restart().await;
+    h1.until(|core| core.inner.held.notices().iter().any(|n| n.to == a_id.0))
+        .await;
     for h in [&h1, &h2] {
-        h.until(|core| core.inner.held.list().is_empty()).await;
+        assert!(h.core.inner.held.list().is_empty());
     }
     let to_sender = h1.core.inner.held.notices();
     let to_sender = to_sender.iter().find(|n| n.to == a_id.0);
@@ -9346,7 +9353,7 @@ async fn a_copy_delivered_before_the_sender_heard_of_it_passes_on_the_receipt() 
         .find(|row| row.id.0 == entry.id.0);
     assert!(row.is_some_and(|row| !row.unverified));
     assert!(a.core.outbox().is_empty(), "not queued again");
-    for d in [a, h1, h2, r] {
+    for d in [a, h1, h2] {
         d.core.shutdown().await;
     }
 }
