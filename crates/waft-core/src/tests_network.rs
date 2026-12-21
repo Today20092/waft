@@ -7561,11 +7561,16 @@ async fn closing_waft_before_the_answer_leaves_the_send_with_my_desktop() {
         .send(vec![a.file("left.txt", body)], to)
         .await
         .unwrap();
-    r.offered().await;
+    let direct = r.offered().await;
     held_alongside(&a, &sent.transfer.unwrap()).await;
     a.core.shutdown().await;
 
-    let offer = r.offered().await;
+    // The holder can lose its link and offer again. A queued event may
+    // name a withdrawn offer. Once the direct question is gone, answer
+    // the one Romeo can see now.
+    r.until(|core| !core.questions().offers.iter().any(|o| o.id == direct.id))
+        .await;
+    let offer = r.asked().await;
     r.core.respond_to_offer(&offer.id, true).unwrap();
     assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("left.txt"), body);
