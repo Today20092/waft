@@ -100,6 +100,7 @@ export function notificationText(note: Notification) {
 		// The browser shows no buttons, so no Undo; the closes take one away.
 		case 'offerDeclined':
 		case 'offerClosed':
+		case 'myDeviceClosed':
 		case 'pairClosed':
 			return null
 		case 'receiveConflict': {
@@ -120,6 +121,13 @@ export function notificationText(note: Notification) {
 				),
 			}
 		}
+		case 'myDeviceRequest':
+			return {
+				title: t('notify.myDevice.title'),
+				body: note.name
+					? t('notify.myDevice.body', { name: note.name })
+					: t('notify.private.myDeviceRequest'),
+			}
 		case 'pairRequest':
 			return {
 				title: t('notify.pairRequest.title'),

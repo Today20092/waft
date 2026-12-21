@@ -33,7 +33,10 @@ export function ExternalLinks() {
 	useEffect(() => {
 		const open = (url: string | null) => {
 			if (!url) return
-			if (url.includes('pair#')) setInvite(url)
+			if (url.startsWith('waft://prompt#'))
+				navigate('/history', { state: { prompt: url.split('#')[1] } })
+			else if (url.includes('pair#')) setInvite(url)
+			else if (url === 'waft://people') navigate('/contacts')
 			// The desktop tray's "Holding…" line.
 			else if (url === 'waft://history') navigate('/history')
 			// A finished transfer's notification: its row opens.

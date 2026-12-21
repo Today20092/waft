@@ -255,7 +255,12 @@ class PresenceService : Service() {
       val builder = NotificationCompat.Builder(context, TRANSFER_CHANNEL)
         .setSmallIcon(R.drawable.ic_stat_waft)
         .setContentTitle(now?.title ?: "Transfer in progress")
-        .setContentIntent(openApp(context))
+        .setContentIntent(PendingIntent.getActivity(
+          context, NOTIFICATION_ID,
+          Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+            .setData(android.net.Uri.parse("waft://history")),
+          PendingIntent.FLAG_IMMUTABLE,
+        ))
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setCategory(NotificationCompat.CATEGORY_PROGRESS)

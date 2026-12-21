@@ -1,7 +1,6 @@
 package app.usewaft.android
 
 import android.app.Activity
-import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -19,8 +18,6 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import app.tauri.annotation.ActivityCallback
@@ -48,6 +45,7 @@ class ShareTextArgs {
 
 @InvokeArg
 class PushArgs {
+  var notifications: Boolean = true
   var enabled: Boolean = false
 }
 
@@ -134,6 +132,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; a `waft://` link another app opened. */
   private external fun nativeLinkOpened(url: String)
 
+  private external fun nativeNotificationTap(action: String)
+
   /** Implemented in Rust; whether a VPN takes the local network (Nearby can't work then). */
   private external fun nativeVpnTakesLan(takes: Boolean)
 
@@ -185,6 +185,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun load(webView: WebView) {
     WakeService.coreRunning = true
+    PhoneNotifications.taps.attach(::nativeNotificationTap)
     NetworkWatch.start(this, app)
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
@@ -477,9 +478,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Also "blocked" when the permission is granted but notifications are off in settings. */
   private fun notificationAccess(): String {
-    if (NotificationManagerCompat.from(app).areNotificationsEnabled()) return "granted"
-    if (Build.VERSION.SDK_INT < 33) return "blocked"
-    return access("notifications").let { if (it == "granted") "blocked" else it }
+    val runtime = if (Build.VERSION.SDK_INT >= 33) access("notifications") else null
+    return notificationAccess(PhoneNotifications.allowed(app), runtime)
   }
 
   @Command
@@ -584,7 +584,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Wake by push turned on or off: registers or unregisters the push ID. */
   @Command
   fun setPush(invoke: Invoke) {
-    Push.setEnabled(app, invoke.parseArgs(PushArgs::class.java).enabled)
+    val args = invoke.parseArgs(PushArgs::class.java)
+    Push.setEnabled(app, args.enabled, args.notifications)
     invoke.resolve()
   }
 
@@ -610,31 +611,13 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
-  fun showTitlesWhenLocked(invoke: Invoke) {
-    handler.post { titlesWhenLocked(10) }
-    invoke.resolve()
-  }
-
-  /**
-   * Gives each notification of the core's channel a lock-screen version with
-   * its title alone: the notification plugin can't set one. The system lists a
-   * notification a moment after it was posted, hence the [tries].
-   */
-  private fun titlesWhenLocked(tries: Int) {
-    val manager = app.getSystemService(NotificationManager::class.java)
-    val waiting = manager.activeNotifications.filter {
-      it.notification.publicVersion == null &&
-        NotificationCompat.getChannelId(it.notification) == CORE_CHANNEL
-    }
-    if (waiting.isEmpty() && tries > 0) handler.postDelayed({ titlesWhenLocked(tries - 1) }, 50)
-    for (shown in waiting) {
-      val note = shown.notification
-      note.publicVersion = NotificationCompat.Builder(app, CORE_CHANNEL)
-        .setSmallIcon(R.drawable.ic_stat_waft)
-        .setContentTitle(NotificationCompat.getContentTitle(note))
-        .build()
-      // Posted with "alert once" by the plugin, so this makes no second sound.
-      manager.notify(shown.tag, shown.id, note)
+  fun updateNotification(invoke: Invoke) {
+    val note = invoke.parseArgs(Notice::class.java)
+    try {
+      PhoneNotifications.update(app, note)
+      invoke.resolve()
+    } catch (e: SecurityException) {
+      invoke.reject(e.message ?: "Notification permission changed")
     }
   }
 
@@ -664,9 +647,6 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   companion object {
     /** Android 16+'s runtime permission for the local network. */
     const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
-
-    /** The core's notifications: `ANDROID_CHANNEL` in `notifications.rs`. */
-    const val CORE_CHANNEL = "waft"
 
     const val HOTSPOT_PERMISSION = "Allow Waft to find nearby devices, then try again."
 

@@ -163,7 +163,8 @@ impl Core {
     /// Loads persisted state, starts the network endpoint and the background
     /// work: presence, Nearby discovery and Outbox delivery.
     pub async fn start(platform: Arc<dyn Platform>, storage: Arc<dyn Storage>) -> Result<Self> {
-        let events = event::EventBus::new();
+        let mut events = event::EventBus::new();
+        let notifications = events.notifications();
         let history = Arc::new(history::History::load(storage.clone(), events.clone()));
         let settings = settings::SettingsStore::load(storage.clone(), events.clone());
         let node = net::Node::start(platform.as_ref(), settings.get().held_dir.as_deref()).await?;
@@ -272,7 +273,7 @@ impl Core {
             outbox::hold_retry(),
         ));
         n0_future::task::spawn(holding::run_holding(weak.clone(), holding::hold_tick()));
-        n0_future::task::spawn(notify::run_notifications(weak.clone()));
+        n0_future::task::spawn(notify::run_notifications(weak.clone(), notifications));
         n0_future::task::spawn(transfer::delivery::run_checks(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(localsend::run(weak.clone()));
@@ -493,10 +494,10 @@ impl Core {
     }
 
     /// Whether the user is looking at Waft: on screen and in front. The shell
-    /// says so at each change; until then notifications show. In view the
+    /// says so at each change. Phones start in view. In view the
     /// screens say it all, so there are no notifications.
     pub fn set_in_view(&self, in_view: bool) {
-        self.inner.alerts.in_view.send_replace(in_view);
+        self.inner.events.in_view(in_view);
     }
 
     /// Native lifecycle notification. Permission prompts only change focus.

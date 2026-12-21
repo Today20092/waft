@@ -124,6 +124,9 @@ function createWakeLock() {
  * batch of finished ones) and per pair request. */
 function noticeTag(note: CoreNotification): string {
 	switch (note.key) {
+		case 'myDeviceRequest':
+		case 'myDeviceClosed':
+			return `device:${note.id}`
 		case 'pairRequest':
 		case 'pairClosed':
 			return `pair:${note.id}`
@@ -219,7 +222,12 @@ export async function createBrowserHost(
 		},
 		notify(note) {
 			const tag = noticeTag(note)
-			if (note.key === 'offerClosed' || note.key === 'pairClosed') {
+			if (
+				note.key === 'offerClosed' ||
+				note.key === 'pairClosed' ||
+				note.key === 'myDeviceClosed' ||
+				note.key === 'offerDeclined'
+			) {
 				shown.get(tag)?.close()
 				return
 			}
@@ -240,6 +248,7 @@ export async function createBrowserHost(
 			const finished = finishedTransfer(note)
 			notice.onclick = () => {
 				window.focus()
+				if (note.key === 'myDeviceRequest') openLink?.('waft://people')
 				if (finished) openLink?.(`waft://history#${finished}`)
 			}
 			shown.set(tag, notice)

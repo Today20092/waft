@@ -349,9 +349,9 @@ pub fn text(note: &Notification) -> (String, String) {
             t("notify.offerDeclined.body"),
         ),
         // Never shown: they take a notification away.
-        Notification::OfferClosed { .. } | Notification::PairClosed { .. } => {
-            (String::new(), String::new())
-        }
+        Notification::OfferClosed { .. }
+        | Notification::MyDeviceClosed { .. }
+        | Notification::PairClosed { .. } => (String::new(), String::new()),
         Notification::ReceiveConflict {
             from,
             content,
@@ -378,6 +378,14 @@ pub fn text(note: &Notification) -> (String, String) {
             };
             (title, joined([label(from.as_ref()), Some(body)]))
         }
+        Notification::MyDeviceRequest { name, .. } => (
+            t("notify.myDevice.title"),
+            if name.is_empty() {
+                t("notify.private.myDeviceRequest")
+            } else {
+                t("notify.myDevice.body").replace("{name}", name)
+            },
+        ),
         Notification::PairRequest { name, .. } => (
             t("notify.pairRequest.title"),
             if name.is_empty() {

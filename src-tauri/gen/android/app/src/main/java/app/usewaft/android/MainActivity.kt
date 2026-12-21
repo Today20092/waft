@@ -12,15 +12,20 @@ class MainActivity : TauriActivity() {
 
   override fun onStart() {
     super.onStart()
+    PhoneNotifications.visible = true
     nativeBackgrounded(false)
   }
 
   override fun onStop() {
-    if (!isChangingConfigurations) nativeBackgrounded(true)
+    if (!isChangingConfigurations) {
+      PhoneNotifications.visible = false
+      nativeBackgrounded(true)
+    }
     super.onStop()
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    if (!WakeService.coreRunning) PhoneNotifications.clearOldQuestions(this)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     // Edge to edge, Android no longer shrinks the window for the keyboard. Lift
@@ -43,6 +48,9 @@ class MainActivity : TauriActivity() {
     // Waft is open, so a waiting send shows here with its own notification.
     // The plain "Something is waiting for you" goes, also when the send
     // behind it was cancelled meanwhile.
-    NotificationManagerCompat.from(this).cancel(WakeService.NOTIFICATION_ID)
+    NotificationManagerCompat.from(this).apply {
+      cancel(WakeService.NOTIFICATION_ID)
+      cancel(UpdatedReceiver.NOTIFICATION_ID)
+    }
   }
 }

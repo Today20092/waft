@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
+import { usePermissions } from './permissions'
 import { usePrompts } from './prompts'
 import {
 	CoreProvider,
@@ -256,6 +257,43 @@ function fakeClient() {
 	return { client, emit }
 }
 
+it('keeps a later notification grant when an old refusal arrives last', async () => {
+	const { client } = fakeClient()
+	let refuse!: () => void
+	const blocked = {
+		notifications: 'blocked',
+		localNetwork: null,
+		pushWake: true,
+	} as const
+	const granted = { ...blocked, notifications: 'granted' } as const
+	Object.assign(client, {
+		permissions: vi
+			.fn()
+			.mockResolvedValueOnce(blocked)
+			.mockResolvedValue(granted),
+		askPermission: () =>
+			new Promise((resolve) => {
+				refuse = () => resolve(blocked)
+			}),
+	})
+	const wrapper = ({ children }: { children: ReactNode }) => (
+		<CoreProvider client={client}>{children}</CoreProvider>
+	)
+	const { result, unmount } = renderHook(usePermissions, { wrapper })
+	await waitFor(() => expect(result.current.permissions).toEqual(blocked))
+	const asking = result.current.ask('notifications')
+	await act(async () => {
+		document.dispatchEvent(new Event('visibilitychange'))
+	})
+	expect(result.current.permissions).toEqual(granted)
+	await act(async () => {
+		refuse()
+		await asking
+	})
+	expect(result.current.permissions).toEqual(granted)
+	unmount()
+})
+
 describe('useSettings', () => {
 	it('loads once, then follows settings events', async () => {
 		const { client, emit } = fakeClient()
@@ -388,7 +426,7 @@ describe('usePrompts', () => {
 		kind: 'questions',
 		data: { ...none, ...data },
 	})
-	const setup = (open = none) => {
+	const setup = (open = none, preferred?: string) => {
 		const { client, emit } = fakeClient()
 		vi.mocked(client.questions).mockResolvedValue(open)
 		const respond = vi.fn(async () => null)
@@ -396,13 +434,49 @@ describe('usePrompts', () => {
 		const wrapper = ({ children }: { children: ReactNode }) => (
 			<CoreProvider client={client}>{children}</CoreProvider>
 		)
-		const { result } = renderHook(() => usePrompts(), { wrapper })
+		const { result } = renderHook(() => usePrompts(preferred), { wrapper })
 		return { emit, respond, result }
 	}
 
 	it('loads open questions, so a reload gets them back', async () => {
 		const { result } = setup({ ...none, pairRequests: [pairRequest('a')] })
 		await waitFor(() => expect(result.current.pair?.id).toBe('a'))
+	})
+
+	it('opens the tapped question, then goes back to the oldest one', async () => {
+		const { emit, respond, result } = setup(none, 'pair:b')
+		act(() =>
+			emit(questions({ pairRequests: [pairRequest('a'), pairRequest('b')] }))
+		)
+		expect(result.current.pair?.id).toBe('b')
+		expect(respond).not.toHaveBeenCalled()
+		await act(() => result.current.respondToPair(true))
+		expect(respond).toHaveBeenCalledWith('b', true)
+		expect(result.current.pair?.id).toBe('a')
+	})
+
+	it('keeps Undo for the chosen offer ahead of other questions', () => {
+		const { emit, result } = setup(none, 'offer:b')
+		const offer = (id: string) => ({
+			id,
+			from: 'c1',
+			items: [],
+			sender: null,
+			insteadOf: null,
+			dropFolder: null,
+			declined: id === 'b',
+		})
+		const pending = {
+			pairRequests: [pairRequest('p')],
+			conflicts: [{ transfer: 't', names: ['file'] }],
+		}
+		act(() => emit(questions({ ...pending, offers: [offer('a'), offer('b')] })))
+		expect(result.current.offer?.id).toBe('b')
+		expect(result.current.offer?.declined).toBe(true)
+		expect(result.current.conflict).toBeUndefined()
+		expect(result.current.pair).toBeUndefined()
+		act(() => emit(questions({ ...pending, offers: [offer('a')] })))
+		expect(result.current.conflict?.transfer).toBe('t')
 	})
 
 	it('shows the oldest question and answers it', async () => {

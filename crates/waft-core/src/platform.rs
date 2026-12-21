@@ -263,7 +263,9 @@ pub enum Notification {
         question: QuestionId,
     },
     /// `id`'s notification has nothing left to do: if still shown, it goes.
-    OfferClosed { id: TransferId },
+    OfferClosed {
+        id: TransferId,
+    },
     /// `id`'s receive waits on keep both or replace (`Core::answer_question`)
     /// for `names`. `from` is the sender as its offer named it, `None`
     /// when unknown. `OfferClosed` takes it away once answered.
@@ -275,9 +277,22 @@ pub enum Notification {
         names: Vec<String>,
     },
     /// `PairClosed` takes it away.
-    PairRequest { id: PairRequestId, name: String },
+    PairRequest {
+        id: PairRequestId,
+        name: String,
+    },
     /// `id`'s pair request was answered, expired or withdrawn: its notification goes.
-    PairClosed { id: PairRequestId },
+    PairClosed {
+        id: PairRequestId,
+    },
+    /// An existing contact wants to join My devices. Answer only in People.
+    MyDeviceRequest {
+        id: crate::ContactId,
+        name: String,
+    },
+    MyDeviceClosed {
+        id: crate::ContactId,
+    },
     /// `from` is `None` for a link or code, which doesn't say who shared it.
     /// Several from one contact or device share a notification: `alert` is the
     /// first one's id, which its notification keeps; `content` sums them up.

@@ -3,12 +3,17 @@
 use std::sync::{Arc, OnceLock, mpsc};
 
 use tauri::AppHandle;
-use tauri_plugin_notification::{Action, ActionType, NotificationExt};
-use waft_core::{
-    Core, Notification, PairRequestId, QuestionAnswer, QuestionId, SendAction, TransferId,
-};
+use tauri_plugin_notification::Action;
+#[cfg(desktop)]
+use tauri_plugin_notification::{ActionType, NotificationExt};
+
+#[cfg(any(mobile, test))]
+pub(crate) mod mobile;
+use waft_core::{Core, Notification, QuestionAnswer, QuestionId, SendAction, TransferId};
 
 use crate::notification_text;
+#[cfg(desktop)]
+use waft_core::PairRequestId;
 
 /// Shows notifications in order on their own thread: Kotlin and Swift calls
 /// can be slow, and the core notifies from its async tasks.
@@ -29,6 +34,8 @@ impl Notifier {
 /// What a tap on a notification or one of its buttons asks for.
 #[derive(Debug, PartialEq)]
 enum Tap {
+    People,
+    Prompt(String),
     /// The question it was shown for, which the core checks is still open.
     Answer(TransferId, QuestionId, QuestionAnswer),
     /// Does what a send's notification offered: retry, check or send again.
@@ -44,14 +51,14 @@ enum Tap {
 /// row. Each is checked against the core's state when it arrives: it may be
 /// late, from before a restart, or come twice. Set up before the core starts,
 /// which fills `core`: desktop shows buttons only once something listens for them.
+#[cfg(desktop)]
 pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>) {
     let handle = app.clone();
     let result = app.notification().on_action(move |done| {
-        // iOS reports a swipe too.
         if done.action_id() == "dismiss" {
             return;
         }
-        // Android opens the app itself, and says nothing of which was tapped.
+
         let shown = done.notification().map(|n| n.id());
         let finished = |core: &Core| {
             let mut rows = core.history().into_iter().map(|row| row.id);
@@ -59,49 +66,74 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>
         };
         let tap = tap_of(done.action_id())
             .or_else(|| core.get().and_then(|c| finished(c)).map(Tap::Details));
-        match (tap, core.get()) {
-            (Some(Tap::Answer(id, question, answer)), Some(core)) => {
-                // Answered in the app first, or the sender gave up: the window says what is left.
-                if let Err(err) = core.answer_question(&id, &question, answer) {
-                    log::info!("an old notification changed nothing: {err}");
-                    crate::show_main(&handle);
-                }
-            }
-            (Some(Tap::Resend(id)), Some(core)) => {
-                let (core, handle) = (core.clone(), handle.clone());
-                tauri::async_runtime::spawn(async move {
-                    if let Err(err) = core.act_on_send(&id).await {
-                        // Files gone, or no answer: the app's History row says so and offers a fix.
-                        log::info!("acting on a send from its notification: {err}");
-                        show_details(&handle, &id);
-                    }
-                });
-            }
-            (Some(Tap::Show(id)), Some(core)) => {
-                let row = core.history().into_iter().find(|row| row.id == id);
-                let handle = handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let shown = match row.and_then(|row| row.saved_to) {
-                        Some(path) => crate::reveal_in_folder(handle.clone(), path).await,
-                        None => Err(waft_core::CoreError::NotFound {
-                            what: "saved file".into(),
-                        }),
-                    };
-                    if let Err(err) = shown {
-                        log::info!("show from a notification: {err}");
-                        show_details(&handle, &id);
-                    }
-                });
-            }
-            (Some(Tap::Details(id) | Tap::Resend(id) | Tap::Show(id)), _) => {
-                show_details(&handle, &id);
-            }
-            // A plain tap, or a button from before the core started: the window has the answer.
-            (None | Some(Tap::Answer(..)), _) => crate::show_main(&handle),
-        }
+        let tap = tap.or_else(|| {
+            let contacts = core.get()?.contacts();
+            contacts
+                .iter()
+                .any(|c| shown == Some(notification_id(&format!("device:{}", c.id.0))))
+                .then_some(Tap::People)
+        });
+        dispatch(&handle, core.get(), tap);
     });
     if let Err(err) = result {
         log::warn!("notification actions unavailable: {err}");
+    }
+}
+
+fn dispatch(handle: &AppHandle, core: Option<&Arc<Core>>, tap: Option<Tap>) {
+    match (tap, core) {
+        (Some(Tap::Prompt(key)), _) => {
+            crate::external::offer_link(Some(handle), format!("waft://prompt#{key}"));
+            crate::show_main(handle);
+        }
+        (Some(Tap::People), _) => {
+            crate::external::offer_link(Some(handle), "waft://people".into());
+            crate::show_main(handle);
+        }
+        (Some(Tap::Answer(id, question, answer)), Some(core)) => {
+            // Answered in the app first, or the sender gave up: the window says what is left.
+            if let Err(err) = core.answer_question(&id, &question, answer) {
+                log::info!("an old notification changed nothing: {err}");
+                crate::show_main(handle);
+            } else if cfg!(mobile)
+                && matches!(answer, QuestionAnswer::Decline | QuestionAnswer::Undo)
+            {
+                // The phone opens Waft on a button tap. Keep this offer's
+                // five-second Undo in front, even with other sheets waiting.
+                crate::external::offer_link(Some(handle), format!("waft://prompt#offer:{}", id.0));
+            }
+        }
+        (Some(Tap::Resend(id)), Some(core)) => {
+            let (core, handle) = (core.clone(), handle.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = core.act_on_send(&id).await {
+                    // Files gone, or no answer: the app's History row says so and offers a fix.
+                    log::info!("acting on a send from its notification: {err}");
+                    show_details(&handle, &id);
+                }
+            });
+        }
+        (Some(Tap::Show(id)), Some(core)) => {
+            let row = core.history().into_iter().find(|row| row.id == id);
+            let handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let shown = match row.and_then(|row| row.saved_to) {
+                    Some(path) => crate::reveal_in_folder(handle.clone(), path).await,
+                    None => Err(waft_core::CoreError::NotFound {
+                        what: "saved file".into(),
+                    }),
+                };
+                if let Err(err) = shown {
+                    log::info!("show from a notification: {err}");
+                    show_details(&handle, &id);
+                }
+            });
+        }
+        (Some(Tap::Details(id) | Tap::Resend(id) | Tap::Show(id)), _) => {
+            show_details(handle, &id);
+        }
+        // A plain tap, or a button from before the core started: the window has the answer.
+        (None | Some(Tap::Answer(..)), _) => crate::show_main(handle),
     }
 }
 
@@ -112,8 +144,7 @@ fn show_details(app: &AppHandle, id: &TransferId) {
 }
 
 /// The buttons of `note`'s notification and the transfer it is filed under.
-/// Each names what it answers in its own action id: Android's plugin reports a
-/// tapped button without its notification. [`tap_of`] reads them back.
+/// Each action id names what it answers. [`tap_of`] reads them back.
 fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
     let answer = |action: &str, id: &TransferId, question: &QuestionId, title| {
         Action::builder(format!("{action}:{}:{}", question.0, id.0), title)
@@ -182,18 +213,18 @@ fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
 }
 
 /// Action types registered at once, one per slot.
+#[cfg(desktop)]
 const ACTION_SLOTS: usize = 16;
 
-/// The action types of the notifications shown, one slot each. iOS keeps
-/// only the set registered last, so every slot is registered each time; and a
-/// slot's id is reused only once its notification went, so a button always
-/// answers the transfer its own notification showed.
+/// Desktop action types. Reuse a slot only once its notification is gone.
+#[cfg(desktop)]
 #[derive(Default)]
 struct ActionSlots {
     types: Vec<Option<(TransferId, ActionType)>>,
     next: usize,
 }
 
+#[cfg(desktop)]
 impl ActionSlots {
     /// Registers `id`'s `actions` and returns their action type's id.
     fn register(
@@ -260,6 +291,7 @@ impl ActionSlots {
 /// One notification per transfer: declining or undoing its offer, its name
 /// question or its end replaces it in place. Never 1 to 3, the ids of Waft's
 /// own Android notifications, nor `i32::MIN`, which has no positive twin.
+#[cfg(desktop)]
 fn notification_id(key: &str) -> i32 {
     match key
         .bytes()
@@ -270,6 +302,7 @@ fn notification_id(key: &str) -> i32 {
     }
 }
 
+#[cfg(desktop)]
 fn pair_notification_id(id: &PairRequestId) -> i32 {
     notification_id(&format!("pair:{}", id.0))
 }
@@ -277,9 +310,13 @@ fn pair_notification_id(id: &PairRequestId) -> i32 {
 /// What `action_id` asks for. `None` for a plain tap, and for a button an
 /// older version showed, which named no question.
 fn tap_of(action_id: &str) -> Option<Tap> {
+    if action_id == "people" {
+        return Some(Tap::People);
+    }
     let (action, rest) = action_id.split_once(':')?;
     let id = || TransferId(rest.to_owned());
     let answer = match action {
+        "prompt" => return Some(Tap::Prompt(rest.into())),
         "resend" => return Some(Tap::Resend(id())),
         "show" => return Some(Tap::Show(id())),
         "details" => return Some(Tap::Details(id())),
@@ -295,29 +332,60 @@ fn tap_of(action_id: &str) -> Option<Tap> {
     Some(Tap::Answer(id, question, answer))
 }
 
-fn run_jobs(app: AppHandle, jobs: mpsc::Receiver<Notification>) {
+// Listen before the phone plugin loads. Only drain the queue once Core is
+// ready to recheck the exact question or read saved History.
+#[cfg(any(mobile, test))]
+static TAPS: OnceLock<tokio::sync::mpsc::UnboundedSender<String>> = OnceLock::new();
+
+#[cfg(any(mobile, test))]
+pub fn listen() -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = TAPS.set(tx);
+    rx
+}
+
+#[cfg(any(mobile, test))]
+pub fn tapped(action: String) {
+    if let Some(tx) = TAPS.get() {
+        let _ = tx.send(action);
+    }
+}
+
+#[cfg(mobile)]
+pub fn answer_mobile(
+    app: AppHandle,
+    core: Arc<Core>,
+    mut taps: tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    tauri::async_runtime::spawn(async move {
+        while let Some(action) = taps.recv().await {
+            dispatch(&app, Some(&core), tap_of(&action));
+        }
+    });
+}
+
+#[cfg(mobile)]
+fn run_jobs(_app: AppHandle, jobs: mpsc::Receiver<Notification>) {
     #[cfg(target_os = "android")]
-    {
-        use tauri_plugin_notification::{Channel, Importance};
-        // The plugin's default channel rings as an alarm; this one as a notification.
-        let channel = Channel::builder(ANDROID_CHANNEL, "Transfers and requests")
-            .importance(Importance::High)
-            .vibration(true)
-            .build();
-        if let Err(err) = app.notification().create_channel(channel) {
-            log::warn!("notification channel: {err}");
+    use crate::android as phone;
+    #[cfg(target_os = "ios")]
+    use crate::ios as phone;
+    for note in jobs {
+        if let Err(err) = phone::notification(mobile::notice(&note)) {
+            log::warn!("notification: {err}");
         }
     }
+}
+
+#[cfg(desktop)]
+fn run_jobs(app: AppHandle, jobs: mpsc::Receiver<Notification>) {
     let mut slots = ActionSlots::default();
     for note in jobs {
         show(&app, &mut slots, note);
     }
 }
 
-/// The channel core notifications use on Android.
-#[cfg(target_os = "android")]
-const ANDROID_CHANNEL: &str = "waft";
-
+#[cfg(desktop)]
 fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
     let notifications = app.notification();
     match &note {
@@ -326,12 +394,8 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
             let _ = notifications.remove_active(vec![notification_id(&id.0)]);
             return;
         }
-        // Every Android button opens the app, whose sheet offers Undo; shown
-        // here too, it would race the app coming up and stay behind.
-        #[cfg(target_os = "android")]
-        Notification::OfferDeclined { id, .. } => {
-            slots.free(id);
-            let _ = notifications.remove_active(vec![notification_id(&id.0)]);
+        Notification::MyDeviceClosed { id } => {
+            let _ = notifications.remove_active(vec![notification_id(&format!("device:{}", id.0))]);
             return;
         }
         Notification::PairClosed { id } => {
@@ -342,10 +406,6 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
     }
     let (title, body) = notification_text::text(&note);
     let mut builder = notifications.builder().title(title).body(body);
-    #[cfg(target_os = "android")]
-    {
-        builder = builder.icon("ic_stat_waft").channel_id(ANDROID_CHANNEL);
-    }
     match &note {
         Notification::IncomingOffer { id, .. }
         | Notification::OfferDeclined { id, .. }
@@ -359,6 +419,9 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         Notification::ReceiveConflict { id, .. } => {
             builder = builder.id(notification_id(&id.0)).ongoing();
         }
+        Notification::MyDeviceRequest { id, .. } => {
+            builder = builder.id(notification_id(&format!("device:{}", id.0)))
+        }
         Notification::PairRequest { id, .. } => builder = builder.id(pair_notification_id(id)),
         _ => {}
     }
@@ -371,8 +434,6 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
     if let Err(err) = builder.show() {
         eprintln!("waft: notification failed: {err}");
     }
-    #[cfg(target_os = "android")]
-    crate::android::show_titles_when_locked();
 }
 
 #[cfg(test)]
@@ -382,7 +443,7 @@ mod tests {
     /// What each of `note`'s buttons asks for, read back from its id alone.
     fn taps(note: &Notification) -> Vec<Tap> {
         let (_, actions) = buttons(note).unwrap();
-        // Android reports a button with `notification: null`.
+        // Buttons also work without the OS returning notification metadata.
         let done = |a: &Action| -> tauri_plugin_notification::ActionPerformed {
             serde_json::from_value(serde_json::json!({
                 "actionId": a.id(),
@@ -394,6 +455,27 @@ mod tests {
         (actions.iter())
             .map(|a| tap_of(done(a).action_id()).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn taps_wait_for_startup_in_order_and_are_consumed_once() {
+        let mut taps = listen();
+        tapped("accept:q1:a".into());
+        tapped("decline:q2:b".into());
+        for (id, q, answer) in [
+            ("a", "q1", QuestionAnswer::Accept),
+            ("b", "q2", QuestionAnswer::Decline),
+        ] {
+            assert_eq!(
+                tap_of(&taps.try_recv().unwrap()),
+                Some(Tap::Answer(
+                    TransferId(id.into()),
+                    QuestionId(q.into()),
+                    answer
+                ))
+            );
+        }
+        assert!(taps.try_recv().is_err());
     }
 
     #[test]

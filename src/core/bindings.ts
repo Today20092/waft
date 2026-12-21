@@ -1227,6 +1227,8 @@ dropFolder?: string | null } |
 { key: "pairRequest"; id: PairRequestId; name: string } | 
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
 { key: "pairClosed"; id: PairRequestId } | 
+/**  An existing contact wants to join My devices. Answer only in People. */
+{ key: "myDeviceRequest"; id: ContactId; name: string } | { key: "myDeviceClosed"; id: ContactId } | 
 /**
  *  `from` is `None` for a link or code, which doesn't say who shared it.
  *  Several from one contact or device share a notification: `alert` is the
@@ -1291,6 +1293,8 @@ dropFolder: string | null } |
 { key: "pairRequest"; id: PairRequestId; name: string } | 
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
 { key: "pairClosed"; id: PairRequestId } | 
+/**  An existing contact wants to join My devices. Answer only in People. */
+{ key: "myDeviceRequest"; id: ContactId; name: string } | { key: "myDeviceClosed"; id: ContactId } | 
 /**
  *  `from` is `None` for a link or code, which doesn't say who shared it.
  *  Several from one contact or device share a notification: `alert` is the

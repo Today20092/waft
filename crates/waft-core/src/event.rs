@@ -73,6 +73,7 @@ pub struct Questions {
 #[derive(Debug, Clone)]
 pub(crate) struct EventBus {
     tx: broadcast::Sender<CoreEvent>,
+    notifications: Option<tokio::sync::mpsc::UnboundedSender<crate::notify::Input>>,
     questions: Arc<Mutex<Questions>>,
 }
 
@@ -82,11 +83,35 @@ impl EventBus {
         let (tx, _) = broadcast::channel(256);
         Self {
             tx,
+            notifications: None,
             questions: Arc::default(),
         }
     }
 
+    /// Subscribe before cloning the bus. Progress can displace a finished
+    /// transfer from the UI broadcast, but must never cost it its alert.
+    pub(crate) fn notifications(
+        &mut self,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<crate::notify::Input> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.notifications = Some(tx);
+        rx
+    }
+
+    /// Keep changes of view in the same order as transfer ends. A watch
+    /// could skip a quick return to the app between two background spells.
+    pub(crate) fn in_view(&self, visible: bool) {
+        if let Some(tx) = &self.notifications {
+            let _ = tx.send(crate::notify::Input::InView(visible));
+        }
+    }
+
     pub(crate) fn emit(&self, event: CoreEvent) {
+        if let Some(tx) = &self.notifications
+            && let Some(input) = crate::notify::Input::from_event(&event)
+        {
+            let _ = tx.send(input);
+        }
         // No subscribers is fine: the UI may not be listening yet.
         let _ = self.tx.send(event);
     }

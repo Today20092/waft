@@ -11,8 +11,7 @@ use std::sync::{Mutex, Weak};
 use alerts::{Alerts, Batches, Key, Place, Question};
 use summary::summarize;
 pub use summary::{ContentKind, ContentSummary, TransferPeer};
-use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::watch;
+use tokio::sync::mpsc;
 
 use crate::Inner;
 use crate::event::CoreEvent;
@@ -39,10 +38,14 @@ pub(crate) fn running_summary(inner: &Inner) -> Option<RunningSummary> {
     let mut running = inner.transfers.statuses();
     running.retain(|t| t.outcome.is_none());
     let first = running.first()?;
-    let only = (running.len() == 1).then_some(first);
+    // Android requires a service notification even with alerts off. Keep
+    // its progress bar, but reserve personal details for All transfers.
+    let settings = inner.settings.get();
+    let only = (running.len() == 1 && settings.notifications && !settings.notify_attention_only)
+        .then_some(first);
     let mut peer = only.and_then(|t| peer_of(inner, &t.recipients));
     let mut content = only.map(|t| summarize(&t.items, &inner.transfers.folders(&t.id)));
-    if inner.settings.get().notify_private {
+    if settings.notify_private {
         peer.iter_mut().for_each(TransferPeer::hide);
         content.iter_mut().for_each(|c| c.names.clear());
     }
@@ -71,8 +74,6 @@ fn peer_of(inner: &Inner, recipients: &[Recipient]) -> Option<TransferPeer> {
 /// What the notifications need that no event carries.
 #[derive(Default)]
 pub(crate) struct AlertState {
-    /// The user is looking at Waft (`Core::set_in_view`).
-    pub(crate) in_view: watch::Sender<bool>,
     /// Sends already sent again, so an old notification doesn't repeat one.
     pub(crate) resent: Mutex<HashSet<TransferId>>,
 }
@@ -143,7 +144,25 @@ fn open_questions(inner: &Inner, senders: &HashMap<TransferId, TransferPeer>) ->
                 name: request.name,
             },
         });
-    offers.chain(conflicts).chain(pairs).collect()
+    let devices = inner
+        .contacts
+        .list()
+        .into_iter()
+        .filter(|c| !c.blocked && c.my_device_request == Some(crate::MyDeviceRequest::Received))
+        .map(|contact| Question {
+            key: Key::MyDevice(contact.id.clone()),
+            question: QuestionId::default(),
+            declined: false,
+            note: Notification::MyDeviceRequest {
+                id: contact.id,
+                name: contact.name,
+            },
+        });
+    offers
+        .chain(conflicts)
+        .chain(pairs)
+        .chain(devices)
+        .collect()
 }
 
 fn sender_of(inner: &Inner, offer: &IncomingOffer) -> TransferPeer {
@@ -153,12 +172,44 @@ fn sender_of(inner: &Inner, offer: &IncomingOffer) -> TransferPeer {
     }
 }
 
-pub(crate) async fn run_notifications(inner: Weak<Inner>) {
-    let Some((mut rx, mut in_view)) =
-        (inner.upgrade()).map(|i| (i.events.subscribe(), i.alerts.in_view.subscribe()))
-    else {
-        return;
-    };
+/// Only non-replayable moments and a signal to re-read current questions.
+/// No progress, snapshots, or large lists of contacts enter this queue.
+#[derive(Debug)]
+pub(crate) enum Input {
+    Reconcile,
+    InView(bool),
+    Offer(IncomingOffer),
+    Transfer(TransferEvent),
+}
+
+impl Input {
+    pub(crate) fn from_event(event: &CoreEvent) -> Option<Self> {
+        match event {
+            CoreEvent::Questions(_) | CoreEvent::Settings(_) | CoreEvent::Contacts(_) => {
+                Some(Self::Reconcile)
+            }
+            CoreEvent::IncomingOffer(offer) => Some(Self::Offer(offer.clone())),
+            CoreEvent::Transfer(t)
+                if matches!(
+                    t.change,
+                    TransferChange::Started { .. }
+                        | TransferChange::Finished { .. }
+                        | TransferChange::Recipient {
+                            recipient: Recipient::Link,
+                            state: RecipientState::Done
+                        }
+                ) =>
+            {
+                Some(Self::Transfer(t.clone()))
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(crate) async fn run_notifications(inner: Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Input>) {
+    // A phone starts the core with its window.
+    let mut looking = cfg!(any(target_os = "android", target_os = "ios"));
     // Direction, content and other side of each running transfer.
     let mut running: HashMap<TransferId, (Direction, ContentSummary, Option<TransferPeer>)> =
         HashMap::new();
@@ -166,19 +217,13 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
     let mut senders: HashMap<TransferId, TransferPeer> = HashMap::new();
     let mut alerts = Alerts::default();
     let mut batches = Batches::default();
-    loop {
-        let event = tokio::select! {
-            event = rx.recv() => match event {
-                Ok(event) => Some(event),
-                // Some were missed: check against the open questions whole.
-                Err(RecvError::Lagged(_)) => None,
-                Err(RecvError::Closed) => return,
-            },
-            Ok(()) = in_view.changed() => None,
-        };
+    let mut reconcile = false;
+    while let Some(event) = rx.recv().await {
         let Some(this) = inner.upgrade() else { return };
         let settings = this.settings.get();
-        let looking = *this.alerts.in_view.borrow();
+        if let Input::InView(visible) = event {
+            looking = visible;
+        }
         if looking {
             batches.seen();
         }
@@ -190,28 +235,19 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
             };
             this.platform.notify(note);
         };
+        let mut contact = None;
         let ended = match event {
             // The moment it asks, before a quick answer could take it away.
-            Some(CoreEvent::IncomingOffer(offer)) => {
+            Input::Offer(offer) => {
                 let from = sender_of(&this, &offer);
                 senders.entry(offer.id).or_insert(from);
                 None
             }
-            None | Some(CoreEvent::Questions(_) | CoreEvent::Settings(_)) => {
-                let place = if !settings.notifications {
-                    Place::AppOnly
-                } else if !looking {
-                    Place::Notified
-                } else if this.platform.can_close_notifications() {
-                    Place::AppOnly
-                } else {
-                    Place::AppOnlyKept
-                };
-                let open = open_questions(&this, &senders);
-                alerts.reconcile(open, place).into_iter().for_each(notify);
+            Input::Reconcile | Input::InView(_) => {
+                reconcile = true;
                 None
             }
-            Some(CoreEvent::Transfer(TransferEvent { id, change })) => match change {
+            Input::Transfer(TransferEvent { id, change }) => match change {
                 TransferChange::Started {
                     direction,
                     items,
@@ -246,6 +282,15 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                         let row = this.history.get(&id);
                         let action = (this.history.origin(&id)).and_then(|row| row.action());
                         let peer = sender.or(peer);
+                        if let Some([Recipient::Contact { id }]) =
+                            row.as_ref().map(|r| r.recipients.as_slice())
+                            && matches!(
+                                peer,
+                                Some(TransferPeer::Contact { .. } | TransferPeer::MyDevice { .. })
+                            )
+                        {
+                            contact = Some(id.clone());
+                        }
                         match direction {
                             Direction::Receive => receive_ended(row, id, peer, content, outcome),
                             Direction::Send => send_ended(row, action, id, peer, content, outcome),
@@ -254,36 +299,53 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                 }
                 _ => None,
             },
-            _ => None,
         };
+        // Questions are a live snapshot. Reading one on an old startup
+        // event can show a later question before its view change. Wait for
+        // the queue to catch up, but always withdraw an answered question
+        // before its result replaces it under the same notification ID.
+        if reconcile && (rx.is_empty() || ended.is_some()) {
+            let open = open_questions(&this, &senders);
+            reconcile = !rx.is_empty();
+            let place = if !settings.notifications
+                || (looking && this.platform.can_close_notifications())
+            {
+                Place::AppOnly
+            } else if looking || reconcile {
+                Place::AppOnlyKept
+            } else {
+                Place::Notified
+            };
+            alerts.reconcile(open, place).into_iter().for_each(notify);
+        }
         // In view, the screens say it.
         if let Some(note) = ended
             && settings.notifications
             && !looking
             && (!settings.notify_attention_only || alerts::needs_attention(&note))
         {
-            notify(grouped(&mut batches, note));
+            notify(grouped(&mut batches, contact.as_ref(), note));
         }
     }
 }
 
 /// `note` in the notification it shares with earlier ones, if any.
-fn grouped(batches: &mut Batches, mut note: Notification) -> Notification {
-    let (id, alert, direction, with, already_here, content) = match &mut note {
+fn grouped(
+    batches: &mut Batches,
+    with: Option<&crate::ContactId>,
+    mut note: Notification,
+) -> Notification {
+    let (id, alert, direction, already_here, content) = match &mut note {
         Notification::Received {
             id,
             alert,
-            from,
             content,
             already_here,
             ..
-        } => (id, alert, Direction::Receive, from, *already_here, content),
+        } => (id, alert, Direction::Receive, *already_here, content),
         Notification::Sent {
-            id,
-            alert,
-            to,
-            content,
-        } => (id, alert, Direction::Send, to, false, content),
+            id, alert, content, ..
+        } => (id, alert, Direction::Send, false, content),
         _ => return note,
     };
     (*alert, *content) = batches.add(id, direction, with, already_here, content.clone());
@@ -400,8 +462,6 @@ mod tests {
         let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
             .await
             .unwrap();
-        // Let the notification task subscribe.
-        tokio::time::sleep(Duration::from_millis(50)).await;
         (platform, core)
     }
 
@@ -714,6 +774,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn switching_views_before_the_first_poll_preserves_which_end_was_visible() {
+        let (platform, core) = start().await;
+        for (id, visible) in [("seen", true), ("away", false)] {
+            core.set_in_view(visible);
+            for event in [
+                started(id, Direction::Receive),
+                finished(id, TransferOutcome::Completed),
+            ] {
+                core.inner.transfers.emit(transfer(event));
+            }
+        }
+        core.set_in_view(true);
+        assert_shown(
+            &platform,
+            &[Notification::Received {
+                id: TransferId("away".into()),
+                alert: TransferId("away".into()),
+                saved: false,
+                from: None,
+                content: two_documents(),
+                already_here: false,
+            }],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_result_replaces_its_question_before_the_next_offer() {
+        let (platform, core) = start().await;
+        let events = &core.inner.events;
+        events.questions_change(|q| q.offers.push(offer("in")));
+        settled(&platform, 1).await;
+        for event in [
+            started("in", Direction::Receive),
+            finished("in", TransferOutcome::Completed),
+        ] {
+            core.inner.transfers.emit(transfer(event));
+        }
+        events.questions_change(|q| q.offers.push(offer("next")));
+        assert_shown(
+            &platform,
+            &[
+                incoming("in"),
+                closed("in"),
+                Notification::Received {
+                    id: TransferId("in".into()),
+                    alert: TransferId("in".into()),
+                    saved: false,
+                    from: None,
+                    content: two_documents(),
+                    already_here: false,
+                },
+                incoming("next"),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_held_delivery_notifies_once_but_a_cancelled_entry_stays_quiet() {
+        let (platform, core) = start().await;
+        for (id, outcome) in [
+            ("cancel", TransferOutcome::Cancelled),
+            ("sent", TransferOutcome::Completed),
+        ] {
+            core.inner.record_held_end(
+                crate::OutboxId(id.into()),
+                id.into(),
+                vec![crate::SendItem {
+                    name: "photo.jpg".into(),
+                    size: 10,
+                    files: None,
+                    source: crate::ItemSource::Path {
+                        path: "photo.jpg".into(),
+                    },
+                }],
+                Recipient::Contact {
+                    id: ContactId("peer".into()),
+                },
+                true,
+                outcome,
+            );
+        }
+        let id = TransferId("sent".into());
+        assert_shown(
+            &platform,
+            &[Notification::Sent {
+                id: id.clone(),
+                alert: id,
+                to: None,
+                content: ContentSummary {
+                    kind: ContentKind::Photo,
+                    count: 1,
+                    size: 10,
+                    names: vec!["photo.jpg".into()],
+                },
+            }],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_finish_survives_a_full_broadcast_before_the_first_poll() {
+        let (platform, core) = start().await;
+        let failed = TransferOutcome::Failed {
+            error: CoreError::Busy,
+        };
+        let events = &core.inner.events;
+        events.emit(started("cut", Direction::Receive));
+        events.emit(finished("cut", failed.clone()));
+        for _ in 0..300 {
+            events.emit(CoreEvent::Transfers(Vec::new()));
+        }
+        events.emit(finished("cut", failed));
+        assert_shown(
+            &platform,
+            &[Notification::TransferFailed {
+                id: TransferId("cut".into()),
+                error: Some(CoreError::Busy),
+                peer: None,
+                resend: false,
+            }],
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn missed_events_still_close_what_was_answered() {
         let (platform, core) = start().await;
         let events = &core.inner.events;
@@ -730,7 +917,7 @@ mod tests {
         )
         .await;
         // Answered, then more events than the channel holds, so the task
-        // misses the change itself.
+        // would miss the change itself on the UI broadcast.
         events.questions_change(|q| *q = Questions::default());
         for _ in 0..300 {
             events.emit(started("busy", Direction::Send));
@@ -848,6 +1035,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_my_device_request_waits_for_people_and_closes_when_blocked() {
+        let (platform, core) = start().await;
+        let id = ContactId("peer".into());
+        let mut contact = crate::Contact::new(id.clone(), "Laptop", crate::DeviceKind::Computer);
+        contact.my_device_request = Some(crate::MyDeviceRequest::Sent);
+        core.inner.contacts.upsert(contact.clone()).unwrap();
+        assert_shown(&platform, &[]).await;
+        contact.my_device_request = Some(crate::MyDeviceRequest::Received);
+        core.inner.contacts.upsert(contact).unwrap();
+        let ask = |name: &str| Notification::MyDeviceRequest {
+            id: id.clone(),
+            name: name.into(),
+        };
+        let close = Notification::MyDeviceClosed { id: id.clone() };
+        settled(&platform, 1).await;
+        core.inner.events.emit(CoreEvent::Contacts(core.contacts()));
+        core.set_in_view(true);
+        settled(&platform, 2).await;
+        patch(
+            &core,
+            crate::SettingsPatch {
+                notify_private: Some(true),
+                ..Default::default()
+            },
+        );
+        core.set_in_view(false);
+        settled(&platform, 3).await;
+        core.inner.contacts.set_blocked(&id, true).unwrap();
+        assert_shown(&platform, &[ask("Laptop"), close.clone(), ask(""), close]).await;
+    }
+
+    #[tokio::test]
     async fn a_failed_automatic_retry_alerts_nobody() {
         let (platform, core) = start().await;
         let id = TransferId("retry".into());
@@ -861,6 +1080,36 @@ mod tests {
         assert_shown(&platform, &[]).await;
         // It is in History all the same.
         assert_eq!(core.history().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_progress_bar_tracks_the_running_set_and_hides_details_when_quiet() {
+        let (_, core) = start().await;
+        let emit = |event| core.inner.transfers.emit(transfer(event));
+        emit(started("out", Direction::Send));
+        let single = core.running_summary().unwrap();
+        assert_eq!(single.content, Some(two_documents()));
+        emit(started("in", Direction::Receive));
+        let both = core.running_summary().unwrap();
+        assert_eq!(both.direction, None);
+        assert_eq!(both.content, None);
+        assert_eq!(both.total, 2 * single.total);
+        emit(finished("in", TransferOutcome::Cancelled));
+        assert_eq!(core.running_summary(), Some(single));
+        for notifications in [true, false] {
+            patch(
+                &core,
+                crate::SettingsPatch {
+                    notifications: Some(notifications),
+                    notify_attention_only: Some(notifications),
+                    ..Default::default()
+                },
+            );
+            let quiet = core.running_summary().unwrap();
+            assert_eq!((quiet.peer, quiet.content), (None, None));
+        }
+        emit(finished("out", TransferOutcome::Cancelled));
+        assert_eq!(core.running_summary(), None);
     }
 
     #[tokio::test]

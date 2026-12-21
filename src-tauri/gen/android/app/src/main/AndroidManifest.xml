@@ -79,6 +79,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".NotificationTapActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <service
             android:name=".PresenceService"
             android:exported="false"

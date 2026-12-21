@@ -29,6 +29,12 @@ class ActiveArgs: Decodable {
 }
 
 class WaftPlugin: Plugin, UIDocumentPickerDelegate {
+  private let notices = PhoneNotifications()
+
+  @objc public func updateNotification(_ invoke: Invoke) throws {
+    try notices.update(invoke)
+  }
+
   private var theme = "system"
   private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
   // What Rust last asked for: a transfer runs, so keep a background task.
@@ -44,6 +50,7 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   private var pathChange: DispatchWorkItem?
 
   override func load(webview: WKWebView) {
+    notices.start()
     deviceName = UIDevice.current.name
     tablet = UIDevice.current.userInterfaceIdiom == .pad
     // Edge to edge: the page pads itself with env(safe-area-inset-*)

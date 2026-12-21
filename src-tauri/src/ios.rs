@@ -98,6 +98,10 @@ pub fn ask_permission(
     call("askPermission", PermissionArgs { permission })
 }
 
+pub fn notification(notice: crate::notifications::mobile::Notice) -> waft_core::Result<()> {
+    call::<serde_json::Value>("updateNotification", notice).map(|_| ())
+}
+
 #[derive(Serialize)]
 struct ThemeArgs {
     theme: &'static str,
@@ -169,5 +173,14 @@ pub extern "C" fn waft_ios_foreground(active: bool) {
 pub extern "C" fn waft_ios_network_changed() {
     if let Some(core) = CORE.get().cloned() {
         tauri::async_runtime::spawn(async move { core.network_changed().await });
+    }
+}
+
+/// The Swift delegate passes a UTF-8 string for the duration of this call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn waft_ios_notification(action: *const std::ffi::c_char) {
+    // SAFETY: Swift's withCString keeps the nul-terminated string alive here.
+    if let Ok(action) = unsafe { std::ffi::CStr::from_ptr(action) }.to_str() {
+        crate::notifications::tapped(action.to_owned());
     }
 }

@@ -64,10 +64,13 @@ object Push {
   /** One at a time, so an off then on can't delete the token the on just registered. */
   private val worker = Executors.newSingleThreadExecutor()
 
-  /** Wake by push turned on (registers, refreshing the token each start) or off (unregisters). */
+  fun notifications(context: Context) = prefs(context).getBoolean("notifications", true)
+
   @Synchronized
-  fun setEnabled(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean("enabled", enabled).putBoolean("synced", false).apply()
+  fun setEnabled(context: Context, enabled: Boolean, notifications: Boolean) {
+    prefs(context).edit().putBoolean("notifications", notifications)
+      .putBoolean("enabled", enabled).putBoolean("synced", false).apply()
+    if (!enabled || !notifications) NotificationManagerCompat.from(context).cancel(WakeService.NOTIFICATION_ID)
     sync(context)
   }
 
@@ -186,7 +189,7 @@ class WakeService : FirebaseMessagingService() {
   override fun onNewToken(token: String) = Push.tokenChanged(this)
 
   override fun onMessageReceived(message: RemoteMessage) {
-    if (message.data["wake"] == null) return
+    if (message.data["wake"] == null || !Push.enabled(this)) return
     if (!coreRunning) return showWaiting()
     WakeWindow.hold(this)
     // False also before the core has started, or when Android refused the background service:
@@ -198,6 +201,8 @@ class WakeService : FirebaseMessagingService() {
   }
 
   private fun showWaiting() {
+    val permission = NotificationManagerCompat.from(this).areNotificationsEnabled()
+    if (!showWaiting(Push.enabled(this), Push.notifications(this), permission, PhoneNotifications.visible)) return
     if (Build.VERSION.SDK_INT >= 26) {
       val channel = NotificationChannel(CHANNEL, "Waiting for you", NotificationManager.IMPORTANCE_HIGH)
       getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -207,6 +212,7 @@ class WakeService : FirebaseMessagingService() {
       .setContentTitle("Something is waiting for you")
       .setContentText("Open Waft to receive it.")
       .setContentIntent(PresenceService.openApp(this))
+      .setOnlyAlertOnce(true)
       .setAutoCancel(true)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .build()
