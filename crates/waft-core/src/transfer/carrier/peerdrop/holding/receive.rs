@@ -168,7 +168,7 @@ impl Inner {
             withdrawn.insert(transfer.clone(), (delivered, Instant::now()));
             inner.history.forget(transfer);
         };
-        let (answer, offer, guard) = (&answer, &offer, &guard);
+        let (answer, offer, guard, same) = (&answer, &offer, &guard, same.as_deref());
         let carry = |sink: crate::transfer::OfferAnswer, cancel: watch::Receiver<bool>| async move {
             // Recheck even after Accept: the sync can win while the
             // question and its answer are both ready.
@@ -191,6 +191,19 @@ impl Inner {
             };
             let sink = inner.sender_sink(Some(&contact), sink, false).await;
             let leg = |report: Reporter| async move {
+                // The same send is arriving from its sender: the holder asks
+                // again later, and hears then that it is here.
+                let saving = match same {
+                    Some(key) => match ledger.save_copy(key) {
+                        Some(saving) => Some(saving),
+                        None => {
+                            inner.history.forget(transfer);
+                            refuse(DeclineReason::Busy);
+                            return Err(End::Cancelled);
+                        }
+                    },
+                    None => None,
+                };
                 let place = inner
                     .place(&sink, &offer.peer, &offer.delivery_id, plain.len(), false)
                     .await?;
@@ -219,6 +232,7 @@ impl Inner {
                     inner.sync_save(copy.got_direct()?).await;
                 }
                 inner.sync_save(guard.got_held(target)?).await;
+                drop(saving);
                 received(true);
                 Ok(End::Done)
             };

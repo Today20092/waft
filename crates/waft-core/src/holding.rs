@@ -148,8 +148,13 @@ impl Inner {
     async fn on_hold_cancel(&self, from: &str, root: &str, for_device: &str) -> HoldReply {
         if let Some(held) = self.held.find_from(root, for_device, from) {
             self.held.mark_cancelled(root, for_device);
-            let _ = self.held.end(Which::For(root, for_device), None).await;
+            // First, so the other copies go even when this one can't yet.
             self.held.tell_copies(&held);
+            if let Err(e) = self.held.end(Which::For(root, for_device), None).await {
+                self.held.wake.notify_one();
+                log::warn!("a cancelled held send wasn't dropped: {e}");
+                return HoldReply::Refused;
+            }
         }
         HoldReply::Done
     }
@@ -178,12 +183,20 @@ impl Inner {
             // the sender can't close the send on the other holder's word, so
             // this holder tells it the end.
             let last = outcome.is_last();
-            let tell = last && self.held.take_copy_notice(&root, &for_device); // The sender settles "delivered" only on the recipient's receipt (#321).
-            let _ = if tell && outcome == HeldOutcome::Delivered {
+            let tell = last && self.held.has_copy_notice(&root, &for_device);
+            // The sender settles "delivered" only on the recipient's receipt (#321).
+            let ended = if tell && outcome == HeldOutcome::Delivered {
                 self.held.end_delivered(which, receipt.clone()).await
             } else {
                 self.held.end(which, tell.then_some(outcome)).await
             };
+            if let Err(e) = ended {
+                log::warn!("a held copy that ended wasn't dropped: {e}");
+                return HoldReply::Refused;
+            }
+            if tell {
+                self.held.take_copy_notice(&root, &for_device);
+            }
         }
         if self.settle_held(holder, &root, &for_device, outcome, receipt) {
             HoldReply::Done

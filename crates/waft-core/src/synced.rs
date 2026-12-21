@@ -667,7 +667,7 @@ impl Inner {
     ) -> Option<Contact> {
         let id = ContactId(peer.to_string());
         let contact = introduce(&self.contacts.list(), &id, &profile.name, profile.kind)?;
-        self.contacts.upsert(contact).ok()?;
+        self.contacts.add_new(contact).ok()?;
         self.nearby.forget(&id.0);
         self.sync_contact(&id);
         self.contacts.get(&id)

@@ -159,6 +159,8 @@ impl Drop for Receiving<'_> {
                 receiving.remove(&self.key);
             }
         }
+        drop(receiving);
+        self.of.changed.notify_waiters();
     }
 }
 
@@ -381,6 +383,38 @@ impl HeldReceives {
         Ok(self.guard(key))
     }
 
+    /// Marks the held copy of the send at `key` as being saved. `None` while
+    /// the direct one is: only one of them is saved.
+    pub(crate) fn save_copy(&self, key: &str) -> Option<Receiving<'_>> {
+        let mut receiving = lock(&self.receiving);
+        if receiving.contains_key(&format!("direct {key}")) {
+            return None;
+        }
+        let copy = format!("copy {key}");
+        *receiving.entry(copy.clone()).or_default() += 1;
+        Some(self.guard(&copy))
+    }
+
+    /// Marks the direct send at `key` as being saved, once a held copy that is
+    /// being saved has ended. `None` when that one, or an earlier one, arrived.
+    pub(crate) async fn save_direct(&self, key: &str) -> Option<Receiving<'_>> {
+        loop {
+            let changed = self.changed.notified();
+            {
+                let mut receiving = lock(&self.receiving);
+                if self.confirmed(key) {
+                    return None;
+                }
+                if !receiving.contains_key(&format!("copy {key}")) {
+                    let direct = format!("direct {key}");
+                    *receiving.entry(direct.clone()).or_default() += 1;
+                    return Some(self.guard(&direct));
+                }
+            }
+            changed.await;
+        }
+    }
+
     /// Marks the direct send at `key` as being asked about or received now.
     pub(crate) fn mark(&self, key: &str) -> Receiving<'_> {
         *lock(&self.receiving).entry(key.to_owned()).or_default() += 1;
@@ -412,6 +446,36 @@ mod tests {
         assert!(until >= now + 67 * day);
         r.prune(until);
         assert!(!r.declined("sender", "attempt"));
+    }
+
+    #[tokio::test]
+    async fn a_held_copy_and_the_direct_send_are_not_both_saved() {
+        let r = HeldReceives::load(Arc::new(MemoryStorage::default()));
+        let direct = r.save_direct("send").await.unwrap();
+        assert!(r.save_copy("send").is_none(), "the direct one is saved now");
+        drop(direct);
+
+        let copy = r.save_copy("send").unwrap();
+        let mut direct = std::pin::pin!(r.save_direct("send"));
+        tokio::select! {
+            biased;
+            _ = &mut direct => panic!("didn't wait"),
+            () = std::future::ready(()) => {}
+        }
+        drop(copy);
+        // The copy was cut off: the direct one is still needed.
+        drop(direct.await.unwrap());
+
+        let copy = r.save_copy("send").unwrap();
+        let mut direct = std::pin::pin!(r.save_direct("send"));
+        tokio::select! {
+            biased;
+            _ = &mut direct => panic!("didn't wait"),
+            () = std::future::ready(()) => {}
+        }
+        r.mark("send").got_direct().unwrap();
+        drop(copy);
+        assert!(direct.await.is_none(), "the copy arrived");
     }
 
     #[test]
