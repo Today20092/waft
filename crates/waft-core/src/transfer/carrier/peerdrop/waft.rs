@@ -39,15 +39,19 @@ pub(crate) const X_WAFT_TAKEN: &str = "x-waft-taken";
 /// The open experiment that names the Drop folder a delivery comes from, so
 /// the receiver can keep taking its files (`docs/protocol/x-drop-folder.md`).
 pub(crate) const X_DROP_FOLDER: &str = "x-drop-folder";
+/// A retry keeps the PeerDrop delivery id for deduplication. Only its
+/// own standby shares the answer to this attempt.
+const X_WAFT_ATTEMPT: &str = "x-waft-attempt";
 /// What a Waft device lists in its `hello`: these, My devices' (#646) and
 /// holding's (#647).
-pub(crate) const WAFT_EXPERIMENTS: [&str; 16] = {
+pub(crate) const WAFT_EXPERIMENTS: [&str; 17] = {
     use crate::holding::x_hold::KINDS as HOLD;
     use crate::my_devices::x_waft::KINDS;
     [
         crate::waft_profile::X_WAFT_PROFILE,
         X_TEXT,
         X_WAFT_TAKEN,
+        X_WAFT_ATTEMPT,
         X_DROP_FOLDER,
         KINDS[0],
         KINDS[1],
@@ -143,6 +147,7 @@ pub(super) fn request_token(recipient: &Recipient) -> Option<peerdrop::token::Se
 /// What one connection was told of its deliveries before their offers.
 #[derive(Default)]
 pub(super) struct Told {
+    pub attempts: HashMap<String, String>,
     /// The words of texts, by delivery and item.
     pub texts: HashMap<String, HashMap<String, String>>,
     /// The Drop folder each delivery comes from.
@@ -152,7 +157,7 @@ pub(super) struct Told {
 }
 
 impl Told {
-    /// Answers `x-text` and `x-waft-taken`; `None` for anything else.
+    /// Answers delivery extensions, or `None` for an unknown or invalid request.
     pub(super) fn hear(&mut self, kind: &str, body: &Map<String, Value>) -> Option<()> {
         match kind {
             X_TEXT => {
@@ -168,6 +173,14 @@ impl Told {
                     return None;
                 }
                 self.folders.insert(delivery, tag);
+            }
+            X_WAFT_ATTEMPT => {
+                let delivery = body.get("delivery_id")?.as_str()?;
+                let attempt = body.get("attempt")?.as_str()?;
+                if self.attempts.len() >= KEPT && !self.attempts.contains_key(delivery) {
+                    return None;
+                }
+                self.attempts.insert(delivery.into(), attempt.into());
             }
             X_WAFT_TAKEN => {
                 let delivery = body.get("delivery_id")?.as_str()?.to_owned();
@@ -307,6 +320,19 @@ impl Inner {
                     .extension(X_DROP_FOLDER, folder_body(&delivery, tag));
                 if let Err(e) = told.await {
                     log::debug!("a Drop folder's send went without its name: {e}");
+                }
+            }
+            if delivery != id.0 && link.session.negotiated().has(X_WAFT_ATTEMPT) {
+                let mut body = delivery_body(&delivery);
+                body.insert("attempt".into(), id.0.clone().into());
+                if !matches!(
+                    link.session.extension(X_WAFT_ATTEMPT, body).await,
+                    Ok(Some(_))
+                ) {
+                    link.done();
+                    return Err(End::Unreachable(CoreError::network(
+                        "the device missed the attempt id",
+                    )));
                 }
             }
             let canceller = Canceller::default();

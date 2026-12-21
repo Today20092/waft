@@ -6920,9 +6920,7 @@ async fn restart_after_decline_drops_the_queued_offer_even_with_history_cleared(
 
 /// The holder can notice the sender went away before the sender restarts
 /// and tells it to cancel. The recipient must still remember their answer.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_standby_cannot_offer_a_declined_send_while_the_sender_is_down() {
-    let (a, h, r, _) = missed_decline(false).await;
+async fn standby_after_decline(a: Device, h: Device, r: Device) {
     let r = r.restart().await;
     a.core.shutdown().await;
     h.until(|core| core.inner.held.list().is_empty() || !r.core.questions().offers.is_empty())
@@ -6934,6 +6932,87 @@ async fn a_standby_cannot_offer_a_declined_send_while_the_sender_is_down() {
     assert_eq!(r.core.history().len(), 1);
     h.core.shutdown().await;
     r.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standby_cannot_offer_a_declined_send_while_the_sender_is_down() {
+    let (a, h, r, _) = missed_decline(false).await;
+    standby_after_decline(a, h, r).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_decline_stops_the_standby_while_the_sender_is_down() {
+    // The direct attempt has a different id from the queued delivery.
+    let (a, h, r, _) = missed_decline(true).await;
+    standby_after_decline(a, h, r).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_again_after_decline_keeps_its_own_standby() {
+    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+    let first = a
+        .core
+        .send(
+            vec![a.file("again.txt", b"another try")],
+            vec![Recipient::Contact { id: r.id() }],
+        )
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let offer = r.offered().await;
+    a.until(|core| {
+        core.outbox()
+            .iter()
+            .any(|e| matches!(e.state, OutboxState::Held { .. }))
+    })
+    .await;
+    r.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.finished(&first).await, TransferOutcome::Declined);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    let second = a.core.resend(&first, None).await.unwrap().transfer.unwrap();
+    let prompt = r.offered().await;
+    a.until(|core| {
+        core.outbox().iter().any(|e| {
+            e.alongside.as_ref() == Some(&second) && matches!(e.state, OutboxState::Held { .. })
+        })
+    })
+    .await;
+    assert_eq!(
+        a.core.inner.history.delivery(&second),
+        Some(first.0.clone())
+    );
+    a.core.shutdown().await;
+    h.until(|core| {
+        core.inner.held.list().is_empty()
+            || r.core.questions().offers.iter().any(|o| o.id != prompt.id)
+    })
+    .await;
+    let copy = r
+        .core
+        .questions()
+        .offers
+        .into_iter()
+        .find(|o| o.id != prompt.id)
+        .expect("the previous decline discarded the new standby");
+    r.core.respond_to_offer(&copy.id, true).unwrap();
+    assert_eq!(r.finished(&copy.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("again.txt"), b"another try");
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    h.core.shutdown().await;
+    r.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn later_declines_never_displace_an_outstanding_standby() {
+    let (a, h, r, _) = missed_decline(false).await;
+    for i in 0..500 {
+        r.core
+            .inner
+            .held_receives
+            .declined_direct(&a.id().0, &format!("other-{i}"));
+    }
+    standby_after_decline(a, h, r).await;
 }
 
 /// A v0.9 holder would offer a copy kept beside an open prompt at once,
@@ -11861,9 +11940,17 @@ async fn a_recipients_own_holder_coming_online_takes_a_waiting_send_at_once() {
     make_mine(&r, &rh).await;
     pair(&mut a, &rh).await;
     let (r_id, rh_id) = (r.id(), rh.id());
-    let lists_rh = |c: &Contact| c.devices.iter().any(|d| d.id == rh_id && d.holds);
-    a.until(|core| contact_of(core, &r_id).is_some_and(|c| lists_rh(&c)))
-        .await;
+    // Both are Contacts, so the sender needs each to list the other.
+    // Desk's list may arrive after the recipient's.
+    a.until(|core| {
+        contact_of(core, &r_id).is_some_and(|c| {
+            core.inner
+                .person_devices(&c)
+                .iter()
+                .any(|d| d.id == rh_id && d.holds)
+        })
+    })
+    .await;
     rh.core.shutdown().await;
     seen_offline(&a, &rh_id).await;
     r.core.shutdown().await;

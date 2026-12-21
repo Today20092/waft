@@ -1062,6 +1062,7 @@ impl Host for Serving {
         drop(receiving);
         let mut told = lock(&self.told);
         let heard = Heard {
+            attempt: told.attempts.remove(&offer.delivery_id),
             texts: (told.texts.remove(&offer.delivery_id)).unwrap_or_default(),
             folder: told.folders.remove(&offer.delivery_id),
             told: self.told.clone(),
@@ -1133,6 +1134,8 @@ fn is_custom_transport(conn: &Connection) -> bool {
 
 /// What a receive heard beside its offer.
 struct Heard {
+    /// An offer with its own standby, distinct from a previous attempt.
+    attempt: Option<String>,
     /// The words of its texts, by item id.
     texts: HashMap<String, String>,
     /// The Drop folder it comes from, by its sender's word.
@@ -1319,8 +1322,11 @@ impl Inner {
             let sink = match sink {
                 Ok(sink) => sink,
                 Err(declined) => {
-                    if declined && let Some(direct) = same_guard {
-                        direct.declined_direct();
+                    if declined && same_guard.is_some() {
+                        let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
+                        inner
+                            .held_receives
+                            .declined_direct(&offer.conn.remote_id().to_string(), attempt);
                     }
                     // Another of my person's devices took it (#309): no row here.
                     if lock(told).taken.contains(&offer.delivery_id) {

@@ -1712,14 +1712,13 @@ impl Inner {
         // shortcut: reads the files again, as the direct offer's content isn't
         // kept where this can reach it; share it if sealing big sends shows.
         let mut plain = self.import(&entry.items).await?;
-        plain.delivery = entry
-            .alongside
-            .as_ref()
-            .map(|t| self.history.delivery(t).unwrap_or_else(|| t.0.clone()));
+        plain.delivery = Some(entry.delivery().to_owned());
         let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
             .chain(also.iter().copied())
             .collect();
-        let content = self.seal_copy(&plain, &sealed_for, true).await?;
+        let content = self
+            .seal_copy(&plain, &sealed_for, entry.alongside.as_ref())
+            .await?;
         let id = &entry.id;
         if !(self.outbox).set_copying(id, Self::copying(holder, name, content.total)) {
             return Ok(());
