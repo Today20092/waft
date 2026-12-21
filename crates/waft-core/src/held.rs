@@ -266,12 +266,12 @@ impl HeldStore {
         lock(&self.items).iter().map(|r| r.send.size).sum()
     }
 
-    /// Its sender cancelled `id` for `for_device`.
+    /// A cancellation or expiry withdrew this offer without delivery.
     pub(crate) fn mark_cancelled(&self, id: &str, for_device: &str) {
         lock(&self.cancelled).insert((id.to_owned(), for_device.to_owned()));
     }
 
-    /// Whether its sender cancelled `id`, forgetting it once asked.
+    /// Whether the offer was withdrawn without delivery, forgetting it once asked.
     pub(crate) fn take_cancelled(&self, id: &str, for_device: &str) -> bool {
         lock(&self.cancelled).remove(&(id.to_owned(), for_device.to_owned()))
     }
@@ -695,7 +695,15 @@ impl HeldStore {
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
             Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
             Which::MyDevices => self.remove(|h| h.group == HeldFor::MyDevices),
-            Which::ExpiredBy(now) => self.remove(|h| h.expires_at_ms <= now),
+            Which::ExpiredBy(now) => self.remove(|h| {
+                let expired = h.expires_at_ms <= now;
+                if expired {
+                    // Mark before removal wakes an open offer. Expiry
+                    // withdraws the question without claiming delivery.
+                    self.mark_cancelled(&h.id, &h.for_device);
+                }
+                expired
+            }),
         }?;
         if sends.is_empty() {
             return Ok(sends);

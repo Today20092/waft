@@ -448,6 +448,8 @@ pub(crate) struct Transfers {
     /// Held offers their holder withdrew, whether another delivered the send,
     /// and when; kept for [`WITHDRAWN_KEEP`].
     withdrawn: Mutex<HashMap<TransferId, (bool, n0_future::time::Instant)>>,
+    /// A retry can meet a device that learned another member saved it.
+    taken: tokio::sync::broadcast::Sender<(EndpointId, String)>,
     /// Sends the Outbox started: one that fails is tried again by itself, so
     /// nobody is alerted.
     pub(crate) retried: Mutex<HashSet<TransferId>>,
@@ -556,6 +558,7 @@ impl Transfers {
             running: Mutex::new(HashMap::new()),
             outbox_awake: Default::default(),
             withdrawn: Mutex::default(),
+            taken: tokio::sync::broadcast::channel(16).0,
             retried: Mutex::default(),
             statuses: Mutex::new(Vec::new()),
             folders: Mutex::default(),

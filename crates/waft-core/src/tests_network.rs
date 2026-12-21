@@ -6870,21 +6870,115 @@ async fn holder_copy_after_direct_save_and_restart_is_not_offered_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_upgrade_keeps_a_local_decline_for_a_shared_standby() {
+    check_old_decline(true).await;
+    check_old_decline(false).await;
+}
+
+async fn check_old_decline(shared: bool) {
+    let (mut a, r) = paired().await;
+    make_mine(&a, &r).await;
+    r.core
+        .patch_settings(SettingsPatch {
+            auto_accept_from_my_devices: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let h = Device::start("Holder").await;
+    pair(&mut a, &h).await;
+    let target = net::parse_id(&r.id().0).unwrap();
+    let attempt = TransferId::random();
+    let inner = &a.core.inner;
+    let plain = inner
+        .import(&[a.file("upgrade.txt", b"upgrade")])
+        .await
+        .unwrap();
+    let mut recipients = vec![target];
+    if shared {
+        recipients.push(net::parse_id(&h.id().0).unwrap());
+    }
+    let content = inner
+        .seal_copy(&plain, &recipients, Some(&attempt))
+        .await
+        .unwrap();
+    keep_for_offer(&a, &h, &r, &content).await;
+    r.core.shutdown().await;
+    let legacy = iroh_blobs::Hash::new(format!("{} {}", a.id().0, attempt.0));
+    crate::platform::save_json(r.storage.as_ref(), "held_declined", &[legacy]).unwrap();
+    let r = r.restart().await;
+    let store = &h.core.inner.held;
+    assert!(store.set_standby(&content.root.to_string(), &r.id().0, &a.id().0, false));
+    store.wake.notify_one();
+    h.until(|_| store.list().is_empty() || !r.core.questions().offers.is_empty())
+        .await;
+    assert_eq!(
+        r.core.questions().offers.is_empty(),
+        shared,
+        "only a shared standby inherits the old decline"
+    );
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_expired_offer_never_reports_delivery() {
+    let (mut a, r) = paired().await;
+    let h = Device::start("Holder").await;
+    pair(&mut a, &h).await;
+    let target = net::parse_id(&r.id().0).unwrap();
+    let inner = &a.core.inner;
+    let plain = inner
+        .import(&[a.file("expired.txt", b"expired")])
+        .await
+        .unwrap();
+    let content = inner.seal_content(&plain, &[target]).await.unwrap();
+    keep_for_offer(&a, &h, &r, &content).await;
+    let store = &h.core.inner.held;
+    assert!(store.set_standby(&content.root.to_string(), &r.id().0, &a.id().0, false));
+    store.wake.notify_one();
+    let offer = r.asked().await;
+    h.core.inner.held.expire(u64::MAX).await;
+    r.until(|c| c.questions().offers.iter().all(|o| o.id != offer.id))
+        .await;
+    let late = r.core.respond_to_offer(&offer.id, true).unwrap_err();
+    assert!(late.to_string().contains("taken or withdrawn"), "{late}");
+    assert_eq!(received(&r), 0);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_after_decline_on_tablet_and_phone_restart_is_not_offered_again() {
-    answer_on_tablet(false, false).await;
+    answer_on_tablet(TabletAnswer::Decline).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_after_accept_on_tablet_is_not_saved_on_phone() {
-    answer_on_tablet(true, false).await;
+    answer_on_tablet(TabletAnswer::Save).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_late_decline_withdraws_the_open_prompt() {
-    answer_on_tablet(false, true).await;
+    answer_on_tablet(TabletAnswer::LateDecline).await;
 }
 
-async fn answer_on_tablet(accept: bool, late: bool) {
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_direct_retry_after_a_synced_save_settles_without_saving_twice() {
+    answer_on_tablet(TabletAnswer::LostAck).await;
+}
+
+enum TabletAnswer {
+    Save,
+    Decline,
+    LateDecline,
+    LostAck,
+}
+
+async fn answer_on_tablet(answer: TabletAnswer) {
+    let accept = matches!(answer, TabletAnswer::Save | TabletAnswer::LostAck);
+    let late = matches!(answer, TabletAnswer::LateDecline);
     let (mut a, h, mut phone) = right_away_holder_and_online_contact().await;
     let mut tablet = Device::start("Tablet").await;
     pair(&mut phone, &tablet).await;
@@ -6911,6 +7005,9 @@ async fn answer_on_tablet(accept: bool, late: bool) {
         .outbox
         .stop_delivery
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    if matches!(answer, TabletAnswer::LostAck) {
+        a.storage = Arc::new(a.storage.snapshot());
+    }
     if late {
         phone.core.shutdown().await;
     }
@@ -6950,6 +7047,21 @@ async fn answer_on_tablet(accept: bool, late: bool) {
         phone.core.questions().offers.is_empty(),
         "asked again after answering elsewhere"
     );
+    if matches!(answer, TabletAnswer::LostAck) {
+        // The sender remembers the hand-off, but missed the tablet's save.
+        let a = a.restart().await;
+        a.until(|c| {
+            !phone.core.questions().offers.is_empty()
+                || (c.outbox().is_empty() && !c.history().is_empty())
+        })
+        .await;
+        assert!(
+            phone.core.questions().offers.is_empty(),
+            "the direct retry asked again"
+        );
+        assert_eq!(a.core.history()[0].outcome, TransferOutcome::Completed);
+        a.core.shutdown().await;
+    }
     // An interrupted direct question can have its own row after restart.
     assert!(
         phone
@@ -7029,12 +7141,21 @@ async fn holder_copy_after_declining_the_first_holder_is_not_offered_again() {
         ));
         store.wake.notify_one();
     };
+    // An upgraded holder knows only its own short expiry. Its independent
+    // sibling may relay on day 29, even if this is the only refusal.
+    let now = history::now_ms();
+    let day = 86_400_000;
+    h.core
+        .inner
+        .held
+        .set_deadline(&h.core.inner.held.list()[0], now + day);
     release(&h);
     let offer = r.asked().await;
     r.core.respond_to_offer(&offer.id, false).unwrap();
     assert_eq!(r.finished(&offer.id).await, TransferOutcome::Declined);
     h.until(|c| c.inner.held.list().is_empty()).await;
     let r = r.restart().await;
+    r.core.inner.held_receives.prune(now + 39 * day);
     release(&second);
     second
         .until(|c| c.inner.held.list().is_empty() || !r.core.questions().offers.is_empty())
@@ -7157,8 +7278,9 @@ async fn holder_copy_refusal_extends_an_earlier_decline() {
     let copy = &store.list()[0];
     let attempt = format!("held {}", copy.id);
     let answers = &r.core.inner.held_receives;
+    let key = iroh_blobs::Hash::new(format!("{} {attempt}", a.id().0));
     answers
-        .remember_decline(&a.id().0, &attempt, Some(history::now_ms() + 86_400_000))
+        .merge_answers(&[(key, history::now_ms() + 86_400_000)], &[])
         .unwrap();
     let before = answers.declines()[0].1;
     assert!(store.set_standby(&copy.id, &copy.for_device, &a.id().0, false));
@@ -7383,7 +7505,7 @@ async fn later_declines_never_displace_an_outstanding_standby() {
         r.core
             .inner
             .held_receives
-            .remember_decline(&a.id().0, &format!("other-{i}"), None)
+            .remember_decline(&a.id().0, &format!("other-{i}"))
             .unwrap();
     }
     standby_after_decline(a, h, r).await;

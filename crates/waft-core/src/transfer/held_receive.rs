@@ -2,7 +2,7 @@
 //! receiving now, so a send kept twice (ADR 0013, decision 7), or asked for
 //! directly and held beside it, is taken once.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use iroh_blobs::Hash;
@@ -18,12 +18,10 @@ const DIRECT: &str = "held_direct";
 const ELSEWHERE: &str = "held_elsewhere";
 pub(crate) const SKEW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
-// A legacy holder can relay once just before its deadline, without
-// passing that date on (ADR 0013). Allow one more full hold and clock skew.
-fn forget_at(now: u64, deadline: Option<u64>) -> u64 {
-    let limit = crate::held::hold_limit(now);
-    let end = deadline.unwrap_or(limit).clamp(now, limit);
-    crate::held::hold_limit(end).saturating_add(SKEW_MS)
+// An upgraded holder can report only its own, shorter expiry. Another
+// holder can still relay on day 29 without passing on the original date.
+fn forget_at(now: u64) -> u64 {
+    crate::held::hold_limit(crate::held::hold_limit(now)).saturating_add(SKEW_MS)
 }
 
 // A send to a person races their devices. A send to my own devices has
@@ -42,6 +40,9 @@ pub(crate) type Answer = (Hash, u64);
 struct Book {
     written_ms: u64,
     entries: Answers,
+    // Only this device's pre-sync declines can answer a legacy standby.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    legacy: BTreeSet<Hash>,
     #[serde(skip)]
     dirty: bool,
 }
@@ -62,7 +63,7 @@ impl Book {
             Some(Saved::Book(saved)) => book = saved,
             Some(Saved::Dated(entries)) => {
                 for (key, until) in entries {
-                    book.entries.insert(key, until.max(forget_at(now, None)));
+                    book.entries.insert(key, until.max(forget_at(now)));
                 }
                 book.dirty = true;
             }
@@ -77,7 +78,10 @@ impl Book {
                     } else {
                         continue;
                     };
-                    book.entries.insert(hash, forget_at(now, None));
+                    if name == DECLINED {
+                        book.legacy.insert(hash);
+                    }
+                    book.entries.insert(hash, forget_at(now));
                 }
                 book.dirty = true;
             }
@@ -87,7 +91,7 @@ impl Book {
 
     fn merge(&mut self, answers: &[Answer], now: u64) {
         for &(key, until) in answers {
-            let until = until.min(forget_at(now, None));
+            let until = until.min(forget_at(now));
             if until > now && self.entries.get(&key).is_none_or(|old| until > *old) {
                 self.entries.insert(key, until);
                 self.dirty = true;
@@ -156,13 +160,12 @@ impl Receiving<'_> {
             &self.of.received,
             RECEIVED,
             received_key(&self.key, for_device),
-            None,
         )
     }
 
     pub(crate) fn got_direct(&self) -> CoreResult<Answer> {
         self.of
-            .record(&self.of.direct, DIRECT, Hash::new(&self.key), None)
+            .record(&self.of.direct, DIRECT, Hash::new(&self.key))
     }
 }
 
@@ -185,22 +188,10 @@ impl HeldReceives {
         receives
     }
 
-    fn record(
-        &self,
-        book: &Mutex<Book>,
-        name: &str,
-        key: Hash,
-        deadline: Option<u64>,
-    ) -> CoreResult<Answer> {
+    fn record(&self, book: &Mutex<Book>, name: &str, key: Hash) -> CoreResult<Answer> {
         let now = now_ms();
         let mut book = lock(book);
-        // Seeing a repeat starts a fresh allowance for any undated relay.
-        let until = if book.entries.contains_key(&key) {
-            forget_at(now, None)
-        } else {
-            forget_at(now, deadline)
-        };
-        book.merge(&[(key, until)], now);
+        book.merge(&[(key, forget_at(now))], now);
         book.flush(self.storage.as_ref(), name, now)?;
         Ok((key, book.entries[&key]))
     }
@@ -244,18 +235,8 @@ impl HeldReceives {
 
     /// The holder can offer before the sender has a chance to cancel.
     /// Keep just a fingerprint, not the sender's address or any file names.
-    pub(crate) fn remember_decline(
-        &self,
-        sender: &str,
-        attempt: &str,
-        deadline: Option<u64>,
-    ) -> CoreResult<Answer> {
-        self.record(
-            &self.declined,
-            DECLINED,
-            decline_key(sender, attempt),
-            deadline,
-        )
+    pub(crate) fn remember_decline(&self, sender: &str, attempt: &str) -> CoreResult<Answer> {
+        self.record(&self.declined, DECLINED, decline_key(sender, attempt))
     }
 
     pub(crate) fn merge_answers(&self, declines: &[Answer], received: &[Answer]) -> CoreResult<()> {
@@ -286,7 +267,13 @@ impl HeldReceives {
             if now >= book.written_ms {
                 let before = book.entries.len();
                 book.entries.retain(|_, until| *until > now);
-                book.dirty |= before != book.entries.len();
+                if before != book.entries.len() {
+                    let Book {
+                        entries, legacy, ..
+                    } = &mut *book;
+                    legacy.retain(|key| entries.contains_key(key));
+                    book.dirty = true;
+                }
             }
             if let Err(e) = book.flush(self.storage.as_ref(), name, now) {
                 log::warn!("could not persist {name}: {e}");
@@ -320,6 +307,16 @@ impl HeldReceives {
         lock(&self.declined)
             .entries
             .contains_key(&decline_key(sender, attempt))
+    }
+
+    pub(crate) fn declined_before_sync(&self, sender: &str, attempt: &str) -> bool {
+        lock(&self.declined)
+            .legacy
+            .contains(&decline_key(sender, attempt))
+    }
+
+    pub(crate) fn saved_elsewhere(&self, key: &str) -> bool {
+        lock(&self.elsewhere).entries.contains_key(&Hash::new(key))
     }
 
     pub(crate) fn elsewhere(&self, root: &str, target: &str, same: Option<&str>) -> bool {
@@ -367,10 +364,24 @@ mod tests {
     use crate::platform::MemoryStorage;
 
     #[test]
+    fn holder_copy_first_decline_covers_a_legacy_relay_after_a_short_hold() {
+        let storage = Arc::new(MemoryStorage::default());
+        let r = HeldReceives::load(storage.clone());
+        let day = 86_400_000;
+        let now = now_ms();
+        let (_, until) = r.remember_decline("sender", "attempt").unwrap();
+        let r = HeldReceives::load_at(storage, now + 39 * day);
+        assert!(r.declined("sender", "attempt"));
+        assert!(until >= now + 67 * day);
+        r.prune(until);
+        assert!(!r.declined("sender", "attempt"));
+    }
+
+    #[test]
     fn holder_copy_clock_correction_preserves_a_live_decline() {
         let storage = Arc::new(MemoryStorage::default());
         let r = HeldReceives::load(storage.clone());
-        r.remember_decline("sender", "attempt", None).unwrap();
+        r.remember_decline("sender", "attempt").unwrap();
         r.prune(now_ms() + 32 * 86_400_000);
         let r = HeldReceives::load(storage.clone());
         assert!(r.declined("sender", "attempt"));
@@ -398,7 +409,7 @@ mod tests {
         }
         let r = HeldReceives::load(storage);
         assert_eq!(r.begin("0", "me", true).err(), Some(true));
-        r.prune(forget_at(now_ms(), None));
+        r.prune(forget_at(now_ms()));
         assert!(r.begin("0", "me", true).is_ok());
     }
 

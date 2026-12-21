@@ -486,11 +486,8 @@ impl Inner {
         self: &Arc<Self>,
         sender: &str,
         attempt: &str,
-        expires_at_ms: Option<u64>,
     ) -> crate::Result<()> {
-        let answer = self
-            .held_receives
-            .remember_decline(sender, attempt, expires_at_ms)?;
+        let answer = self.held_receives.remember_decline(sender, attempt)?;
         self.sync_answer(Synced {
             declines: vec![answer],
             ..Synced::default()
