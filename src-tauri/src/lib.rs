@@ -563,13 +563,11 @@ fn take_external_items() -> Vec<external::ExternalItems> {
     external::take()
 }
 
-/// The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`.
+/// Acknowledge a handled link, if any, and return the latest pending tap.
 #[tauri::command]
 #[specta::specta]
-fn take_external_link() -> Option<String> {
-    let link = external::take_link();
-    log::info!("the UI took the launch link: {}", link.is_some());
-    link
+fn take_external_link(handled: Option<u32>) -> Option<external::ExternalLink> {
+    external::take_link(handled)
 }
 
 /// The command and event list. The wasm build mirrors these names in
@@ -680,6 +678,14 @@ pub fn export_bindings(path: &str) {
             path,
         )
         .expect("bindings export");
+    // Specta leaves a space after union separators at line breaks.
+    let generated = std::fs::read_to_string(path).expect("read exported bindings");
+    let clean = generated
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(path, format!("{clean}\n")).expect("normalize exported bindings");
 }
 
 /// Logs to the console (logcat on Android) and to a file in the app's log
@@ -747,6 +753,8 @@ pub fn run() {
     log_panics();
     crash::install();
     let builder = specta_builder();
+    #[cfg(mobile)]
+    let taps = notifications::listen();
 
     // Desktop only: on Android the relative path is read-only and the export panics.
     #[cfg(all(debug_assertions, desktop))]
@@ -800,10 +808,10 @@ pub fn run() {
         // Reads a copied pairing code or link so Add can offer it (the WebView's own clipboard read is unreliable).
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
     #[cfg(desktop)]
     let app = app
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(autostart::plugin());
     #[cfg(mobile)]
@@ -855,7 +863,9 @@ pub fn run() {
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
             let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
             // Before the core starts, so its first notifications keep their buttons.
+            #[cfg(desktop)]
             let answers = Arc::new(std::sync::OnceLock::new());
+            #[cfg(desktop)]
             notifications::answer_from_notifications(app.handle(), answers.clone());
             let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
             {
@@ -884,7 +894,10 @@ pub fn run() {
             };
             platform.set_presence(core.wants_presence());
             #[cfg(target_os = "android")]
-            android::set_push(core.settings().wake_by_push);
+            {
+                let settings = core.settings();
+                android::set_push(settings.wake_by_push, settings.notifications);
+            }
             usage::spawn(core.clone());
             #[cfg(desktop)]
             updater::spawn(app.handle().clone(), core.clone());
@@ -900,6 +913,7 @@ pub fn run() {
             {
                 let _ = window.navigate(url);
             }
+            #[cfg(desktop)]
             let _ = answers.set(core.clone());
 
             #[cfg(target_os = "android")]
@@ -967,6 +981,8 @@ pub fn run() {
             }
             #[cfg(desktop)]
             let started = core.clone();
+            #[cfg(mobile)]
+            notifications::answer_mobile(app.handle().clone(), core.clone(), taps);
             app.manage(core);
             #[cfg(desktop)]
             {

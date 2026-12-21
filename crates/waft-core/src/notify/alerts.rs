@@ -1,7 +1,8 @@
 //! Which notifications are up, and what to show or take away next. Pure: the
 //! loop in `notify` reads the core's state and hands the result to the platform.
 
-use super::summary::{ContentSummary, TransferPeer};
+use super::summary::ContentSummary;
+use crate::ContactId;
 use crate::pairing::PairRequestId;
 use crate::platform::Notification;
 use crate::transfer::{Direction, QuestionId, TransferId};
@@ -11,6 +12,7 @@ use crate::transfer::{Direction, QuestionId, TransferId};
 pub(super) enum Key {
     Transfer(TransferId),
     Pair(PairRequestId),
+    MyDevice(crate::ContactId),
 }
 
 /// A question waiting for the user, and the notification that asks it.
@@ -48,6 +50,7 @@ impl Alerts {
             if !stays {
                 notes.push(match key {
                     Key::Transfer(id) => Notification::OfferClosed { id: id.clone() },
+                    Key::MyDevice(id) => Notification::MyDeviceClosed { id: id.clone() },
                     Key::Pair(id) => Notification::PairClosed { id: id.clone() },
                 });
             }
@@ -80,7 +83,7 @@ pub(super) struct Batches(Vec<Batch>);
 
 struct Batch {
     direction: Direction,
-    with: TransferPeer,
+    with: ContactId,
     already_here: bool,
     alert: TransferId,
     content: ContentSummary,
@@ -94,14 +97,11 @@ impl Batches {
         &mut self,
         id: &TransferId,
         direction: Direction,
-        with: &Option<TransferPeer>,
+        with: Option<&ContactId>,
         already_here: bool,
         content: ContentSummary,
     ) -> (TransferId, ContentSummary) {
-        let Some(with) = with
-            .as_ref()
-            .filter(|w| !matches!(w, TransferPeer::Stranger { .. }))
-        else {
+        let Some(with) = with else {
             return (id.clone(), content);
         };
         let same = |b: &&mut Batch| {
@@ -161,7 +161,7 @@ pub(super) fn private(mut note: Notification) -> Notification {
             names.iter_mut().for_each(String::clear);
             (from.as_mut(), Some(content))
         }
-        Notification::PairRequest { name, .. } => {
+        Notification::PairRequest { name, .. } | Notification::MyDeviceRequest { name, .. } => {
             name.clear();
             (None, None)
         }
@@ -173,8 +173,10 @@ pub(super) fn private(mut note: Notification) -> Notification {
             *error = None;
             (peer.as_mut(), None)
         }
-        Notification::OfferDeclined { .. }
+        Notification::Clear
+        | Notification::OfferDeclined { .. }
         | Notification::OfferClosed { .. }
+        | Notification::MyDeviceClosed { .. }
         | Notification::PairClosed { .. } => (None, None),
     };
     if let Some(peer) = peer {
@@ -188,7 +190,7 @@ pub(super) fn private(mut note: Notification) -> Notification {
 
 #[cfg(test)]
 mod tests {
-    use super::super::summary::ContentKind;
+    use super::super::summary::{ContentKind, TransferPeer};
     use super::*;
     use crate::CoreError;
 
@@ -298,21 +300,22 @@ mod tests {
     #[test]
     fn transfers_with_one_device_grow_one_notification_until_seen() {
         let mut batches = Batches::default();
-        let mut got = |t: &str, with: &Option<TransferPeer>, n| {
+        let first = ContactId("first".into());
+        let second = ContactId("second".into());
+        let mut got = |t: &str, with: Option<&ContactId>, n| {
             let (alert, sum) = batches.add(&id(t), Direction::Receive, with, false, files(n));
             (alert.0, sum.count, sum.size)
         };
-        assert_eq!(got("a", &laptop(), 1), ("a".into(), 1, 10));
-        assert_eq!(got("b", &laptop(), 2), ("a".into(), 3, 20));
-        // A link names nobody, and two strangers may use one name.
-        assert_eq!(got("c", &None, 1), ("c".into(), 1, 10));
-        let pixel = Some(TransferPeer::stranger(Some("Pixel".into())));
-        assert_eq!(got("d", &pixel, 1), ("d".into(), 1, 10));
-        assert_eq!(got("e", &pixel, 1), ("e".into(), 1, 10));
-        let (sent, _) = batches.add(&id("f"), Direction::Send, &laptop(), false, files(1));
+        assert_eq!(got("a", Some(&first), 1), ("a".into(), 1, 10));
+        assert_eq!(got("b", Some(&first), 2), ("a".into(), 3, 20));
+        // Another contact with the same name still has another id.
+        assert_eq!(got("c", Some(&second), 1), ("c".into(), 1, 10));
+        assert_eq!(got("d", None, 1), ("d".into(), 1, 10));
+        assert_eq!(got("e", None, 1), ("e".into(), 1, 10));
+        let (sent, _) = batches.add(&id("f"), Direction::Send, Some(&first), false, files(1));
         assert_eq!(sent, id("f"));
         batches.seen();
-        let (next, sum) = batches.add(&id("g"), Direction::Receive, &laptop(), false, files(1));
+        let (next, sum) = batches.add(&id("g"), Direction::Receive, Some(&first), false, files(1));
         assert_eq!((next, sum.count), (id("g"), 1));
     }
 
@@ -374,7 +377,8 @@ mod tests {
                 id: t,
                 error: Some(CoreError::storage(secret())),
                 peer: Some(contact()),
-                resend: false,
+                sending: false,
+                action: None,
             },
         ];
         for note in notes {

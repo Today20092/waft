@@ -161,7 +161,8 @@
 				"kind": "contact",
 				"name": ""
 			},
-			"resend": true
+			"sending": true,
+			"action": "sendAgain"
 		},
 		"Transfer to a contact failed",
 		"Open Waft to see why."

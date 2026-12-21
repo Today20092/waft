@@ -898,7 +898,13 @@ impl Transfers {
         }
         // Progress is too frequent for a whole snapshot; it stays a delta.
         let snapshot = !matches!(event.change, TransferChange::Progress { .. });
-        self.events.emit(CoreEvent::Transfer(event));
+        if matches!(event.change, TransferChange::Started { .. }) {
+            let folders = self.folders(&event.id);
+            self.events
+                .emit_with_folders(CoreEvent::Transfer(event), &folders);
+        } else {
+            self.events.emit(CoreEvent::Transfer(event));
+        }
         if snapshot {
             self.events.emit(CoreEvent::Transfers(statuses.clone()));
         }

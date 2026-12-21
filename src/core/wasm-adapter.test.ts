@@ -30,6 +30,10 @@ const arms = body
 		args: [...arm.matchAll(/arg\("(\w+)"\)/g)].map((m) => m[1]).sort(),
 	}))
 
+test('generated bindings have no trailing whitespace', () => {
+	expect(bindings).not.toMatch(/[ \t]+$/m)
+})
+
 test('the browser handles exactly the generated commands', () => {
 	const inPage = Object.keys(browserShell)
 	const forCore = generated.filter((c) => !inPage.includes(c.camel))

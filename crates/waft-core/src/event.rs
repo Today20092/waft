@@ -73,6 +73,7 @@ pub struct Questions {
 #[derive(Debug, Clone)]
 pub(crate) struct EventBus {
     tx: broadcast::Sender<CoreEvent>,
+    notifications: Option<crate::notify::Inbox>,
     questions: Arc<Mutex<Questions>>,
 }
 
@@ -82,11 +83,44 @@ impl EventBus {
         let (tx, _) = broadcast::channel(256);
         Self {
             tx,
+            notifications: None,
             questions: Arc::default(),
         }
     }
 
+    /// Subscribe before cloning the bus. Progress can displace a finished
+    /// transfer from the UI broadcast, but must never cost it its alert.
+    pub(crate) fn notifications(&mut self) -> crate::notify::Reader {
+        let (tx, rx) = crate::notify::Inbox::new();
+        self.notifications = Some(tx);
+        rx
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn notifications_settled(&self) {
+        self.notifications.as_ref().unwrap().settled().await;
+    }
+
+    /// Keep changes of view in the same order as transfer ends. A watch
+    /// could skip a quick return to the app between two background spells.
+    pub(crate) fn in_view(&self, visible: bool) {
+        if let Some(tx) = &self.notifications {
+            tx.view(visible);
+        }
+    }
+
     pub(crate) fn emit(&self, event: CoreEvent) {
+        self.emit_with_folders(event, &Default::default());
+    }
+
+    pub(crate) fn emit_with_folders(
+        &self,
+        event: CoreEvent,
+        folders: &std::collections::HashSet<String>,
+    ) {
+        if let Some(tx) = &self.notifications {
+            tx.publish(&event, folders);
+        }
         // No subscribers is fine: the UI may not be listening yet.
         let _ = self.tx.send(event);
     }

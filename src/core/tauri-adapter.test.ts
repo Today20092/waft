@@ -3,10 +3,11 @@ import { expect, test, vi } from 'vitest'
 const ipc = vi.hoisted(() => ({
 	handlers: new Set<(e: { payload: unknown }) => void>(),
 	listens: 0,
+	take: vi.fn(),
 }))
 
 vi.mock('./bindings', () => ({
-	commands: {},
+	commands: { takeExternalLink: ipc.take },
 	events: Object.fromEntries(
 		['coreUpdate', 'externalItems', 'externalLink', 'updateChanged'].map(
 			(name) => [
@@ -57,4 +58,51 @@ test('every onEvent shares one core-update listener, closed with the last', asyn
 	const stopD = client.onEvent(() => {})
 	expect(ipc.listens).toBe(2)
 	stopD()
+})
+
+test('the new window acknowledges taps missed while its WebView was gone', async () => {
+	vi.stubGlobal('reportError', vi.fn())
+	const client = createTauriClient()
+	const seen: string[] = []
+	const urls = [
+		'waft://history#two',
+		'waft://people',
+		'waft://prompt#offer:undo',
+	]
+	let pending: { url: string; serial: number } | null = null
+	for (const [index, url] of urls.entries()) {
+		const acknowledged = new Promise<void>((resolve) => {
+			ipc.take.mockImplementation(async (handled: number | null) => {
+				if (handled === pending?.serial) {
+					pending = null
+					resolve()
+				}
+				return pending
+			})
+		})
+		pending = { url, serial: index + 1 }
+		const old = client.onExternalLink(() => seen.push('stale'))
+		old()
+		emit(pending)
+		expect(pending).not.toBeNull()
+		let show: () => void
+		let rendered: (() => void) | undefined
+		const arrived = new Promise<void>((resolve) => {
+			show = resolve
+		})
+		const current = client.onExternalLink((url, done) => {
+			seen.push(url)
+			rendered = done
+			show()
+		})
+		await arrived
+		expect(pending).not.toBeNull()
+		rendered?.()
+		await acknowledged
+		expect(pending).toBeNull()
+		emit({ url, serial: index + 1 })
+		current()
+	}
+	expect(seen).toEqual(urls)
+	vi.unstubAllGlobals()
 })

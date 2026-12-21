@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useClient } from './react'
 import type { Permission, Permissions } from './types'
 
@@ -11,29 +11,36 @@ export function usePermissions() {
 	const client = useClient()
 	const [permissions, setPermissions] = useState<Permissions>()
 
-	useEffect(() => {
-		let live = true
-		const check = () =>
-			client.permissions().then(
-				(p) => live && setPermissions(p),
+	// The answer that opened Settings can arrive after the new permission
+	// check on return. Only the newest request may update the screen.
+	const latest = useRef(0)
+	const read = useCallback(
+		(permission?: Permission) => {
+			const request = ++latest.current
+			const result = permission
+				? client.askPermission(permission)
+				: client.permissions()
+			return result.then(
+				(value) => {
+					if (request === latest.current) setPermissions(value)
+				},
 				() => {}
 			)
-		void check()
-		const onVisible = () => {
-			if (document.visibilityState === 'visible') void check()
-		}
-		document.addEventListener('visibilitychange', onVisible)
-		return () => {
-			live = false
-			document.removeEventListener('visibilitychange', onVisible)
-		}
-	}, [client])
-
-	const ask = useCallback(
-		(permission: Permission) =>
-			client.askPermission(permission).then(setPermissions, () => {}),
+		},
 		[client]
 	)
 
-	return { permissions, ask }
+	useEffect(() => {
+		void read()
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') void read()
+		}
+		document.addEventListener('visibilitychange', onVisible)
+		return () => {
+			latest.current++
+			document.removeEventListener('visibilitychange', onVisible)
+		}
+	}, [read])
+
+	return { permissions, ask: read }
 }

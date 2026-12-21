@@ -34,7 +34,7 @@ pub fn attach(app: AppHandle, core: Arc<Core>, platform: Arc<AppPlatform>) {
     let _ = APP.set(app);
     let _ = PLATFORM.set(platform);
     let _ = CORE.set(core.clone());
-    core.set_in_view(FOREGROUND.load(Ordering::Relaxed));
+    core.set_in_view(!STOPPED.load(Ordering::Relaxed));
     core.set_backgrounded(STOPPED.load(Ordering::Relaxed));
 }
 
@@ -84,6 +84,7 @@ pub fn set_background_service(active: bool, transfer: bool, steady: bool) -> boo
 
 #[derive(Serialize)]
 struct ProgressArgs {
+    redact: bool,
     title: String,
     body: String,
     done: u64,
@@ -94,7 +95,7 @@ struct ProgressArgs {
 /// most once a second for `progress` alone, so someone who left the app sees
 /// the send go on. A transfer starting or ending always shows at once: no
 /// later progress might come to correct a skipped one.
-pub fn show_progress(core: &Core, progress: bool) {
+pub fn show_progress(core: &Core, progress: bool, redact: bool) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -110,6 +111,7 @@ pub fn show_progress(core: &Core, progress: bool) {
         return;
     };
     let args = ProgressArgs {
+        redact,
         title: crate::notification_text::progress_title(&running),
         body: crate::notification_text::progress_body(running.done, running.total),
         done: running.done,
@@ -120,13 +122,19 @@ pub fn show_progress(core: &Core, progress: bool) {
     }
 }
 
-/// Lets a locked screen show the titles of the notifications on display, which
-/// say who and what, where it would say only that their contents are hidden.
-/// The file names in their bodies stay hidden.
-pub fn show_titles_when_locked() {
-    if let Err(err) = call::<serde_json::Value>("showTitlesWhenLocked", ()) {
-        eprintln!("waft: lock screen titles: {err}");
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNotificationTap(
+    mut env: JNIEnv,
+    _this: JObject,
+    action: JString,
+) {
+    if let Ok(action) = env.get_string(&action) {
+        crate::notifications::tapped(action.into());
     }
+}
+
+pub fn notification(notice: crate::notifications::mobile::Notice) -> waft_core::Result<()> {
+    call::<serde_json::Value>("updateNotification", notice).map(|_| ())
 }
 
 #[derive(Serialize)]
@@ -659,10 +667,6 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeLinkOpened(
     }
 }
 
-/// Whether the app is on screen, from `WaftPlugin`'s resume and pause
-/// (tao reports neither visibility nor focus on Android).
-static FOREGROUND: AtomicBool = AtomicBool::new(false);
-
 // An Android permission dialog pauses the activity but does not stop it.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
@@ -674,6 +678,7 @@ pub extern "system" fn Java_app_usewaft_android_MainActivity_nativeBackgrounded(
 ) {
     STOPPED.store(stopped != 0, Ordering::Relaxed);
     if let Some(core) = CORE.get() {
+        core.set_in_view(stopped == 0);
         core.set_backgrounded(stopped != 0);
     }
 }
@@ -685,10 +690,6 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
     _this: JObject,
     foreground: jni::sys::jboolean,
 ) {
-    FOREGROUND.store(foreground != 0, Ordering::Relaxed);
-    if let Some(core) = CORE.get() {
-        core.set_in_view(foreground != 0);
-    }
     // A background-service start Android refused while away is allowed now.
     // Off this (main) thread: the plugin call waits for it.
     if foreground != 0
@@ -722,6 +723,17 @@ pub extern "system" fn Java_app_usewaft_android_PresenceService_nativeTransferDr
 ) {
     if let Some(platform) = PLATFORM.get() {
         tauri::async_runtime::spawn_blocking(|| platform.transfer_dropped());
+    }
+}
+
+/// As with nativeTransferDropped, never wait on the plugin from its main thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_PresenceService_nativePromotionRefused(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    if let Some(platform) = PLATFORM.get() {
+        tauri::async_runtime::spawn_blocking(|| platform.promotion_refused());
     }
 }
 
@@ -806,12 +818,19 @@ pub fn push_id() -> Option<String> {
 #[derive(Serialize)]
 struct PushArgs {
     enabled: bool,
+    notifications: bool,
 }
 
 /// Registers this phone's push ID with api.usewaft.app (Wake by push on), or
 /// unregisters it.
-pub fn set_push(enabled: bool) {
-    if let Err(err) = call::<serde_json::Value>("setPush", PushArgs { enabled }) {
+pub fn set_push(enabled: bool, notifications: bool) {
+    if let Err(err) = call::<serde_json::Value>(
+        "setPush",
+        PushArgs {
+            enabled,
+            notifications,
+        },
+    ) {
         log::warn!("Wake by push: {err}");
     }
 }
@@ -825,11 +844,12 @@ pub fn set_push(enabled: bool) {
 pub extern "system" fn Java_app_usewaft_android_WakeService_nativeWake(
     _env: JNIEnv,
     _this: JObject,
+    window_ms: jni::sys::jlong,
 ) -> jni::sys::jboolean {
     let (Some(platform), Some(core)) = (PLATFORM.get(), CORE.get().cloned()) else {
         return 0;
     };
-    let up = platform.hold_awake();
+    let up = platform.hold_awake(std::time::Duration::from_millis(window_ms as u64));
     let quiet = !core.settings().notifications;
     tauri::async_runtime::spawn(async move { core.network_changed().await });
     (up || quiet).into()

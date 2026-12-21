@@ -22,8 +22,9 @@ const loadQuestions = (c: WaftClient) => c.questions()
 export const useConflicts = () =>
 	useLive('questions', loadQuestions).data?.conflicts
 
-/** The oldest unanswered question of each kind, and a way to answer it. */
-export function usePrompts() {
+/** Prefer the question the person tapped while it is open, then resume
+ * the usual oldest-first order. A link can only select, never answer. */
+export function usePrompts(preferred?: string) {
 	const client = useClient()
 	const questions = useLive('questions', loadQuestions).data
 	// Answered here but not yet closed by the core: hidden, and never answered
@@ -38,6 +39,7 @@ export function usePrompts() {
 			throw error
 		})
 	const open = <T,>(list: T[] | undefined, key: (item: T) => string) =>
+		list?.find((item) => key(item) === preferred && !answered.has(key(item))) ??
 		list?.find((item) => !answered.has(key(item)))
 	const answer = <T,>(
 		item: T | undefined,
@@ -88,8 +90,11 @@ export function usePrompts() {
 			before === undefined ? declining.delete(id) : declining.set(id, before)
 		)
 	}
-	const pair = open(questions?.pairRequests, pairKey)
-	const conflict = open(questions?.conflicts, conflictKey)
+	const showOffer = offer && offerKey(offer) === preferred
+	const pair = showOffer ? undefined : open(questions?.pairRequests, pairKey)
+	const showPair = pair && pairKey(pair) === preferred
+	const conflict =
+		showOffer || showPair ? undefined : open(questions?.conflicts, conflictKey)
 
 	return {
 		offer,

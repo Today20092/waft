@@ -22,7 +22,8 @@ import { ReceiveConflictSheet } from './ReceiveConflictSheet'
 /** The sheets for the core's questions, on every screen. One at a time. */
 export function CorePrompts() {
 	const { t } = useTranslation()
-	const prompts = usePrompts()
+	const location = useLocation()
+	const prompts = usePrompts(location.state?.prompt)
 	const client = useClient()
 	const contacts = useContacts().data ?? []
 	const nearby = useNearby().data ?? []
@@ -43,7 +44,7 @@ export function CorePrompts() {
 	const near = offer && !from && nearby.find((d) => d.id === offer.from)
 	// A "this is my device" ask only shows on Devices; say so on any other screen.
 	const navigate = useNavigate()
-	const onDevices = useLocation().pathname === '/devices'
+	const onDevices = location.pathname === '/devices'
 	const announced = useRef(new Set<string>())
 	useEffect(() => {
 		for (const c of contacts) {

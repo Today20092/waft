@@ -24,7 +24,7 @@ export function createTauriClient(): WaftClient {
 		>),
 		onEvent: onCoreUpdate,
 		onExternalItems: (listener) => follow(events.externalItems, listener),
-		onExternalLink: (listener) => follow(events.externalLink, listener),
+		onExternalLink: followLinks,
 		onUpdate: (listener) => follow(events.updateChanged, listener),
 		onHotspotStopped: (listener) =>
 			follow(events.hotspotStopped, () => listener()),
@@ -69,5 +69,30 @@ function follow<T>(
 	const stop = event.listen((e) => listener(e.payload))
 	return () => {
 		stop.then((unlisten) => unlisten())
+	}
+}
+
+/** Register first, then read. A tap racing the read can arrive twice.
+ * A discarded WebView must leave it pending for its replacement. */
+function followLinks(listener: Parameters<WaftClient['onExternalLink']>[0]) {
+	let active = true
+	let last = 0
+	const open = (
+		link: Awaited<ReturnType<typeof commands.takeExternalLink>>
+	) => {
+		if (!active || !link || link.serial <= last) return
+		last = link.serial
+		listener(link.url, () => {
+			if (active && last === link.serial)
+				void commands.takeExternalLink(link.serial).then(open, reportError)
+		})
+	}
+	const stop = events.externalLink.listen(({ payload }) => open(payload))
+	void stop
+		.then(() => (active ? commands.takeExternalLink(null) : null))
+		.then(open, reportError)
+	return () => {
+		active = false
+		void stop.then((unlisten) => unlisten())
 	}
 }

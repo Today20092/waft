@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[cfg(desktop)]
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -55,32 +56,55 @@ pub fn take() -> Vec<ExternalItems> {
 
 /// A `waft://` link opened from outside (a scanned QR code, a tapped link).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-pub struct ExternalLink(pub String);
+pub struct ExternalLink {
+    pub serial: u32,
+    pub url: String,
+}
 
-/// The link that launched the app, until the UI first asks; `None` after.
-static PENDING_LINK: Mutex<Option<Option<String>>> = Mutex::new(Some(None));
+/// A service can outlive several windows. Emitting to an absent WebView
+/// succeeds, so only the window that handled a link may retire it.
+struct PendingLink {
+    serial: u32,
+    link: Option<(Instant, String)>,
+}
 
-// shortcut: only Android and iOS open waft:// links from other apps; desktop
-// needs the deep-link plugin. Notifications use them on every platform.
+static PENDING_LINK: Mutex<PendingLink> = Mutex::new(PendingLink {
+    serial: 0,
+    link: None,
+});
+const LINK_LIFETIME: Duration = Duration::from_secs(60);
+
 pub fn offer_link(app: Option<&AppHandle>, url: String) {
-    let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
-    match (pending.as_mut(), app) {
-        (None, Some(app)) => {
-            let _ = ExternalLink(url).emit(app);
-        }
-        // Only the latest matters: it is what the person just opened.
-        (Some(slot), _) => *slot = Some(url),
-        (None, None) => {}
+    let serial = {
+        let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
+        pending.serial = pending.serial.wrapping_add(1);
+        pending.link = Some((Instant::now(), url.clone()));
+        pending.serial
+    };
+    if let Some(app) = app {
+        let _ = ExternalLink { serial, url }.emit(app);
     }
 }
 
-/// The link that launched the app, if any. After this, links arrive as events.
-pub fn take_link() -> Option<String> {
-    PENDING_LINK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .flatten()
+/// A late acknowledgement cannot consume the next tap, even on the same URL.
+pub fn take_link(handled: Option<u32>) -> Option<ExternalLink> {
+    take_link_at(handled, Instant::now())
+}
+
+fn take_link_at(handled: Option<u32>, now: Instant) -> Option<ExternalLink> {
+    let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
+    if handled == Some(pending.serial)
+        || pending
+            .link
+            .as_ref()
+            .is_some_and(|(received, _)| now.duration_since(*received) >= LINK_LIFETIME)
+    {
+        pending.link = None;
+    }
+    pending.link.clone().map(|(_, url)| ExternalLink {
+        serial: pending.serial,
+        url,
+    })
 }
 
 /// The files and folders in a launch's arguments (`args[0]` is the program):
@@ -243,4 +267,29 @@ mod tests {
         assert_eq!(shares[1].to, Some(ContactId("phone".into())));
         assert!(take().is_empty());
     }
+}
+
+#[test]
+fn a_new_window_gets_the_tap_missed_by_the_previous_window() {
+    assert!(take_link(None).is_none());
+    for url in [
+        "waft://history#second",
+        "waft://people",
+        "waft://prompt#offer:undo",
+    ] {
+        // The process is alive, but no WebView can hear the event.
+        offer_link(None, url.into());
+        let first = take_link(None).unwrap();
+        assert_eq!(first.url, url);
+        assert_eq!(take_link(None).unwrap().serial, first.serial);
+        offer_link(None, url.into());
+        let next = take_link(Some(first.serial)).unwrap();
+        assert_ne!(next.serial, first.serial);
+        assert!(take_link(Some(next.serial)).is_none());
+        assert!(take_link(None).is_none());
+    }
+    offer_link(None, "waft://history#old".into());
+    let now = Instant::now();
+    assert!(take_link_at(None, now + Duration::from_secs(59)).is_some());
+    assert!(take_link_at(None, now + Duration::from_secs(61)).is_none());
 }

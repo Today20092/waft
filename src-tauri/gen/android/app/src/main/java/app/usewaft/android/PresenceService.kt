@@ -1,6 +1,5 @@
 package app.usewaft.android
 
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -42,6 +41,7 @@ class PresenceService : Service() {
    * asked for it, so the shell asks again once Waft is back on screen.
    */
   private external fun nativeTransferDropped()
+  private external fun nativePromotionRefused()
 
   /** Tells the shell, when its library is loaded in this process (it always is once the core runs). */
   private fun transferDropped() {
@@ -72,6 +72,7 @@ class PresenceService : Service() {
       val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
       try {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        PhoneNotifications.serviceStarted()
       } catch (refused: IllegalStateException) {
         // Past the background exemption: it stops just below either way.
       }
@@ -132,16 +133,26 @@ class PresenceService : Service() {
     }
     try {
       ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+      PhoneNotifications.serviceStarted()
     } catch (e: IllegalStateException) {
       // Android 15+ refuses dataSync once its budget is spent (also from a past process
       // run, which dataSyncSpent can't know): drop it rather than crash.
-      if (!transfer || Build.VERSION.SDK_INT < 31 || e !is ForegroundServiceStartNotAllowedException) throw e
+      if (!transfer) {
+        // The exemption may expire between startForegroundService and
+        // promotion. A later resume must retry even steady presence.
+        stopSelf()
+        if (WakeService.coreRunning) nativePromotionRefused()
+        if (WakeWindow.refused()) WakeService.waiting(this)
+        return false
+      }
+      if (Build.VERSION.SDK_INT < 31 || e !is android.app.ForegroundServiceStartNotAllowedException) throw e
       dropDataSync()
       if (!presence) {
         // About to stop, but Android still expects startForeground from this start (see onStartCommand).
         val connected = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         try {
           ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, connected)
+          PhoneNotifications.serviceStarted()
         } catch (refused: IllegalStateException) {
           // The background exemption ran out too: nothing can run, so stop instead of crashing.
           stopSelf()
@@ -181,6 +192,7 @@ class PresenceService : Service() {
   }
 
   override fun onDestroy() {
+    PhoneNotifications.serviceStopped()
     transferring = false
     progress = null
     releaseTransferLocks()
@@ -243,11 +255,22 @@ class PresenceService : Service() {
      * The core's latest word on its running transfers. Kept for the service's
      * next start too, since the first one can arrive before the service runs.
      */
-    fun showProgress(context: Context, title: String, body: String, done: Long, total: Long) {
-      progress = Progress(title, body, done, total)
+    fun showProgress(context: Context, args: ProgressArgs) {
+      progress = Progress(args.title, args.body, args.done, args.total)
+      refreshProgress(context, args.redact)
+    }
+
+    fun hideProgressDetails(context: Context) {
+      progress = null
+      refreshProgress(context, redact = true)
+    }
+
+    private fun refreshProgress(context: Context, redact: Boolean) {
       if (!transferring) return
-      context.getSystemService(NotificationManager::class.java)
-        .notify(NOTIFICATION_ID, progressNotification(context))
+      PhoneNotifications.progress(redact) {
+        if (transferring) context.getSystemService(NotificationManager::class.java)
+          .notify(NOTIFICATION_ID, progressNotification(context))
+      }
     }
 
     private fun progressNotification(context: Context): android.app.Notification {
@@ -255,7 +278,12 @@ class PresenceService : Service() {
       val builder = NotificationCompat.Builder(context, TRANSFER_CHANNEL)
         .setSmallIcon(R.drawable.ic_stat_waft)
         .setContentTitle(now?.title ?: "Transfer in progress")
-        .setContentIntent(openApp(context))
+        .setContentIntent(PendingIntent.getActivity(
+          context, NOTIFICATION_ID,
+          Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+            .setData(android.net.Uri.parse("waft://history")),
+          PendingIntent.FLAG_IMMUTABLE,
+        ))
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setCategory(NotificationCompat.CATEGORY_PROGRESS)

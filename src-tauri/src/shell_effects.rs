@@ -13,7 +13,10 @@ use crate::platform::AppPlatform;
 pub fn spawn(core: Arc<Core>, platform: Arc<AppPlatform>) {
     let mut effects = core.subscribe();
     #[cfg(target_os = "android")]
-    let mut wake_by_push = core.settings().wake_by_push;
+    let mut push = {
+        let settings = core.settings();
+        (settings.wake_by_push, settings.notifications)
+    };
     tauri::async_runtime::spawn_blocking(move || {
         use tokio::sync::broadcast::error::RecvError;
         loop {
@@ -40,9 +43,9 @@ pub fn spawn(core: Arc<Core>, platform: Arc<AppPlatform>) {
             #[cfg(target_os = "android")]
             if let Some(settings) = settings {
                 crate::android::set_theme(settings.theme);
-                if settings.wake_by_push != wake_by_push {
-                    wake_by_push = settings.wake_by_push;
-                    crate::android::set_push(wake_by_push);
+                if (settings.wake_by_push, settings.notifications) != push {
+                    push = (settings.wake_by_push, settings.notifications);
+                    crate::android::set_push(push.0, push.1);
                 }
             }
             #[cfg(target_os = "ios")]
@@ -54,7 +57,10 @@ pub fn spawn(core: Arc<Core>, platform: Arc<AppPlatform>) {
                 crate::android::set_share_targets(contacts);
             }
             #[cfg(target_os = "android")]
-            if matches!(event, None | Some(CoreEvent::Transfer(_))) {
+            if matches!(
+                event,
+                None | Some(CoreEvent::Transfer(_) | CoreEvent::Settings(_))
+            ) {
                 use waft_core::{TransferChange, TransferEvent};
                 let progress = matches!(
                     event,
@@ -63,7 +69,12 @@ pub fn spawn(core: Arc<Core>, platform: Arc<AppPlatform>) {
                         ..
                     }))
                 );
-                crate::android::show_progress(&core, progress);
+                // A settings change can make the current title private.
+                // Ordinary progress still shares the normal posting budget.
+                let redact = settings.is_some_and(|s| {
+                    s.notify_private || !s.notifications || s.notify_attention_only
+                });
+                crate::android::show_progress(&core, progress, redact);
             }
         }
     });

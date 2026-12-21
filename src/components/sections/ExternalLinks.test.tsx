@@ -3,17 +3,21 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import { ExternalLinks } from './ExternalLinks'
+import { ExternalLinks, useExternalLinkTarget } from './ExternalLinks'
 
-const HistoryProbe = () => (
-	<p>{`History page: ${useLocation().state?.row ?? 'no row'}`}</p>
-)
+function HistoryProbe() {
+	useExternalLinkTarget(true)
+	const { state } = useLocation()
+	return <p>{`History page: ${state?.row ?? state?.prompt ?? 'no row'}`}</p>
+}
 
 function mount(launchLink: string | null) {
 	const client = {
 		onEvent: () => () => {},
-		onExternalLink: () => () => {},
-		takeExternalLink: async () => launchLink,
+		onExternalLink: (listener: (url: string) => void) => {
+			if (launchLink) listener(launchLink)
+			return () => {}
+		},
 	} as unknown as WaftClient
 	render(
 		<MemoryRouter>
@@ -33,31 +37,44 @@ describe('a waft:// link that launched the app', () => {
 		expect(await screen.findByText('Pair with this invite?')).toBeTruthy()
 	})
 
-	it("opens History from the tray's holding line", async () => {
-		let follow: ((url: string) => void) | undefined
+	it('opens People, History and the selected question from notifications', async () => {
+		let follow: ((url: string, rendered?: () => void) => void) | undefined
 		const client = {
 			onEvent: () => () => {},
 			onExternalLink: (listener: (url: string) => void) => {
 				follow = listener
 				return () => {}
 			},
-			takeExternalLink: async () => null,
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
 				<CoreProvider client={client}>
-					<ExternalLinks />
-					<Routes>
-						<Route path="/" element={null} />
-						<Route path="/history" element={<HistoryProbe />} />
-					</Routes>
+					<ExternalLinks>
+						<Routes>
+							<Route path="/" element={null} />
+							<Route path="/contacts" element={<div>People</div>} />
+							<Route path="/history" element={<HistoryProbe />} />
+						</Routes>
+					</ExternalLinks>
 				</CoreProvider>
 			</MemoryRouter>
 		)
+		await act(async () => follow?.('waft://prompt#pair:b'))
+		expect(screen.getByText('History page: pair:b')).toBeTruthy()
+		await act(async () => follow?.('waft://people'))
+		expect(screen.getByText('People')).toBeTruthy()
 		await act(async () => follow?.('waft://history'))
 		expect(screen.getByText('History page: no row')).toBeTruthy()
 		// A finished transfer's notification names its row.
-		await act(async () => follow?.('waft://history#t1'))
+		let acknowledged = false
+		await act(async () => {
+			follow?.('waft://history#t1', () => {
+				expect(screen.getByText('History page: t1')).toBeTruthy()
+				acknowledged = true
+			})
+			expect(acknowledged).toBe(false)
+		})
+		expect(acknowledged).toBe(true)
 		expect(screen.getByText('History page: t1')).toBeTruthy()
 	})
 

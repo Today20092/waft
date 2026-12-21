@@ -92,11 +92,12 @@ impl ContentSummary {
         }
     }
 
-    /// Adds another transfer's; the first one's names stand for them all.
+    /// Adds another transfer's; name the files that Open will show.
     pub(super) fn add(&mut self, more: &Self) {
         if self.kind != more.kind {
             self.kind = ContentKind::Mixed;
         }
+        self.names.clone_from(&more.names);
         self.count = self.count.saturating_add(more.count);
         self.size = self.size.saturating_add(more.size);
     }

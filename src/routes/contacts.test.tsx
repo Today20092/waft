@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
@@ -17,8 +18,13 @@ const contact = (id: string, name: string, kind: 'myDevice' | 'person') => ({
 	online: true,
 })
 
-async function openPeople(contacts: ReturnType<typeof contact>[]) {
+async function openPeople(
+	contacts: ReturnType<typeof contact>[],
+	onExternalLink?: WaftClient['onExternalLink']
+) {
 	const client = {
+		onExternalLink: onExternalLink ?? (() => () => {}),
+		listDropFolders: async () => [],
 		onEvent: () => () => {},
 		getSettings: async () => ({ theme: 'system', accent: 'periwinkle' }),
 		listContacts: async () => contacts,
@@ -29,8 +35,15 @@ async function openPeople(contacts: ReturnType<typeof contact>[]) {
 	render(
 		<CoreProvider client={client}>
 			<ToastProvider>
-				<MemoryRouter>
-					<ContactsPage onOpenMap={onOpenMap} />
+				<MemoryRouter initialEntries={['/contacts']}>
+					<ExternalLinks>
+						<Routes>
+							<Route
+								path="/contacts"
+								element={<ContactsPage onOpenMap={onOpenMap} />}
+							/>
+						</Routes>
+					</ExternalLinks>
 				</MemoryRouter>
 			</ToastProvider>
 		</CoreProvider>
@@ -75,6 +88,28 @@ async function openDetail(
 }
 
 afterEach(cleanup)
+
+it('leaves Sam’s details before acknowledging Lee’s device request', async () => {
+	let tap!: Parameters<WaftClient['onExternalLink']>[0]
+	const sam = { ...contact('sam', 'Sam', 'person'), acceptedDropFolders: [] }
+	const lee = {
+		...contact('lee', 'Lee', 'person'),
+		myDeviceRequest: 'received',
+		acceptedDropFolders: [],
+	}
+	await openPeople([sam, lee], (listener) => {
+		tap = listener
+		return () => {}
+	})
+	await act(async () => {
+		fireEvent.click(screen.getByText('Sam'))
+	})
+	expect(screen.queryByText('Lee')).toBeNull()
+	const rendered = vi.fn(() => expect(screen.getByText('Lee')).toBeTruthy())
+	await act(async () => tap('waft://people', rendered))
+	expect(rendered).toHaveBeenCalledOnce()
+	expect(screen.getByText('Lee')).toBeTruthy()
+})
 
 // #446: an own device on an older Waft gets a calm hint to update it.
 describe('Older version hint', () => {

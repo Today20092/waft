@@ -55,7 +55,10 @@ export const browserShell = {
 	// A share, pairing or request link opens the page itself (usewaft.app/receive#<ticket>,
 	// usewaft.app/pair#<invite>, usewaft.app/request#<device>.<token>). `link-capture`
 	// took it out of the address bar at startup; taken once, so a reload doesn't open it again.
-	takeExternalLink: async () => takeCapturedLink(),
+	takeExternalLink: async () => {
+		const url = takeCapturedLink()
+		return url ? { serial: 1, url } : null
+	},
 	// A browser has no firewall rules of its own.
 	firewallBlocksWaft: async () => 'no' as const,
 	allowThroughFirewall: () => unavailable('changing the firewall'),
@@ -183,6 +186,8 @@ async function startWasmClient(
 		onExternalItems: () => () => {},
 		onExternalLink(listener) {
 			links.add(listener)
+			const url = takeCapturedLink()
+			if (url) listener(url)
 			return () => links.delete(listener)
 		},
 		onUpdate: () => () => {},

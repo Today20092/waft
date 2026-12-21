@@ -1,5 +1,13 @@
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import {
+	createContext,
+	type ReactNode,
+	useCallback,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,37 +26,91 @@ import { appLink } from '@/lib/get-app'
 import { IS_WEB } from '@/lib/platform'
 import { StatusNotice } from './StatusNotice'
 
+const Acknowledge = createContext<((token: number) => void) | null>(null)
+
+/** People and History can reuse a route while replacing its details.
+ * Acknowledge only when the selected list or dialog has mounted. */
+export function useExternalLinkTarget(ready: boolean) {
+	const acknowledge = useContext(Acknowledge)
+	const token = useLocation().state?.externalLink
+	useEffect(() => {
+		if (ready && token != null) acknowledge?.(token)
+	}, [acknowledge, ready, token])
+}
+
+export function ExternalLinkTarget() {
+	useExternalLinkTarget(true)
+	return null
+}
+
 /**
  * Opens `waft://` links from outside the app (a scanned QR code, a tapped
  * link). A share link fills in Receive, where the person picks where it
  * saves. A request link opens Send, aimed at its maker. A pairing link asks first: any web page can link one, and pairing
  * lets that device see when this one is online and send it files.
  */
-export function ExternalLinks() {
+export function ExternalLinks({ children }: { children?: ReactNode }) {
 	const client = useClient()
 	const navigate = useNavigate()
 	const { t } = useTranslation()
 	const [invite, setInvite] = useState<string | null>(null)
 
+	// Keep the subscription through route changes. An interrupted render
+	// must leave its link in the native buffer for the next window.
+	const location = useLocation()
+	const go = useRef(navigate)
+	const sequence = useRef(0)
+	const pending = useRef<{
+		token: number
+		rendered: () => void
+		invite?: string
+	} | null>(null)
+	const acknowledge = useCallback((token: number) => {
+		const target = pending.current
+		if (!target || target.token !== token) return
+		pending.current = null
+		target.rendered()
+	}, [])
 	useEffect(() => {
-		const open = (url: string | null) => {
-			if (!url) return
-			if (url.includes('pair#')) setInvite(url)
-			// The desktop tray's "Holding…" line.
-			else if (url === 'waft://history') navigate('/history')
-			// A finished transfer's notification: its row opens.
-			else if (url.startsWith('waft://history#'))
-				navigate('/history', { state: { row: url.split('#')[1] } })
-			// A request link: send files to whoever made it.
-			// The browser stays on /request (its own route), so a reload isn't the site's home page.
-			else if (url.includes('request#'))
-				navigate(IS_WEB ? '/request' : '/', { state: { request: url } })
-			else navigate('/receive', { state: { link: url } })
+		go.current = navigate
+		const target = pending.current
+		if (!target) return
+		if (target.invite) {
+			if (invite === target.invite) acknowledge(target.token)
+		} else if (
+			location.pathname !== '/contacts' &&
+			location.pathname !== '/history'
+		) {
+			acknowledge(location.state?.externalLink)
 		}
-		const stop = client.onExternalLink(open)
-		void client.takeExternalLink().then(open, () => {})
-		return stop
-	}, [client, navigate])
+	}, [location, navigate, invite, acknowledge])
+
+	useEffect(
+		() =>
+			client.onExternalLink((url, rendered) => {
+				const token = ++sequence.current
+				const pair = !url.startsWith('waft://prompt#') && url.includes('pair#')
+				pending.current = rendered
+					? { token, rendered, invite: pair ? url : undefined }
+					: null
+				if (pair) {
+					setInvite(url)
+					return
+				}
+				const open = (path: string, state?: Record<string, string>) =>
+					go.current(path, { state: { ...state, externalLink: token } })
+				if (url.startsWith('waft://prompt#'))
+					open('/history', { prompt: url.split('#')[1] })
+				else if (url === 'waft://people') open('/contacts')
+				else if (url === 'waft://history') open('/history')
+				else if (url.startsWith('waft://history#'))
+					open('/history', { row: url.split('#')[1] })
+				else if (url.includes('request#'))
+					open(IS_WEB ? '/request' : '/', { request: url })
+				else open('/receive', { link: url })
+			}),
+		[client]
+	)
 
 	const [busy, setBusy] = useState(false)
 	const [failed, setFailed] = useState<string | null>(null)
@@ -77,7 +139,7 @@ export function ExternalLinks() {
 		}
 	}
 
-	return (
+	const pairing = (
 		<Drawer open={!!invite} onOpenChange={(o) => !o && !busy && close()}>
 			<DrawerPopup showBar>
 				<DrawerHeader>
@@ -133,5 +195,11 @@ export function ExternalLinks() {
 				</DrawerFooter>
 			</DrawerPopup>
 		</Drawer>
+	)
+	return (
+		<Acknowledge.Provider value={acknowledge}>
+			{children}
+			{pairing}
+		</Acknowledge.Provider>
 	)
 }

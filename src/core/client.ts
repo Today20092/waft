@@ -31,9 +31,11 @@ export type WaftClient = {
 	onExternalItems(listener: (shared: ExternalItems) => void): () => void
 	/**
 	 * Calls `listener` with each `waft://` link opened from outside (a scanned
-	 * QR code). Returns the unsubscribe function.
+	 * QR code). Call rendered after committing its route or dialog.
 	 */
-	onExternalLink(listener: (url: string) => void): () => void
+	onExternalLink(
+		listener: (url: string, rendered?: () => void) => void
+	): () => void
 	/**
 	 * Calls `listener` each time the desktop update changes: found,
 	 * downloaded, failed. Returns the unsubscribe function.

@@ -72,6 +72,25 @@ const received = (id: string, alert: string) =>
 		alreadyHere: false,
 	}) satisfies CoreNotification
 
+test('a later permission grant lets My devices open People and retire its own alert', async () => {
+	const { shown, Notice } = noticeRecorder()
+	vi.spyOn(window, 'focus').mockImplementation(() => {})
+	const openLink = vi.fn()
+	const host = await hostWith(Notice, openLink)
+	const request = { key: 'myDeviceRequest', id: 'a', name: 'Laptop' } as const
+	Notice.permission = 'denied'
+	host.notify(request)
+	expect(shown).toHaveLength(0)
+	Notice.permission = 'granted'
+	host.notify(request)
+	shown[0].onclick?.()
+	expect(openLink).toHaveBeenCalledExactlyOnceWith('waft://people')
+	host.notify({ key: 'pairClosed', id: 'a' })
+	expect(shown[0].close).not.toHaveBeenCalled()
+	host.notify({ key: 'myDeviceClosed', id: 'a' })
+	expect(shown[0].close).toHaveBeenCalledOnce()
+})
+
 test('an offer that closed takes its own notice away, and no other', async () => {
 	const { shown, Notice } = noticeRecorder()
 	const host = await hostWith(Notice)
@@ -83,6 +102,15 @@ test('an offer that closed takes its own notice away, and no other', async () =>
 	host.notify({ key: 'offerClosed', id: 't1' })
 	expect(shown[0].close).toHaveBeenCalledOnce()
 	expect(shown[1].close).not.toHaveBeenCalled()
+})
+
+test('a declined offer leaves no Accept notice while Undo is in the page', async () => {
+	const { shown, Notice } = noticeRecorder()
+	const host = await hostWith(Notice)
+	host.notify(offer('t'))
+	host.notify({ key: 'offerDeclined', id: 't', question: 'q-t' })
+	expect(shown[0].close).toHaveBeenCalledOnce()
+	expect(shown).toHaveLength(1)
 })
 
 test('a click brings the page forward at the finished transfer', async () => {
@@ -151,4 +179,16 @@ test('closing the tab asks first only while a transfer runs', () => {
 	expect(event.preventDefault).toHaveBeenCalled()
 	guard(false)
 	expect(target.removeEventListener).toHaveBeenCalledWith('beforeunload', warn)
+})
+
+test('Hide names closes old questions and the latest result in each batch', async () => {
+	const { shown, Notice } = noticeRecorder()
+	const host = await hostWith(Notice)
+	host.notify(offer('q'))
+	host.notify(received('one', 'one'))
+	host.notify(received('two', 'one'))
+	host.notify({ key: 'clear' })
+	host.notify({ key: 'clear' })
+	expect(shown[0].close).toHaveBeenCalledOnce()
+	expect(shown[2].close).toHaveBeenCalledOnce()
 })

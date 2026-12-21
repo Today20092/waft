@@ -9,10 +9,8 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Runtime, WindowEvent};
-use tauri_specta::Event;
 use waft_core::{Core, CoreEvent};
 
-use crate::external::ExternalLink;
 use crate::notification_text::{quit_busy_text, tray_actions, tray_status};
 
 /// Builds the tray and decides what closing the window does. A tray that
@@ -107,7 +105,7 @@ fn build(app: &App, core: Arc<Core>) -> tauri::Result<()> {
             "held" => {
                 show_window(app);
                 // The UI routes this like any waft:// link (ExternalLinks).
-                let _ = ExternalLink("waft://history".into()).emit(app);
+                crate::external::offer_link(Some(app), "waft://history".into());
             }
             "quit" => quit(app, &core),
             _ => {}

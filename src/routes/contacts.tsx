@@ -11,6 +11,7 @@ import {
 	AcceptedDropFolders,
 	DropFolderSection,
 } from '@/components/sections/DropFolderSection'
+import { useExternalLinkTarget } from '@/components/sections/ExternalLinks'
 import { HoldSends } from '@/components/sections/HoldSends'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import { StatusNotice } from '@/components/sections/StatusNotice'
@@ -26,6 +27,7 @@ import {
 	useMyDevice,
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
+import { useRouteDetail } from '@/hooks/useRouteDetail'
 import { useTranslation } from '@/i18n'
 import {
 	deviceKind,
@@ -73,7 +75,7 @@ export function ContactsPage({
 	const { t } = useTranslation()
 	const { data: contacts, error } = useContacts()
 	const me = useMyDevice()
-	const [openId, setOpenId] = useState<string | null>(null)
+	const [openId, setOpenId] = useRouteDetail()
 	// Back (Android's swipe) leaves a contact's page for the list, like its back arrow.
 	const closeDetail = useRef({ close: () => setOpenId(null) })
 	const [adding, setAdding] = useState<null | 'contact' | 'device'>(null)
@@ -83,6 +85,7 @@ export function ContactsPage({
 	const people = sorted.filter((d) => d.kind !== 'myDevice')
 	const blocked = (contacts ?? []).filter((d) => d.blocked)
 	const open = contacts?.find((d) => d.id === openId)
+	useExternalLinkTarget(!open && !!contacts)
 	useBackToClose(!!open, closeDetail)
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()

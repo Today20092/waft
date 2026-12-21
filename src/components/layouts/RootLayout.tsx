@@ -88,12 +88,13 @@ export function RootLayout() {
 									<DropFolderNotices />
 									{!setupShowing && <CrashPrompt />}
 									{!setupShowing && <UsageConsent />}
-									<ExternalLinks />
 									<UpdateNotice />
 									<SetupSheet onShowingChange={setSetupShowing} />
 									<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
 										<NavActivity>
-											<Outlet />
+											<ExternalLinks>
+												<Outlet />
+											</ExternalLinks>
 										</NavActivity>
 									</div>
 								</WhatsNewProvider>
