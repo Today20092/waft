@@ -2,21 +2,55 @@
 //! receiving now, so a send kept twice (ADR 0013, decision 7), or asked for
 //! directly and held beside it, is taken once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use iroh_blobs::Hash;
-use n0_future::time::Instant;
 
+use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
 
 const DECLINED: &str = "held_declined";
 const RECEIVED: &str = "held_received";
 /// How many held sends a recipient remembers having, to answer repeat offers.
 const RECEIVED_KEEP: usize = 500;
-/// How long a direct receive answers its held copy "done".
-const JUST_GOT: Duration = Duration::from_secs(10 * 60);
+const DIRECT: &str = "held_direct";
+const SKEW_MS: u64 = 24 * 60 * 60 * 1000;
+
+// Direct offers don't know which holders took a copy or their settings.
+// Allow the longest possible hold, plus a day for differences in clocks.
+fn forget_at(now: u64) -> u64 {
+    crate::held::hold_limit(now).saturating_add(SKEW_MS)
+}
+
+type Answers = BTreeMap<Hash, u64>;
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    Dated(Answers),
+    // Upgrade old declines once. Restarting must not reset the clock.
+    Legacy(Vec<Hash>),
+}
+
+fn save(storage: &dyn Storage, name: &str, answers: &Answers) {
+    if let Err(e) = save_json(storage, name, answers) {
+        log::warn!("could not save answers for held copies: {e}");
+    }
+}
+
+fn load(storage: &dyn Storage, name: &str, now: u64) -> Mutex<Answers> {
+    let answers = match load_json::<Option<Saved>>(storage, name) {
+        None => Answers::new(),
+        Some(Saved::Legacy(keys)) => {
+            let answers = keys.into_iter().map(|k| (k, forget_at(now))).collect();
+            save(storage, name, &answers);
+            answers
+        }
+        Some(Saved::Dated(answers)) => answers,
+    };
+    Mutex::new(answers)
+}
 
 /// How `received` keeps a held send: by root and the device it was for, so
 /// its receipt is never signed for another (#483).
@@ -33,19 +67,14 @@ pub(crate) struct HeldReceives {
     /// Held sends this device already has, by root and the device they were
     /// for (a bare root, from before #483: this one).
     received: Mutex<Vec<String>>,
-    /// Direct offers refused before their sender could cancel a standby.
-    /// Keyed by sender and attempt. A recipient hears neither every
-    /// holder's cancellation nor its expiry, so a newer refusal can never
-    /// prove an older one safe to forget.
-    declined: Mutex<HashSet<Hash>>,
+    /// By sender and attempt, so Send again still asks.
+    declined: Mutex<Answers>,
+    /// By sender and delivery. Only the device that saved it signs a receipt.
+    direct: Mutex<Answers>,
     /// Held sends being received now, by root, and direct sends that may be
     /// held beside them, by their `same` key: how many receives hold each, so
     /// one ending doesn't unmark another of the same send.
     receiving: Mutex<HashMap<String, usize>>,
-    /// Sends received directly a short while ago, so a held copy whose
-    /// cancel is late isn't asked again. In memory and short, so a re-send
-    /// of the same files later still arrives.
-    just_got: Mutex<Vec<(String, Instant)>>,
 }
 
 /// A receive marked as running until dropped, however its offer ends.
@@ -81,21 +110,29 @@ impl Receiving<'_> {
 
     /// The direct send at this key arrived whole: its held copy hears "done".
     pub(crate) fn got_direct(&self) {
-        let mut got = lock(&self.of.just_got);
-        got.retain(|(_, at)| at.elapsed() < JUST_GOT);
-        got.push((self.key.clone(), Instant::now()));
+        let now = now_ms();
+        let mut got = lock(&self.of.direct);
+        got.retain(|_, until| *until > now);
+        got.insert(Hash::new(&self.key), forget_at(now));
+        save(self.of.storage.as_ref(), DIRECT, &got);
     }
 }
 
 impl HeldReceives {
     pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
-        Self {
-            declined: Mutex::new(load_json(storage.as_ref(), DECLINED)),
+        Self::load_at(storage, now_ms())
+    }
+
+    fn load_at(storage: Arc<dyn Storage>, now: u64) -> Self {
+        let receives = Self {
+            declined: load(storage.as_ref(), DECLINED, now),
+            direct: load(storage.as_ref(), DIRECT, now),
             received: Mutex::new(load_json(storage.as_ref(), RECEIVED)),
             storage,
             receiving: Mutex::default(),
-            just_got: Mutex::default(),
-        }
+        };
+        receives.prune(now);
+        receives
     }
 
     /// Marks the held send at `root` for `for_device` (`mine`: this device)
@@ -127,24 +164,70 @@ impl HeldReceives {
 
     /// The holder can offer before the sender has a chance to cancel.
     /// Keep just a fingerprint, not the sender's address or any file names.
-    pub(crate) fn declined_direct(&self, sender: &str, attempt: &str) {
+    pub(crate) fn remember_decline(
+        &self,
+        sender: &str,
+        attempt: &str,
+        expires_at_ms: Option<u64>,
+    ) -> (Hash, u64) {
+        let latest = crate::held::hold_limit(now_ms());
+        let until = expires_at_ms
+            .unwrap_or(latest)
+            .min(latest)
+            .saturating_add(SKEW_MS);
+        let answer = (decline_key(sender, attempt), until);
+        self.merge_declines(&[answer]);
+        answer
+    }
+
+    pub(crate) fn merge_declines(&self, answers: &[(Hash, u64)]) {
+        let now = now_ms();
         let mut declined = lock(&self.declined);
-        declined.insert(decline_key(sender, attempt));
-        if let Err(e) = save_json(self.storage.as_ref(), DECLINED, &*declined) {
-            log::warn!("could not save a decline for a standby copy: {e}");
+        let before = declined.len();
+        declined.retain(|_, until| *until > now);
+        let mut changed = before != declined.len();
+        for &(key, until) in answers {
+            let until = until.min(forget_at(now));
+            if until > now && declined.get(&key).is_none_or(|old| until > *old) {
+                declined.insert(key, until);
+                changed = true;
+            }
+        }
+        if changed {
+            save(self.storage.as_ref(), DECLINED, &declined);
         }
     }
 
-    pub(crate) fn declined(&self, sender: &str, attempt: &str) -> bool {
-        lock(&self.declined).contains(&decline_key(sender, attempt))
+    pub(crate) fn prune(&self, now: u64) {
+        for (name, answers) in [(DECLINED, &self.declined), (DIRECT, &self.direct)] {
+            let mut answers = lock(answers);
+            let before = answers.len();
+            answers.retain(|_, until| *until > now);
+            if answers.len() != before {
+                save(self.storage.as_ref(), name, &answers);
+            }
+        }
     }
 
-    /// Whether the direct send at `key` arrived a short while ago
-    /// (`Some(true)`) or is being received or asked about now (`Some(false)`).
+    pub(crate) fn declines(&self) -> Vec<(Hash, u64)> {
+        let now = now_ms();
+        lock(&self.declined)
+            .iter()
+            .filter(|(_, until)| **until > now)
+            .map(|(&key, &until)| (key, until))
+            .collect()
+    }
+
+    pub(crate) fn declined(&self, sender: &str, attempt: &str) -> bool {
+        lock(&self.declined).contains_key(&decline_key(sender, attempt))
+    }
+
+    /// A completed direct delivery (true) or one still in progress (false).
     pub(crate) fn state(&self, key: &str) -> Option<bool> {
-        let mut got = lock(&self.just_got);
-        got.retain(|(_, at)| at.elapsed() < JUST_GOT);
-        if got.iter().any(|(k, _)| k == key) {
+        if lock(&self.direct)
+            .get(&Hash::new(key))
+            .is_some_and(|until| *until > now_ms())
+        {
             return Some(true);
         }
         lock(&self.receiving).contains_key(key).then_some(false)
@@ -168,6 +251,29 @@ impl HeldReceives {
 mod tests {
     use super::*;
     use crate::platform::MemoryStorage;
+
+    #[test]
+    fn holder_copy_declines_survive_upgrade_then_are_pruned_from_storage() {
+        let storage = Arc::new(MemoryStorage::default());
+        let key = decline_key("sender", "attempt");
+        // Before expiry dates the file was just a list of fingerprints.
+        save_json(storage.as_ref(), DECLINED, &[key]).unwrap();
+        let start = 1_000;
+        let day = 86_400_000;
+        for now in [start, start + 30 * day] {
+            let r = HeldReceives::load_at(storage.clone(), now);
+            assert!(r.declined("sender", "attempt"));
+        }
+        let r = HeldReceives::load_at(storage.clone(), start + 31 * day);
+        assert!(!r.declined("sender", "attempt"));
+        assert!(
+            !storage
+                .load(DECLINED)
+                .unwrap()
+                .unwrap()
+                .contains(&key.to_string())
+        );
+    }
 
     #[test]
     fn a_held_send_is_taken_once_and_remembered_for_its_device() {

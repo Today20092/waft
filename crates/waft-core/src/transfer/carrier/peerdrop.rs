@@ -1325,8 +1325,8 @@ impl Inner {
                     if declined && same_guard.is_some() {
                         let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
                         inner
-                            .held_receives
-                            .declined_direct(&offer.conn.remote_id().to_string(), attempt);
+                            .sync_decline(&offer.conn.remote_id().to_string(), attempt, None)
+                            .await;
                     }
                     // Another of my person's devices took it (#309): no row here.
                     if lock(told).taken.contains(&offer.delivery_id) {

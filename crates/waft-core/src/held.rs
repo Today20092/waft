@@ -80,8 +80,13 @@ impl HeldOutcome {
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
 const COPY_NOTICES: &str = "held_copy_notices";
-#[cfg(not(target_family = "wasm"))]
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The outer deadline shared by all copies, even on different holders.
+pub(crate) fn hold_limit(now: u64) -> u64 {
+    now.saturating_add(u64::from(*crate::settings::KEEP_DAYS.end()) * DAY_MS)
+}
+
 /// The most sends a holder keeps at once, however small (#483).
 #[cfg(not(target_family = "wasm"))]
 const MAX_HELD: usize = 500;
@@ -138,6 +143,10 @@ pub struct Holding {
 struct Record {
     #[serde(flatten)]
     send: HeldSend,
+    /// All copies share this deadline. The local keep setting may end
+    /// this one sooner, but cannot tell when another copy will be gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deadline_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<Files>,
     #[serde(default)]
@@ -194,6 +203,7 @@ pub(crate) enum Which<'a> {
 /// publishing the files, or a standby copy might be offered immediately.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct HandOff {
+    pub expires_at_ms: Option<u64>,
     pub files: Files,
     pub standby: bool,
     pub relay: Option<String>,
@@ -279,6 +289,25 @@ impl HeldStore {
             .map(|r| &r.send)
             .find(|h| h.id == id && h.for_device == target && h.from_device == sender)
             .cloned()
+    }
+
+    /// Local expiry and the shared deadline. A pre-upgrade record already
+    /// has a local expiry, so a restart doesn't buy it another hold period.
+    pub(crate) fn deadlines(&self, id: &str, target: &str) -> Option<(u64, u64)> {
+        let items = lock(&self.items);
+        let r = items
+            .iter()
+            .find(|r| r.send.id == id && r.send.for_device == target)?;
+        let local = r.send.expires_at_ms;
+        Some((local, r.deadline_ms.unwrap_or(local)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_deadline(&self, send: &HeldSend, at: u64) {
+        assert!(self.edit(&send.id, &send.for_device, |r| {
+            r.send.expires_at_ms = at;
+            r.deadline_ms = Some(at);
+        }));
     }
 
     /// The sealed header of a held send, to offer it with.
@@ -582,6 +611,19 @@ impl HeldStore {
             .into_iter()
             .take(crate::my_devices::MAX_DEVICES)
             .collect();
+        // A shorter local policy may drop a copy early. Neither a relay nor
+        // a clock far in the future can extend the previous holder's date.
+        let now = now_ms();
+        let local = now.saturating_add(u64::from(keep_days) * DAY_MS);
+        let deadline_ms = incoming
+            .as_ref()
+            .and_then(|h| h.expires_at_ms)
+            .unwrap_or(local)
+            .min(hold_limit(now));
+        let expires_at_ms = deadline_ms.min(local);
+        if expires_at_ms <= now {
+            return Err(CoreError::invalid("this send has expired"));
+        }
         let (files, standby, copies, push) = match incoming {
             Some(h) => (
                 Some(h.files),
@@ -596,13 +638,14 @@ impl HeldStore {
             from_device,
             for_device,
             size,
-            expires_at_ms: now_ms() + u64::from(keep_days) * DAY_MS,
+            expires_at_ms,
             group,
             copies,
         };
         let mut next = items.clone();
         next.push(Record {
             send: held.clone(),
+            deadline_ms: Some(deadline_ms),
             files,
             header,
             also,
@@ -921,6 +964,7 @@ mod tests {
             None,
             Vec::new(),
             Some(HandOff {
+                expires_at_ms: None,
                 files: files.clone(),
                 standby: false,
                 relay: None,
@@ -1127,6 +1171,7 @@ mod tests {
             None,
             Vec::new(),
             Some(HandOff {
+                expires_at_ms: None,
                 files: files.clone(),
                 standby: false,
                 relay: None,

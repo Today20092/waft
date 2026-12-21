@@ -41,6 +41,7 @@ pub(crate) struct Held {
 }
 
 pub(crate) struct Look {
+    pub now_ms: u64,
     pub held: Vec<Held>,
     /// Contacts online and not blocked.
     pub online: Vec<String>,
@@ -157,6 +158,9 @@ impl HolderSchedule {
         let mut jobs: Vec<(String, String, Job)> = Vec::new();
         for held in look.held {
             let send = held.send;
+            if send.expires_at_ms <= look.now_ms {
+                continue;
+            }
             let at = (send.id.clone(), send.for_device.clone());
             let since = *self.arrived.entry(at).or_insert(now);
             // Beside a direct offer: it waits while its sender is online, and
@@ -321,6 +325,7 @@ mod tests {
 
     fn look(held: Vec<Held>, online: &[&str]) -> Look {
         Look {
+            now_ms: 0,
             held,
             online: online.iter().map(|s| (*s).to_owned()).collect(),
             contacts: ["sender", "phone", "desk"].map(String::from).to_vec(),
@@ -341,6 +346,16 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn holder_copy_is_not_offered_between_expiry_and_the_next_sweep() {
+        let mut s = HolderSchedule::new(TICK);
+        let mut item = send(HeldFor::MyDevices);
+        item.expires_at_ms = 100;
+        let mut view = look(vec![held(item)], &["phone", "desk"]);
+        view.now_ms = 100;
+        assert!(s.plan(Instant::now(), view).is_empty());
     }
 
     #[test]

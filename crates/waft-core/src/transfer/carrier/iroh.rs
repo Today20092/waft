@@ -749,6 +749,8 @@ pub(crate) enum HandOff {
 /// What a sender asks of a holder beside the send itself (ADR 0013).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HoldAsk {
+    /// Absolute deadline for this send, including any further copies.
+    pub(crate) expires_at_ms: Option<u64>,
     /// The recipient's other devices, which may collect it (decision 8).
     pub(crate) also: Vec<String>,
     /// The recipient's push ID, for the sender's or recipient's own holders.

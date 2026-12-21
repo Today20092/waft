@@ -33,6 +33,7 @@ pub(super) struct Hold {
     #[cfg(not(target_family = "wasm"))]
     #[serde(default)]
     standby: bool,
+    expires_at_ms: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
     #[serde(default)]
     also: Vec<String>,
@@ -130,6 +131,12 @@ impl Holds {
 
     fn hear(&mut self, inner: &Inner, peer: &str, body: Body) -> Option<Body> {
         let msg: Hold = serde_json::from_value(Value::Object(body)).ok()?;
+        if msg
+            .expires_at_ms
+            .is_some_and(|until| until <= crate::history::now_ms())
+        {
+            return None;
+        }
         msg.id.parse::<Hash>().ok()?;
         net::parse_id(&msg.target).ok()?;
         let id = msg.delivery_id.clone();
@@ -200,6 +207,7 @@ struct SendHold<'a> {
     header: &'a Sealed,
     target: &'a str,
     ask: Option<&'a HoldAsk>,
+    expires_at_ms: Option<u64>,
 }
 
 impl SendHold<'_> {
@@ -213,6 +221,9 @@ impl SendHold<'_> {
             "delivery_id": id,
             "held": self.ask.is_none(),
         });
+        if let Some(deadline) = self.expires_at_ms {
+            body["expires_at_ms"] = deadline.into();
+        }
         if let Some(ask) = self.ask {
             body["also"] = json!(ask.also);
             body["standby"] = ask.standby.into();
@@ -416,6 +427,7 @@ impl Inner {
             header: &header,
             target: &target,
             ask: Some(&ask),
+            expires_at_ms: ask.expires_at_ms,
         };
         let copied = &copied;
         self.on_hold_link(holder, |_, session| async move {
@@ -469,12 +481,22 @@ impl Inner {
         target: &str,
         withdraw: impl Future<Output = Withdrawn>,
     ) -> Result<(HeldOutcome, Option<Receipt>)> {
+        // Connection setup, a retry or preparing the files can cross the
+        // local expiry between scheduling and actually sending the offer.
+        let (local_expiry, deadline) = self
+            .held
+            .deadlines(&root.to_string(), target)
+            .ok_or_else(|| CoreError::network("offer withdrawn"))?;
+        if crate::history::now_ms() >= local_expiry {
+            return Ok((HeldOutcome::Expired, None));
+        }
         let hold = SendHold {
             root,
             size,
             header: &header,
             target,
             ask: None,
+            expires_at_ms: Some(deadline),
         };
         let id = TransferId::random().0;
         let Some(reply) = hold.tell(session, &id).await? else {
@@ -487,6 +509,9 @@ impl Inner {
             return Ok((HeldOutcome::Outdated, None));
         }
         let files = self.ciphertext(root, target).await?;
+        if crate::history::now_ms() >= local_expiry {
+            return Ok((HeldOutcome::Expired, None));
+        }
         let cancel = Canceller::default();
         let options = SendOptions {
             delivery_id: Some(id.clone()),
@@ -570,6 +595,7 @@ mod tests {
             header: &header,
             target: &target,
             ask: Some(&with_push),
+            expires_at_ms: None,
         };
         let waft = hold.body("d1", true).unwrap();
         assert_eq!(waft.get("push"), Some(&json!("push-id-for-holder-01")));

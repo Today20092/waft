@@ -6831,6 +6831,174 @@ async fn a_direct_offer_waiting_for_its_answer_gets_a_copy_that_a_yes_drops() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_after_direct_save_and_restart_is_not_offered_again() {
+    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+    let transfer = a
+        .core
+        .send(
+            vec![a.file("one.txt", b"once")],
+            vec![Recipient::Contact { id: r.id() }],
+        )
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let offer = r.asked().await;
+    held_alongside(&a, &transfer).await;
+    a.core
+        .inner
+        .outbox
+        .stop_delivery
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("one.txt"), b"once");
+    assert_eq!(h.core.inner.held.list().len(), 1);
+    let r = r.restart().await;
+    a.core.shutdown().await;
+    h.until(|c| c.inner.held.list().is_empty() || !r.core.questions().offers.is_empty())
+        .await;
+    assert!(
+        r.core.questions().offers.is_empty(),
+        "asked again after saving"
+    );
+    assert_eq!(received(&r), 1);
+    h.core.shutdown().await;
+    r.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_after_decline_on_tablet_and_phone_restart_is_not_offered_again() {
+    let (mut a, h, mut phone) = right_away_holder_and_online_contact().await;
+    let mut tablet = Device::start("Tablet").await;
+    pair(&mut phone, &tablet).await;
+    pair(&mut a, &tablet).await;
+    make_mine(&phone, &tablet).await;
+    a.until(|c| {
+        contact_of(c, &phone.id()).is_some_and(|p| p.devices.iter().any(|d| d.id == tablet.id()))
+    })
+    .await;
+    let transfer = a
+        .core
+        .send(
+            vec![a.file("no.txt", b"no")],
+            vec![Recipient::Contact { id: phone.id() }],
+        )
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let (first, other) = (phone.asked().await, tablet.asked().await);
+    held_alongside(&a, &transfer).await;
+    a.core
+        .inner
+        .outbox
+        .stop_delivery
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tablet.core.respond_to_offer(&other.id, false).unwrap();
+    assert_eq!(tablet.finished(&other.id).await, TransferOutcome::Declined);
+    assert_eq!(phone.finished(&first.id).await, TransferOutcome::Cancelled);
+    assert_eq!(a.finished(&transfer).await, TransferOutcome::Declined);
+    assert_eq!(h.core.inner.held.list().len(), 1);
+    tablet.core.shutdown().await;
+    let phone = phone.restart().await;
+    a.core.shutdown().await;
+    h.until(|c| c.inner.held.list().is_empty() || !phone.core.questions().offers.is_empty())
+        .await;
+    assert!(
+        phone.core.questions().offers.is_empty(),
+        "asked again after declining elsewhere"
+    );
+    assert!(phone.core.history().is_empty());
+    h.core.shutdown().await;
+    phone.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_on_day_29_expires_before_a_decline_can_be_forgotten() {
+    let (a, mut h, r, _) = missed_decline(false).await;
+    r.core.shutdown().await;
+    let second = own_holder(&mut h, "Second").await;
+    second
+        .core
+        .patch_settings(SettingsPatch {
+            hold_keep_days: Some(30),
+            ..Default::default()
+        })
+        .unwrap();
+    // Put the first holder's snapshot on day 29 of a 30-day hold.
+    let day = 86_400_000;
+    let store = &h.core.inner.held;
+    let day_29 = history::now_ms();
+    store.set_deadline(&store.list()[0], day_29 + day);
+    let held = &store.list()[0];
+    let to = net::parse_id(&second.id().0).unwrap();
+    let answer = h.core.inner.copy_to_holder(held, to).await.unwrap();
+    assert_eq!(answer, crate::transfer::HandOff::Held);
+    let copy = second.core.inner.held.list().remove(0);
+    assert_eq!(
+        second.core.inner.held.deadlines(&copy.id, &copy.for_device),
+        Some((day_29 + day, day_29 + day))
+    );
+    second.core.inner.held.expire(day_29).await;
+    assert_eq!(second.core.inner.held.list().len(), 1);
+    second.core.inner.held.expire(held.expires_at_ms).await;
+    assert!(
+        second.core.inner.held.list().is_empty(),
+        "a day-29 copy outlived the decline"
+    );
+    assert_eq!(copy.expires_at_ms, held.expires_at_ms);
+    for d in [a, h, second] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Neither holder knows of the other, so no end notice can hide a repeat.
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_after_declining_the_first_holder_is_not_offered_again() {
+    let (mut a, mut r) = paired().await;
+    let h = Device::start("First").await;
+    let second = Device::start("Second").await;
+    pair(&mut a, &h).await;
+    pair(&mut a, &second).await;
+    let target = net::parse_id(&r.id().0).unwrap();
+    let inner = &a.core.inner;
+    let plain = inner.import(&[a.file("held.txt", b"no")]).await.unwrap();
+    let content = inner.seal_content(&plain, &[target]).await.unwrap();
+    for holder in [&h, &second] {
+        keep_for_offer(&a, holder, &r, &content).await;
+    }
+    let release = |holder: &Device| {
+        let store = &holder.core.inner.held;
+        assert!(store.set_standby(
+            &content.root.to_string(),
+            &target.to_string(),
+            &a.id().0,
+            false
+        ));
+        store.wake.notify_one();
+    };
+    release(&h);
+    let offer = r.asked().await;
+    r.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Declined);
+    h.until(|c| c.inner.held.list().is_empty()).await;
+    let r = r.restart().await;
+    release(&second);
+    second
+        .until(|c| c.inner.held.list().is_empty() || !r.core.questions().offers.is_empty())
+        .await;
+    assert!(
+        r.core.questions().offers.is_empty(),
+        "asked again by another holder"
+    );
+    for d in [a, r, h, second] {
+        d.core.shutdown().await;
+    }
+}
+
 /// Stop just the delivery loop, so the real decline reaches History but
 /// neither its recipient event nor its final event can settle the Outbox.
 async fn missed_decline(queued: bool) -> (Device, Device, Device, TransferId) {
@@ -7010,7 +7178,7 @@ async fn later_declines_never_displace_an_outstanding_standby() {
         r.core
             .inner
             .held_receives
-            .declined_direct(&a.id().0, &format!("other-{i}"));
+            .remember_decline(&a.id().0, &format!("other-{i}"), None);
     }
     standby_after_decline(a, h, r).await;
 }

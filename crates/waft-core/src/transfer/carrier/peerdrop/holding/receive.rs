@@ -65,9 +65,10 @@ impl Inner {
             .as_deref()
             .map(|d| format!("same {sender} {d}"))
             .or_else(|| opened.plain.map(|plain| format!("same {sender} {plain}")));
-        if let Some(attempt) = &opened.standby
-            && self.held_receives.declined(&sender.to_string(), attempt)
-        {
+        // A standby shares the direct attempt's answer. For a send that
+        // only went through holders, every copy has the same sealed root.
+        let attempt = opened.standby.unwrap_or_else(|| format!("held {id}"));
+        if self.held_receives.declined(&sender.to_string(), &attempt) {
             return refuse(DeclineReason::UserDeclined);
         }
         if let Some(key) = same
@@ -108,6 +109,7 @@ impl Inner {
             known: true,
             app: None,
         };
+        let target_here = instead_of.is_none();
         let (consent, _, _auto) =
             self.consent(slot, Some(&contact), false, None, Some(name), instead_of);
         let inner = &self;
@@ -123,6 +125,12 @@ impl Inner {
         let (answer, offer, guard) = (&answer, &offer, &guard);
         let carry = |sink: crate::transfer::OfferAnswer, cancel: watch::Receiver<bool>| async move {
             let Ok(sink) = sink else {
+                // "Leave it for my phone" on another device isn't a no.
+                if target_here && sink == Err(true) {
+                    inner
+                        .sync_decline(&sender.to_string(), &attempt, msg.expires_at_ms)
+                        .await;
+                }
                 refuse(DeclineReason::UserDeclined);
                 return End::Cancelled;
             };

@@ -277,11 +277,12 @@ mod tests {
         };
         assert_eq!(list, vec![shared]);
         let synced = Synced {
-            digest: Some(Digest {
+            digest: Some(Box::new(Digest {
+                declines: None,
                 profile_ms: 3,
                 faces: None,
                 contacts: vec![("c".into(), 9, true)],
-            }),
+            })),
             ..Synced::default()
         };
         let Request::Synced(back) = trip(&Request::Synced(synced)) else {

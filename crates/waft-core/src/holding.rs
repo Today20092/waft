@@ -362,7 +362,14 @@ impl Inner {
         else {
             return Ok(HandOff::Refused);
         };
+        let Some((local, deadline)) = self.held.deadlines(id, for_device) else {
+            return Ok(HandOff::Refused);
+        };
+        if local <= crate::history::now_ms() {
+            return Ok(HandOff::Refused);
+        }
         let ask = HoldAsk {
+            expires_at_ms: Some(deadline),
             also: self
                 .held
                 .devices(id, for_device)
@@ -477,7 +484,9 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
         // these also run at startup.
         if swept {
             this.sweep_kept().await;
-            this.held.expire(crate::history::now_ms()).await;
+            let now = crate::history::now_ms();
+            this.held_receives.prune(now);
+            this.held.expire(now).await;
         }
         let contacts = this.contacts.list();
         let online: Vec<String> = (contacts.iter())
@@ -502,6 +511,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
             .map(|c| c.id.0.clone())
             .collect();
         let look = schedule::Look {
+            now_ms: crate::history::now_ms(),
             held,
             online,
             contacts: contacts.iter().map(|c| c.id.0.clone()).collect(),
