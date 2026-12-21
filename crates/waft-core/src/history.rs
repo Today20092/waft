@@ -269,15 +269,21 @@ impl HistoryEntry {
             changed = true;
         }
         if changed {
-            self.all_arrived();
+            self.settle_outcome();
             self.settle();
         }
         changed
     }
 
-    fn all_arrived(&mut self) {
+    fn settle_outcome(&mut self) {
         if self.results.values().all(|r| r.delivery.arrived()) {
             self.outcome = TransferOutcome::Completed;
+        } else if self
+            .results
+            .values()
+            .all(|r| r.delivery == Delivery::Declined)
+        {
+            self.outcome = TransferOutcome::Declined;
         }
     }
 
@@ -295,7 +301,7 @@ impl HistoryEntry {
             }
         }
         if changed {
-            self.all_arrived();
+            self.settle_outcome();
             self.settle();
         }
         changed
@@ -472,7 +478,7 @@ impl Running {
             },
         };
         if outcome.is_none() {
-            entry.all_arrived();
+            entry.settle_outcome();
         }
         entry.settle();
 
@@ -498,6 +504,13 @@ impl Running {
 struct Document {
     entries: Vec<HistoryEntry>,
     sending: Vec<SendEnd>,
+    // A decline still owed to the Outbox survives Clear without keeping any
+    // History row, file name or contact. Forget it once the entry is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    declined: Vec<OutboxId>,
+    // A queued try has one recipient. A standby follows just its own leg.
+    #[serde(skip)]
+    waiting: Vec<(TransferId, Option<crate::ContactId>, OutboxId)>,
     #[serde(skip)]
     not_saved: bool,
 }
@@ -526,6 +539,7 @@ fn salvage(raw: &str) -> Option<Stored> {
         serde_json::Value::Object(mut fields) => Stored::Current(Document {
             entries: valid_rows(fields.remove("entries").unwrap_or_default()),
             sending: valid_rows(fields.remove("sending").unwrap_or_default()),
+            declined: valid_rows(fields.remove("declined").unwrap_or_default()),
             ..Default::default()
         }),
         rows => Stored::Legacy(valid_rows(rows)),
@@ -834,7 +848,7 @@ impl History {
         if let Some(left) = left {
             row.retries.left.insert(key, left);
         }
-        row.all_arrived();
+        row.settle_outcome();
         row.settle();
         let row = row.clone();
         entries.iter_mut().for_each(|e| {
@@ -946,6 +960,71 @@ impl History {
         lock(&self.running).get(id).map_or(0, |r| r.items.len())
     }
 
+    /// The recipient event may be the last write before a restart.
+    fn declined(&self, id: &TransferId, who: &crate::ContactId) {
+        let mut doc = lock(&self.document);
+        let Document {
+            waiting,
+            declined,
+            sending,
+            entries,
+            ..
+        } = &mut *doc;
+        let before = declined.len();
+        for (transfer, contact, entry) in waiting {
+            if transfer == id
+                && contact.as_ref().is_none_or(|c| c == who)
+                && !declined.contains(entry)
+            {
+                // Save the answer and its marker together. A queued try
+                // can end before it has a row of its own.
+                declined.push(entry.clone());
+                if contact.is_none() {
+                    for row in &mut *entries {
+                        row.queued_is(entry, &Delivery::Declined.into());
+                    }
+                }
+            }
+        }
+        if before != declined.len() {
+            if let Some(end) = sending.iter_mut().find(|e| e.row.id == *id) {
+                let key = recipient_key(&Recipient::Contact { id: who.clone() });
+                end.row.results.insert(key, Delivery::Declined.into());
+                end.row.settle_outcome();
+                end.row.settle();
+            }
+            self.persist(&mut doc);
+        }
+    }
+
+    /// A saved answer outranks recovery, including rows saved by versions
+    /// before we kept declines separately for the Outbox.
+    pub(crate) fn outbox_outcome(
+        &self,
+        entry: &OutboxEntry,
+        id: &TransferId,
+    ) -> Option<TransferOutcome> {
+        let doc = lock(&self.document);
+        if doc.declined.contains(&entry.id) {
+            return Some(TransferOutcome::Declined);
+        }
+        let row = doc.entries.iter().find(|row| row.id == *id)?;
+        if entry.alongside.is_some() {
+            let to = Recipient::Contact {
+                id: entry.contact.clone(),
+            };
+            if let Some(result) = row.results.get(&recipient_key(&to)) {
+                return match result.delivery {
+                    Delivery::Declined => Some(TransferOutcome::Declined),
+                    Delivery::Cancelled => Some(TransferOutcome::Cancelled),
+                    d if d.arrived() => Some(TransferOutcome::Completed),
+                    _ => None,
+                };
+            }
+        }
+        Some(row.outcome.clone())
+    }
+
     /// A standby copy takes over an unanswered offer on restart. Its eventual
     /// row belongs to this send, just like a recipient queued while offline.
     pub(crate) fn recover_alongside(&self, id: &TransferId, entry: &OutboxEntry) {
@@ -990,6 +1069,19 @@ impl History {
     /// discarded.
     pub(crate) fn outbox_changed(&self, outbox: &[OutboxEntry]) {
         let mut doc = lock(&self.document);
+        doc.waiting = outbox
+            .iter()
+            .filter_map(|e| {
+                if let OutboxState::Delivering { transfer } = &e.state {
+                    Some((transfer.clone(), None, e.id.clone()))
+                } else {
+                    Some((e.alongside.clone()?, Some(e.contact.clone()), e.id.clone()))
+                }
+            })
+            .collect();
+        let before = doc.declined.len();
+        doc.declined.retain(|id| outbox.iter().any(|e| e.id == *id));
+        let pruned = before != doc.declined.len();
         let entries = &mut doc.entries;
         let mut changed = false;
         for e in entries.iter_mut() {
@@ -1011,6 +1103,8 @@ impl History {
         }
         if changed {
             self.changed(doc);
+        } else if pruned {
+            self.persist(&mut doc);
         }
     }
 
@@ -1095,7 +1189,11 @@ impl History {
     pub(crate) fn clear(&self) -> Result<()> {
         let mut running = lock(&self.running);
         let mut doc = lock(&self.document);
-        let empty = Document::default();
+        let empty = Document {
+            declined: doc.declined.clone(),
+            waiting: doc.waiting.clone(),
+            ..Default::default()
+        };
         save_json(self.storage.as_ref(), KEY, &empty)?;
         *doc = empty;
         for r in running
@@ -1177,6 +1275,11 @@ impl History {
             }
             TransferChange::Recipient { recipient, state } => {
                 if let Some(r) = running.get_mut(&event.id) {
+                    if let (Recipient::Contact { id }, RecipientState::Declined) =
+                        (recipient, state)
+                    {
+                        self.declined(&event.id, id);
+                    }
                     let queued = matches!(state, RecipientState::Queued { .. });
                     if queued && !r.recipients.contains(recipient) {
                         r.recipients.push(recipient.clone());
@@ -1713,6 +1816,111 @@ mod tests {
                 History::load(storage.clone(), EventBus::new()).list(),
                 h.list()
             );
+        }
+    }
+
+    /// A restart at the first saved evidence of a decline, before the
+    /// recipient result or Finished event reached the History row.
+    fn restart_at_decline_marker(queued: bool) {
+        let (h, storage) = history();
+        let transfer = TransferId("try".into());
+        let mut copy = entry("copy", OutboxState::Queued);
+        let parent = if queued {
+            sent(
+                &h,
+                "parent",
+                "d",
+                &[(
+                    "c",
+                    RecipientState::Queued {
+                        entry: copy.id.clone(),
+                    },
+                )],
+            );
+            copy.state = OutboxState::Delivering {
+                transfer: transfer.clone(),
+            };
+            TransferId("parent".into())
+        } else {
+            sending(&h, "try", "d", &[("c", RecipientState::Waiting)]);
+            copy.alongside = Some(transfer.clone());
+            transfer.clone()
+        };
+        save_json(storage.as_ref(), "outbox", &[copy.clone()]).unwrap();
+        h.outbox_changed(std::slice::from_ref(&copy));
+        h.declined(&transfer, &copy.contact);
+        for _ in 0..2 {
+            let history = Arc::new(History::load(storage.clone(), EventBus::new()));
+            let folders = crate::drop_folder::DropFolders::load(storage.clone(), EventBus::new());
+            let outbox = crate::outbox::Outbox::load(
+                storage.clone(),
+                EventBus::new(),
+                Arc::new(folders),
+                history.clone(),
+            );
+            assert!(outbox.list().is_empty());
+            let row = history.get(&parent).unwrap();
+            assert_eq!(
+                row.results.values().next().unwrap().delivery,
+                Delivery::Declined
+            );
+            assert_eq!(row.outcome, TransferOutcome::Declined);
+            assert!(!row.needs_attention);
+        }
+    }
+
+    #[test]
+    fn direct_decline_marker_recovers_the_recipient_result() {
+        restart_at_decline_marker(false);
+    }
+
+    #[test]
+    fn queued_decline_marker_recovers_the_parent_result() {
+        restart_at_decline_marker(true);
+    }
+
+    #[test]
+    fn interrupted_sender_only_releases_the_unanswered_standby() {
+        let (h, storage) = history();
+        // A pre-upgrade document has only the in-flight per-recipient results.
+        sending(
+            &h,
+            "s",
+            "s",
+            &[
+                ("c", RecipientState::Declined),
+                ("other", RecipientState::Waiting),
+            ],
+        );
+        let mut copy = entry(
+            "copy",
+            OutboxState::Held {
+                holder: crate::ContactId("pc".into()),
+                holder_name: "PC".into(),
+                root: "root".into(),
+                copies: vec![],
+            },
+        );
+        copy.alongside = Some(TransferId("s".into()));
+        let mut other = copy.clone();
+        other.id = OutboxId("other".into());
+        other.contact = crate::ContactId("other".into());
+        save_json(storage.as_ref(), "outbox", &[copy, other.clone()]).unwrap();
+        for _ in 0..2 {
+            let history = Arc::new(History::load(storage.clone(), EventBus::new()));
+            let folders = crate::drop_folder::DropFolders::load(storage.clone(), EventBus::new());
+            let outbox = crate::outbox::Outbox::load(
+                storage.clone(),
+                EventBus::new(),
+                Arc::new(folders),
+                history,
+            );
+            assert_eq!(*lock(&outbox.to_release), [other.id.clone()]);
+            assert_eq!(outbox.list().len(), 1);
+            let cancels = outbox.untold_cancels();
+            assert_eq!(cancels.len(), 1);
+            assert_eq!(cancels[0].for_device, "c");
+            assert_eq!(cancels[0].holder, "pc");
         }
     }
 

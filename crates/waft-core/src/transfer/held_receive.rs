@@ -2,14 +2,16 @@
 //! receiving now, so a send kept twice (ADR 0013, decision 7), or asked for
 //! directly and held beside it, is taken once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iroh_blobs::Hash;
 use n0_future::time::Instant;
 
 use crate::platform::{Storage, load_json, lock, save_json};
 
+const DECLINED: &str = "held_declined";
 const RECEIVED: &str = "held_received";
 /// How many held sends a recipient remembers having, to answer repeat offers.
 const RECEIVED_KEEP: usize = 500;
@@ -22,11 +24,20 @@ fn received_key(root: &str, for_device: &str) -> String {
     format!("{root} {for_device}")
 }
 
+fn decline_key(sender: &str, attempt: &str) -> Hash {
+    Hash::new(format!("{sender} {attempt}"))
+}
+
 pub(crate) struct HeldReceives {
     storage: Arc<dyn Storage>,
     /// Held sends this device already has, by root and the device they were
     /// for (a bare root, from before #483: this one).
     received: Mutex<Vec<String>>,
+    /// Direct offers refused before their sender could cancel a standby.
+    /// Keyed by sender and attempt. A recipient hears neither every
+    /// holder's cancellation nor its expiry, so a newer refusal can never
+    /// prove an older one safe to forget.
+    declined: Mutex<HashSet<Hash>>,
     /// Held sends being received now, by root, and direct sends that may be
     /// held beside them, by their `same` key: how many receives hold each, so
     /// one ending doesn't unmark another of the same send.
@@ -79,6 +90,7 @@ impl Receiving<'_> {
 impl HeldReceives {
     pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
         Self {
+            declined: Mutex::new(load_json(storage.as_ref(), DECLINED)),
             received: Mutex::new(load_json(storage.as_ref(), RECEIVED)),
             storage,
             receiving: Mutex::default(),
@@ -111,6 +123,20 @@ impl HeldReceives {
         receiving.insert(root.to_owned(), 1);
         drop(receiving);
         Ok(self.guard(root))
+    }
+
+    /// The holder can offer before the sender has a chance to cancel.
+    /// Keep just a fingerprint, not the sender's address or any file names.
+    pub(crate) fn declined_direct(&self, sender: &str, attempt: &str) {
+        let mut declined = lock(&self.declined);
+        declined.insert(decline_key(sender, attempt));
+        if let Err(e) = save_json(self.storage.as_ref(), DECLINED, &*declined) {
+            log::warn!("could not save a decline for a standby copy: {e}");
+        }
+    }
+
+    pub(crate) fn declined(&self, sender: &str, attempt: &str) -> bool {
+        lock(&self.declined).contains(&decline_key(sender, attempt))
     }
 
     /// Whether the direct send at `key` arrived a short while ago

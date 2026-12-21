@@ -1062,6 +1062,7 @@ impl Host for Serving {
         drop(receiving);
         let mut told = lock(&self.told);
         let heard = Heard {
+            attempt: told.attempts.remove(&offer.delivery_id),
             texts: (told.texts.remove(&offer.delivery_id)).unwrap_or_default(),
             folder: told.folders.remove(&offer.delivery_id),
             told: self.told.clone(),
@@ -1133,6 +1134,8 @@ fn is_custom_transport(conn: &Connection) -> bool {
 
 /// What a receive heard beside its offer.
 struct Heard {
+    /// An offer with its own standby, distinct from a previous attempt.
+    attempt: Option<String>,
     /// The words of its texts, by item id.
     texts: HashMap<String, String>,
     /// The Drop folder it comes from, by its sender's word.
@@ -1315,18 +1318,28 @@ impl Inner {
         };
         let (inner, answer, recipient) = (&self, &answer, &recipient);
         let (offer, offered, contact, told) = (&offer, &offered, &contact, &heard.told);
-        let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
-            if let (Some(sink), Some(tag), Some(c)) = (&sink, approving, contact) {
+        let carry = |sink: crate::transfer::OfferAnswer, cancel: watch::Receiver<bool>| async move {
+            let sink = match sink {
+                Ok(sink) => sink,
+                Err(declined) => {
+                    if declined && same_guard.is_some() {
+                        let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
+                        inner
+                            .held_receives
+                            .declined_direct(&offer.conn.remote_id().to_string(), attempt);
+                    }
+                    // Another of my person's devices took it (#309): no row here.
+                    if lock(told).taken.contains(&offer.delivery_id) {
+                        inner.history.forget(id);
+                    }
+                    let _ = answer.try_send(Err(DeclineReason::UserDeclined));
+                    return End::Cancelled;
+                }
+            };
+            if let (Some(tag), Some(c)) = (approving, contact) {
                 inner.accept_drop_folder(&c.id, tag, sink.clone());
             }
-            let Some(sink) = sink.map(|sink| folder.unwrap_or(sink)) else {
-                // Another of my person's devices took it (#309): no row here.
-                if lock(told).taken.contains(&offer.delivery_id) {
-                    inner.history.forget(id);
-                }
-                let _ = answer.try_send(Err(DeclineReason::UserDeclined));
-                return End::Cancelled;
-            };
+            let sink = folder.unwrap_or(sink);
             let sink = match contact {
                 Some(c) => inner.sender_sink(Some(c), sink, drop_folder).await,
                 None => sink,

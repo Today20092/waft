@@ -65,6 +65,11 @@ impl Inner {
             .as_deref()
             .map(|d| format!("same {sender} {d}"))
             .or_else(|| opened.plain.map(|plain| format!("same {sender} {plain}")));
+        if let Some(attempt) = &opened.standby
+            && self.held_receives.declined(&sender.to_string(), attempt)
+        {
+            return refuse(DeclineReason::UserDeclined);
+        }
         if let Some(key) = same
             && let Some(got) = self.held_receives.state(&key)
         {
@@ -116,8 +121,8 @@ impl Inner {
             inner.history.forget(transfer);
         };
         let (answer, offer, guard) = (&answer, &offer, &guard);
-        let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
-            let Some(sink) = sink else {
+        let carry = |sink: crate::transfer::OfferAnswer, cancel: watch::Receiver<bool>| async move {
+            let Ok(sink) = sink else {
                 refuse(DeclineReason::UserDeclined);
                 return End::Cancelled;
             };

@@ -1034,13 +1034,13 @@ impl Transfers {
     /// [`Self::run_legs`]: asks the user if `consent` says to (until the sender
     /// is `gone`), hands the answer to `carry`, and turns its end into the
     /// outcome. The Carrier's `carry` tells its sender the answer and, given a
-    /// place to save, fetches as one leg; a refused receive ends cancelled.
+    /// place to save, fetches as one leg; a refusal distinguishes a decline from cancellation.
     async fn run_receive<F>(
         &self,
         receive: Receive,
         consent: Consent<'_>,
         gone: impl Future,
-        carry: impl FnOnce(Option<ReceiveSink>, watch::Receiver<bool>) -> F,
+        carry: impl FnOnce(OfferAnswer, watch::Receiver<bool>) -> F,
     ) where
         F: Future<Output = End>,
     {
@@ -1076,9 +1076,9 @@ impl Transfers {
             }
         };
         let outcome = match sink {
-            Ok(sink) => outcome(&[(from, carry(Some(sink), cancel).await)], true),
+            Ok(sink) => outcome(&[(from, carry(Ok(sink), cancel).await)], true),
             Err(declined) => {
-                carry(None, cancel).await;
+                carry(Err(declined), cancel).await;
                 if declined {
                     TransferOutcome::Declined
                 } else {
@@ -1099,7 +1099,7 @@ impl Transfers {
         slot: OfferSlot<'_>,
         gone: impl Future,
         cancel: &mut watch::Receiver<bool>,
-    ) -> std::result::Result<ReceiveSink, bool> {
+    ) -> OfferAnswer {
         let mut answer = self.wait_answer(&offer.id, &offer.question);
         // Now counted as waiting for an answer.
         drop(slot);
@@ -1201,14 +1201,14 @@ fn alone_if_link_or_code(to: &[Recipient]) -> Result<()> {
 
 /// What a send does with a Contact that goes away before it answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IfUnreachable {
+pub(crate) enum IfUnreachable<'a> {
     /// Its leg fails (tests that send whatever the presence).
     #[cfg(test)]
     Fail,
     /// It gets an Outbox entry, to be held, instead of a failure (#173).
     Queue,
     /// A try of an Outbox entry, which stays queued: no History row.
-    Retry,
+    Retry(&'a OutboxId),
 }
 
 impl Inner {
@@ -1333,12 +1333,14 @@ impl Inner {
         content: Arc<Content>,
         items: Vec<SendItem>,
         to: Vec<Recipient>,
-        unreachable: IfUnreachable,
+        unreachable: IfUnreachable<'_>,
     ) -> Result<TransferId> {
         let peers = self.peers_of(&to)?;
         let id = TransferId::random();
         let cancel = self.transfers.begin(&id, peers)?;
-        if unreachable == IfUnreachable::Retry {
+        let retry = matches!(unreachable, IfUnreachable::Retry(_));
+        let queue = unreachable == IfUnreachable::Queue;
+        if retry {
             lock(&self.transfers.retried).insert(id.clone());
         }
         self.history.remember_sources(&id, items.clone());
@@ -1364,7 +1366,15 @@ impl Inner {
                 recipients: to.clone(),
             },
         );
-        if unreachable != IfUnreachable::Retry {
+        if let IfUnreachable::Retry(entry) = unreachable {
+            // Link the try before it can answer, even on another worker.
+            self.outbox.set_state(
+                entry,
+                crate::OutboxState::Delivering {
+                    transfer: id.clone(),
+                },
+            );
+        } else {
             self.history.track_send(&id);
         }
         let inner = self.clone();
@@ -1384,8 +1394,7 @@ impl Inner {
                     match ended {
                         // A copy waits beside this offer: it delivers it instead.
                         Err(End::Unreachable(_))
-                            if unreachable == IfUnreachable::Queue
-                                && inner.outbox.alongside_of(task_id, id).is_some() =>
+                            if queue && inner.outbox.alongside_of(task_id, id).is_some() =>
                         {
                             let Some(entry) = inner.outbox.alongside_of(task_id, id) else {
                                 return ended;
@@ -1401,14 +1410,14 @@ impl Inner {
                         // failed would be wrong (#466, #591).
                         // Their cancel partway is an end, which nothing else would tell.
                         Err(end @ (End::Unreachable(_) | End::Failed(_) | End::Partial(..)))
-                            if unreachable == IfUnreachable::Retry
+                            if retry
                                 && !*cancel.borrow()
                                 && !matches!(end, End::Partial(CoreError::Cancelled, _)) =>
                         {
                             inner.history.forget(task_id);
                             Err(end)
                         }
-                        Err(End::Unreachable(error)) if unreachable == IfUnreachable::Queue => {
+                        Err(End::Unreachable(error)) if queue => {
                             let entry = inner
                                 .outbox
                                 .enqueue_again(
@@ -1686,8 +1695,8 @@ impl Inner {
             // The listing stays tagged until the receive is over.
             let _listing = listing;
             let (inner, id) = (&inner, &task_id);
-            let carry = |sink: Option<ReceiveSink>, cancel| async move {
-                let Some(sink) = sink else {
+            let carry = |sink: OfferAnswer, cancel| async move {
+                let Ok(sink) = sink else {
                     return End::Cancelled;
                 };
                 let fetch = Fetch {
@@ -1738,8 +1747,8 @@ impl Inner {
         n0_future::task::spawn(async move {
             let expected = (total, incoming.count());
             let (inner, task_id) = (&inner, &task_id);
-            let carry = |sink: Option<ReceiveSink>, cancel| async move {
-                let Some(sink) = sink else {
+            let carry = |sink: OfferAnswer, cancel| async move {
+                let Ok(sink) = sink else {
                     return End::Cancelled;
                 };
                 let cancel = &cancel;
@@ -2000,8 +2009,8 @@ impl Inner {
         };
         let id = &receive.id.clone();
         let (inner, answer, recipient) = (&*self, &answer, &recipient);
-        let carry = |sink: Option<ReceiveSink>, cancel| async move {
-            let Some(sink) = sink else {
+        let carry = |sink: OfferAnswer, cancel| async move {
+            let Ok(sink) = sink else {
                 let _ = answer.try_send(false);
                 return End::Cancelled;
             };
@@ -2806,6 +2815,9 @@ struct Receive {
     cancel: watch::Receiver<bool>,
 }
 
+/// A destination, an explicit decline (true), or a withdrawn offer (false).
+type OfferAnswer = std::result::Result<ReceiveSink, bool>;
+
 /// Whether a receive asks the user first, and where it saves otherwise.
 enum Consent<'a> {
     /// A link or code: whoever opened it already chose, and where to.
@@ -3343,8 +3355,8 @@ mod tests {
         let slot = transfers.reserve_offer("a").unwrap();
         let handed = &Mutex::new(None);
         // Says `Done` whatever it gets: a refusal must still end cancelled.
-        let carry = |sink, _| async move {
-            *lock(handed) = Some(sink);
+        let carry = |sink: OfferAnswer, _| async move {
+            *lock(handed) = Some(sink.ok());
             End::Done
         };
         let consent = Consent::Ask {
@@ -3430,7 +3442,7 @@ mod tests {
         let carry = |sink, _| {
             let (transfers, id, from, gone) = (&transfers, &id, &from, gone.clone());
             async move {
-                assert_eq!(sink, Some(default_sink()));
+                assert_eq!(sink, Ok(default_sink()));
                 let leg = |report: Reporter| async move {
                     report.report(Step::Transferring);
                     Err(gone.into())
@@ -3472,7 +3484,7 @@ mod tests {
         let receive = started(&transfers, &id, &Recipient::Link);
         let given = Consent::Given(folder.clone());
         let carry = |sink, _| async move {
-            assert_eq!(sink, Some(folder));
+            assert_eq!(sink, Ok(folder));
             End::Done
         };
         let gone = std::future::pending::<()>();
@@ -3484,7 +3496,7 @@ mod tests {
         let receive = started(&transfers, &id, &nearby("b"));
         let auto = Consent::Auto(transfers.reserve_offer("b").unwrap());
         let carry = |sink, _| async move {
-            assert_eq!(sink, Some(default_sink()));
+            assert_eq!(sink, Ok(default_sink()));
             End::Done
         };
         let gone = std::future::pending::<()>();

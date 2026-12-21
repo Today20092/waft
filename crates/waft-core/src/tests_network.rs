@@ -6831,6 +6831,190 @@ async fn a_direct_offer_waiting_for_its_answer_gets_a_copy_that_a_yes_drops() {
     }
 }
 
+/// Stop just the delivery loop, so the real decline reaches History but
+/// neither its recipient event nor its final event can settle the Outbox.
+async fn missed_decline(queued: bool) -> (Device, Device, Device, TransferId) {
+    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+    let items = vec![a.file("declined.txt", b"no thanks")];
+    let transfer = if queued {
+        let entry = a.core.enqueue(r.id(), items).unwrap();
+        a.wait(|event| {
+            let CoreEvent::Outbox(entries) = event else {
+                return None;
+            };
+            let e = entries.iter().find(|e| e.id == entry.id)?;
+            match &e.state {
+                OutboxState::Delivering { transfer } => Some(transfer.clone()),
+                _ => None,
+            }
+        })
+        .await
+    } else {
+        a.core
+            .send(items, vec![Recipient::Contact { id: r.id() }])
+            .await
+            .unwrap()
+            .transfer
+            .unwrap()
+    };
+    let offer = r.offered().await;
+    a.until(|core| {
+        core.outbox().iter().any(|e| {
+            e.alongside.as_ref() == Some(&transfer) && matches!(e.state, OutboxState::Held { .. })
+        })
+    })
+    .await;
+    assert_eq!(h.core.inner.held.list().len(), 1);
+    a.core
+        .inner
+        .outbox
+        .stop_delivery
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    if queued {
+        a.core.clear_history().unwrap();
+    }
+    r.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.finished(&transfer).await, TransferOutcome::Declined);
+    assert_eq!(a.core.outbox().len(), if queued { 2 } else { 1 });
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Declined);
+    (a, h, r, transfer)
+}
+
+async fn restart_after_decline(queued: bool) {
+    let (mut a, h, r, transfer) = missed_decline(queued).await;
+    a.storage = Arc::new(a.storage.snapshot());
+    let a = a.restart().await;
+    if queued {
+        assert!(a.core.history().is_empty());
+        assert!(
+            !a.core
+                .outbox()
+                .iter()
+                .any(|e| !matches!(e.state, OutboxState::Held { .. })),
+            "queued offer survived its decline"
+        );
+    } else {
+        assert_eq!(got_of(&a.core, &transfer, &r.id()), Delivery::Declined);
+    }
+    assert!(a.core.outbox().is_empty(), "standby survived its decline");
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    a.until(|core| core.inner.outbox.untold_cancels().is_empty())
+        .await;
+    assert!(r.core.questions().offers.is_empty());
+    assert_eq!(r.core.history().len(), 1);
+    assert_eq!(r.core.history()[0].outcome, TransferOutcome::Declined);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_after_decline_cancels_the_standby() {
+    restart_after_decline(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_after_decline_drops_the_queued_offer_even_with_history_cleared() {
+    restart_after_decline(true).await;
+}
+
+/// The holder can notice the sender went away before the sender restarts
+/// and tells it to cancel. The recipient must still remember their answer.
+async fn standby_after_decline(a: Device, h: Device, r: Device) {
+    let r = r.restart().await;
+    a.core.shutdown().await;
+    h.until(|core| core.inner.held.list().is_empty() || !r.core.questions().offers.is_empty())
+        .await;
+    assert!(
+        r.core.questions().offers.is_empty(),
+        "a second prompt from the holder"
+    );
+    assert_eq!(r.core.history().len(), 1);
+    h.core.shutdown().await;
+    r.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standby_cannot_offer_a_declined_send_while_the_sender_is_down() {
+    let (a, h, r, _) = missed_decline(false).await;
+    standby_after_decline(a, h, r).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_decline_stops_the_standby_while_the_sender_is_down() {
+    // The direct attempt has a different id from the queued delivery.
+    let (a, h, r, _) = missed_decline(true).await;
+    standby_after_decline(a, h, r).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_again_after_decline_keeps_its_own_standby() {
+    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+    let first = a
+        .core
+        .send(
+            vec![a.file("again.txt", b"another try")],
+            vec![Recipient::Contact { id: r.id() }],
+        )
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let offer = r.offered().await;
+    a.until(|core| {
+        core.outbox()
+            .iter()
+            .any(|e| matches!(e.state, OutboxState::Held { .. }))
+    })
+    .await;
+    r.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.finished(&first).await, TransferOutcome::Declined);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    let second = a.core.resend(&first, None).await.unwrap().transfer.unwrap();
+    let prompt = r.offered().await;
+    a.until(|core| {
+        core.outbox().iter().any(|e| {
+            e.alongside.as_ref() == Some(&second) && matches!(e.state, OutboxState::Held { .. })
+        })
+    })
+    .await;
+    assert_eq!(
+        a.core.inner.history.delivery(&second),
+        Some(first.0.clone())
+    );
+    a.core.shutdown().await;
+    h.until(|core| {
+        core.inner.held.list().is_empty()
+            || r.core.questions().offers.iter().any(|o| o.id != prompt.id)
+    })
+    .await;
+    let copy = r
+        .core
+        .questions()
+        .offers
+        .into_iter()
+        .find(|o| o.id != prompt.id)
+        .expect("the previous decline discarded the new standby");
+    r.core.respond_to_offer(&copy.id, true).unwrap();
+    assert_eq!(r.finished(&copy.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("again.txt"), b"another try");
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    h.core.shutdown().await;
+    r.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn later_declines_never_displace_an_outstanding_standby() {
+    let (a, h, r, _) = missed_decline(false).await;
+    for i in 0..500 {
+        r.core
+            .inner
+            .held_receives
+            .declined_direct(&a.id().0, &format!("other-{i}"));
+    }
+    standby_after_decline(a, h, r).await;
+}
+
 /// A v0.9 holder would offer a copy kept beside an open prompt at once,
 /// asking Romeo twice: it gets none, and the direct offer goes on (#442).
 #[tokio::test(flavor = "multi_thread")]
@@ -11756,9 +11940,17 @@ async fn a_recipients_own_holder_coming_online_takes_a_waiting_send_at_once() {
     make_mine(&r, &rh).await;
     pair(&mut a, &rh).await;
     let (r_id, rh_id) = (r.id(), rh.id());
-    let lists_rh = |c: &Contact| c.devices.iter().any(|d| d.id == rh_id && d.holds);
-    a.until(|core| contact_of(core, &r_id).is_some_and(|c| lists_rh(&c)))
-        .await;
+    // Both are Contacts, so the sender needs each to list the other.
+    // Desk's list may arrive after the recipient's.
+    a.until(|core| {
+        contact_of(core, &r_id).is_some_and(|c| {
+            core.inner
+                .person_devices(&c)
+                .iter()
+                .any(|d| d.id == rh_id && d.holds)
+        })
+    })
+    .await;
     rh.core.shutdown().await;
     seen_offline(&a, &rh_id).await;
     r.core.shutdown().await;

@@ -293,8 +293,47 @@ pub(crate) struct Outbox {
     copied_beside: Mutex<HashSet<(TransferId, ContactId)>>,
     /// Cancels for holders' copies, saved until their holder confirms them.
     cancels: Mutex<Vec<PendingCancel>>,
+    /// Simulate a crash after History records an answer, before this loop sees it.
+    #[cfg(test)]
+    pub(crate) stop_delivery: std::sync::atomic::AtomicBool,
     /// Cancels being told now, so each goes once at a time.
     telling: Mutex<HashSet<(String, String, String)>>,
+}
+
+/// Save every withdrawal before forgetting the standby. A second crash
+/// between the two writes must neither lose the cancel nor duplicate it.
+fn withdraw_copies(entry: &OutboxEntry, cancels: &mut Vec<PendingCancel>, by_user: bool) {
+    let OutboxState::Held {
+        holder,
+        root,
+        copies,
+        ..
+    } = &entry.state
+    else {
+        return;
+    };
+    for holder in std::iter::once(holder).chain(copies.iter().map(|c| &c.holder)) {
+        if !cancels
+            .iter()
+            .any(|c| c.holder == holder.0 && c.root == *root && c.for_device == entry.contact.0)
+        {
+            cancels.push(PendingCancel {
+                holder: holder.0.clone(),
+                root: root.clone(),
+                for_device: entry.contact.0.clone(),
+                entry: by_user.then(|| entry.id.clone()),
+                told: false,
+                at_ms: now_ms(),
+            });
+        }
+    }
+}
+
+fn answered(outcome: Option<&TransferOutcome>) -> bool {
+    matches!(
+        outcome,
+        Some(TransferOutcome::Completed | TransferOutcome::Declined | TransferOutcome::Cancelled)
+    )
 }
 
 impl Outbox {
@@ -305,6 +344,33 @@ impl Outbox {
         history: Arc<History>,
     ) -> Self {
         let mut entries: Vec<OutboxEntry> = load_json(storage.as_ref(), KEY);
+        let mut cancels: Vec<PendingCancel> = load_json(storage.as_ref(), CANCELS_KEY);
+        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS);
+        // History recorded the answer before broadcasting it. A restart can
+        // land between those two steps, or before the loop reads the event.
+        let before = entries.len();
+        entries.retain(|entry| {
+            let transfer = match &entry.state {
+                OutboxState::Delivering { transfer } => transfer,
+                _ => match &entry.alongside {
+                    Some(transfer) => transfer,
+                    None => return true,
+                },
+            };
+            if !answered(history.outbox_outcome(entry, transfer).as_ref()) {
+                return true;
+            }
+            if entry.alongside.is_some() {
+                withdraw_copies(entry, &mut cancels, false);
+            } else {
+                history.outbox_ended(entry, transfer);
+            }
+            false
+        });
+        let saved = before == entries.len()
+            || save_json(storage.as_ref(), CANCELS_KEY, &cancels)
+                .and_then(|()| save_json(storage.as_ref(), KEY, &entries))
+                .is_ok();
         let mut to_release = Vec::new();
         // A delivery or copy interrupted by a restart goes back to the queue.
         for entry in &mut entries {
@@ -334,9 +400,11 @@ impl Outbox {
             }
         }
         drop_folders.outbox_changed(&entries);
-        history.outbox_changed(&entries);
-        let mut cancels: Vec<PendingCancel> = load_json(storage.as_ref(), CANCELS_KEY);
-        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS);
+        if saved {
+            history.outbox_changed(&entries);
+        } else {
+            log::warn!("could not save recovered Outbox, keeping its declines for next start");
+        }
         Self {
             storage,
             events,
@@ -349,6 +417,8 @@ impl Outbox {
             to_release: Mutex::new(to_release),
             copied_beside: Mutex::default(),
             cancels: Mutex::new(cancels),
+            #[cfg(test)]
+            stop_delivery: Default::default(),
             telling: Mutex::default(),
         }
     }
@@ -553,12 +623,21 @@ impl Outbox {
 
     /// Removes an entry; returns it (a running delivery or a held copy to stop).
     pub(crate) fn cancel(&self, id: &OutboxId) -> Result<OutboxEntry> {
+        self.remove(id, |_| Ok(()))
+    }
+
+    fn remove(
+        &self,
+        id: &OutboxId,
+        before: impl FnOnce(&OutboxEntry) -> Result<()>,
+    ) -> Result<OutboxEntry> {
         let mut removed = None;
         self.change(|entries| {
             let index = entries
                 .iter()
                 .position(|e| &e.id == id)
                 .ok_or_else(|| CoreError::not_found("outbox entry"))?;
+            before(&entries[index])?;
             removed = Some(entries.remove(index));
             Ok(())
         })?;
@@ -854,10 +933,7 @@ impl Outbox {
     /// their device couldn't save waits for the user instead (#590).
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
         // The outcome says it, so a missed event can't turn a "no" into a retry.
-        let dropped = matches!(
-            outcome,
-            TransferOutcome::Declined | TransferOutcome::Cancelled
-        );
+        let dropped = answered(Some(outcome));
         let not_saved = matches!(
             outcome,
             TransferOutcome::Failed {
@@ -868,7 +944,7 @@ impl Outbox {
         let _ = self.change(|entries| {
             let delivering =
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
-            if *outcome == TransferOutcome::Completed || dropped {
+            if dropped {
                 for e in entries.iter().filter(|e| delivering(e)) {
                     self.history.outbox_ended(e, transfer);
                 }
@@ -1184,7 +1260,14 @@ impl Inner {
         });
         let entry = match ending {
             Some(entry) => entry,
-            None => self.outbox.cancel(id)?,
+            None => self.outbox.remove(id, |entry| {
+                if matches!(entry.state, OutboxState::Held { .. }) {
+                    let mut cancels = lock(&self.outbox.cancels);
+                    withdraw_copies(entry, &mut cancels, by_user);
+                    save_json(self.outbox.storage.as_ref(), CANCELS_KEY, &*cancels)?;
+                }
+                Ok(())
+            })?,
         };
         let to = Recipient::Contact {
             id: entry.contact.clone(),
@@ -1210,22 +1293,8 @@ impl Inner {
                 let _ = self.transfers.cancel(&transfer);
                 return Ok(());
             }
-            OutboxState::Held {
-                holder,
-                root,
-                copies,
-                ..
-            } => {
-                let holders = std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
-                let row = by_user.then(|| entry.id.clone());
-                for holder in holders.filter_map(|h| net::parse_id(&h.0).ok()) {
-                    self.cancel_held_for(
-                        holder,
-                        root.clone(),
-                        entry.contact.0.clone(),
-                        row.clone(),
-                    );
-                }
+            OutboxState::Held { .. } => {
+                self.tell_cancels();
                 if by_user {
                     let outcome = TransferOutcome::Cancelled;
                     self.record_held_end(entry.id, delivery, entry.items, to, true, outcome);
@@ -1401,13 +1470,9 @@ impl Inner {
             content,
             entry.items.clone(),
             to,
-            crate::transfer::IfUnreachable::Retry,
+            crate::transfer::IfUnreachable::Retry(&entry.id),
         ) {
             Ok(transfer) => {
-                let delivering = OutboxState::Delivering {
-                    transfer: transfer.clone(),
-                };
-                self.outbox.set_state(&entry.id, delivering);
                 // It went direct: a note about holding is stale.
                 if entry.note.is_some() {
                     self.outbox.set_note(&entry.id, None);
@@ -1647,14 +1712,13 @@ impl Inner {
         // shortcut: reads the files again, as the direct offer's content isn't
         // kept where this can reach it; share it if sealing big sends shows.
         let mut plain = self.import(&entry.items).await?;
-        plain.delivery = entry
-            .alongside
-            .as_ref()
-            .map(|t| self.history.delivery(t).unwrap_or_else(|| t.0.clone()));
+        plain.delivery = Some(entry.delivery().to_owned());
         let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
             .chain(also.iter().copied())
             .collect();
-        let content = self.seal_content(&plain, &sealed_for).await?;
+        let content = self
+            .seal_copy(&plain, &sealed_for, entry.alongside.as_ref())
+            .await?;
         let id = &entry.id;
         if !(self.outbox).set_copying(id, Self::copying(holder, name, content.total)) {
             return Ok(());
@@ -1690,7 +1754,7 @@ impl Inner {
     /// any other end lets its holder deliver it. A waiting offer gets a copy
     /// when one of my desktops on this network takes sends right away.
     pub(crate) fn follow_alongside(self: &Arc<Self>, event: &TransferEvent) {
-        let answered = match &event.change {
+        let finished = match &event.change {
             TransferChange::Recipient {
                 recipient: Recipient::Contact { id },
                 state,
@@ -1706,15 +1770,14 @@ impl Inner {
                 }
                 return;
             }
-            TransferChange::Finished { outcome } => matches!(
-                outcome,
-                TransferOutcome::Completed | TransferOutcome::Declined | TransferOutcome::Cancelled
-            ),
+            TransferChange::Finished { outcome } => outcome,
             _ => return,
         };
         let beside = |e: &OutboxEntry| e.alongside.as_ref() == Some(&event.id);
         for entry in self.outbox.list().into_iter().filter(beside) {
-            self.end_alongside(entry, answered);
+            // We may have missed this recipient's decline in a mixed send.
+            let saved = self.history.outbox_outcome(&entry, &event.id);
+            self.end_alongside(entry, answered(saved.as_ref().or(Some(finished))));
         }
     }
 
@@ -1779,24 +1842,11 @@ impl Inner {
         root: String,
         for_device: String,
     ) {
-        self.cancel_held_for(holder, root, for_device, None);
-    }
-
-    /// Asks a holder to drop a send, `entry` if the user cancelled it. The
-    /// cancel is saved and told again until the holder confirms it, also
-    /// after a restart: a holder that was away doesn't deliver it later.
-    fn cancel_held_for(
-        self: &Arc<Self>,
-        holder: EndpointId,
-        root: String,
-        for_device: String,
-        entry: Option<OutboxId>,
-    ) {
         let cancel = PendingCancel {
             holder: holder.to_string(),
             root,
             for_device,
-            entry,
+            entry: None,
             told: false,
             at_ms: now_ms(),
         };
@@ -1897,6 +1947,14 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         if this.node.endpoint.is_closed() {
             return;
         }
+        #[cfg(test)]
+        if this
+            .outbox
+            .stop_delivery
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
         let now = Instant::now();
         if let Some(CoreEvent::Transfer(event)) = &event {
             this.follow_alongside(event);
@@ -1943,7 +2001,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
             };
             let unseen = lagged || !lock(&planner).tracks(transfer);
             if unseen && !this.transfers.is_running(transfer) {
-                let outcome = this.history.get(transfer).map(|h| h.outcome);
+                let outcome = this.history.outbox_outcome(&entry, transfer);
                 match &outcome {
                     Some(outcome) => this.outbox.finished(transfer, outcome),
                     None => this.outbox.set_state(&entry.id, OutboxState::Queued),
@@ -1978,14 +2036,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
             if let Some(transfer) = &entry.alongside
                 && !this.transfers.is_running(transfer)
             {
-                let answered = this.history.get(transfer).is_some_and(|h| {
-                    matches!(
-                        h.outcome,
-                        TransferOutcome::Completed
-                            | TransferOutcome::Declined
-                            | TransferOutcome::Cancelled
-                    )
-                });
+                let answered = answered(this.history.outbox_outcome(&entry, transfer).as_ref());
                 this.end_alongside(entry, answered);
             }
         }

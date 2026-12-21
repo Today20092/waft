@@ -78,6 +78,10 @@ struct Body {
     /// The direct PeerDrop delivery id of the send this held copy backs up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery: Option<String>,
+    /// Only a standby shares a direct offer's answer. Send again can
+    /// reuse the delivery id, but it always gets a new attempt (ADR 0020).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    standby: Option<String>,
 }
 
 /// An opened header, its signature checked.
@@ -93,6 +97,7 @@ pub(crate) struct Opened {
     pub(crate) plain: Option<Hash>,
     /// The direct PeerDrop delivery id, when the sender said.
     pub(crate) delivery: Option<String>,
+    pub(crate) standby: Option<String>,
 }
 
 pub(crate) fn new_key() -> ContentKey {
@@ -149,7 +154,7 @@ pub(crate) fn seal(
     files: Vec<(String, u64)>,
     plain: Option<Hash>,
 ) -> Result<Sealed> {
-    seal_with_delivery(sender, recipients, root, key, files, plain, None)
+    seal_with_delivery(sender, recipients, root, key, files, plain, (None, None))
 }
 
 pub(crate) fn seal_with_delivery(
@@ -159,7 +164,7 @@ pub(crate) fn seal_with_delivery(
     key: &ContentKey,
     files: Vec<(String, u64)>,
     plain: Option<Hash>,
-    delivery: Option<String>,
+    (delivery, standby): (Option<String>, Option<String>),
 ) -> Result<Sealed> {
     if recipients.is_empty() {
         return Err(CoreError::invalid("nobody to seal the send for"));
@@ -173,6 +178,7 @@ pub(crate) fn seal_with_delivery(
         recipients: recipients.to_vec(),
         plain,
         delivery,
+        standby,
     })
     .map_err(|e| CoreError::invalid(e.to_string()))?;
     seal_body(sender, recipients, &body)
@@ -294,6 +300,7 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
         files: body.files,
         plain: body.plain,
         delivery: body.delivery,
+        standby: body.standby,
     })
 }
 
@@ -661,6 +668,7 @@ mod tests {
             recipients: vec![phone.public()],
             plain: None,
             delivery: None,
+            standby: None,
         })
         .unwrap();
         old.as_object_mut().unwrap().remove("recipients");
