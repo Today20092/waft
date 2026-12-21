@@ -65,6 +65,12 @@ impl Inner {
             .as_deref()
             .map(|d| format!("same {sender} {d}"))
             .or_else(|| opened.plain.map(|plain| format!("same {sender} {plain}")));
+        if opened.standby
+            && let Some(key) = &same
+            && self.held_receives.declined(key)
+        {
+            return refuse(DeclineReason::UserDeclined);
+        }
         if let Some(key) = same
             && let Some(got) = self.held_receives.state(&key)
         {

@@ -78,6 +78,10 @@ struct Body {
     /// The direct PeerDrop delivery id of the send this held copy backs up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery: Option<String>,
+    /// This copy accompanied a direct offer. An ordinary hand-off can be
+    /// an explicit Send again with the same delivery id (ADR 0020).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    standby: bool,
 }
 
 /// An opened header, its signature checked.
@@ -93,6 +97,7 @@ pub(crate) struct Opened {
     pub(crate) plain: Option<Hash>,
     /// The direct PeerDrop delivery id, when the sender said.
     pub(crate) delivery: Option<String>,
+    pub(crate) standby: bool,
 }
 
 pub(crate) fn new_key() -> ContentKey {
@@ -159,7 +164,7 @@ pub(crate) fn seal_with_delivery(
     key: &ContentKey,
     files: Vec<(String, u64)>,
     plain: Option<Hash>,
-    delivery: Option<String>,
+    delivery: Option<(String, bool)>,
 ) -> Result<Sealed> {
     if recipients.is_empty() {
         return Err(CoreError::invalid("nobody to seal the send for"));
@@ -172,7 +177,8 @@ pub(crate) fn seal_with_delivery(
         files,
         recipients: recipients.to_vec(),
         plain,
-        delivery,
+        standby: delivery.as_ref().is_some_and(|(_, standby)| *standby),
+        delivery: delivery.map(|(id, _)| id),
     })
     .map_err(|e| CoreError::invalid(e.to_string()))?;
     seal_body(sender, recipients, &body)
@@ -294,6 +300,7 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
         files: body.files,
         plain: body.plain,
         delivery: body.delivery,
+        standby: body.standby,
     })
 }
 
@@ -661,6 +668,7 @@ mod tests {
             recipients: vec![phone.public()],
             plain: None,
             delivery: None,
+            standby: false,
         })
         .unwrap();
         old.as_object_mut().unwrap().remove("recipients");

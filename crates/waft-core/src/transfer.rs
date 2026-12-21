@@ -1041,7 +1041,8 @@ impl Transfers {
         consent: Consent<'_>,
         gone: impl Future,
         carry: impl FnOnce(Option<ReceiveSink>, watch::Receiver<bool>) -> F,
-    ) where
+    ) -> TransferOutcome
+    where
         F: Future<Output = End>,
     {
         let Receive {
@@ -1086,7 +1087,13 @@ impl Transfers {
                 }
             }
         };
-        self.change(&id, TransferChange::Finished { outcome });
+        self.change(
+            &id,
+            TransferChange::Finished {
+                outcome: outcome.clone(),
+            },
+        );
+        outcome
     }
 
     /// Asks the user about `offer`. A decline is held for the undo window
@@ -1201,14 +1208,14 @@ fn alone_if_link_or_code(to: &[Recipient]) -> Result<()> {
 
 /// What a send does with a Contact that goes away before it answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IfUnreachable {
+pub(crate) enum IfUnreachable<'a> {
     /// Its leg fails (tests that send whatever the presence).
     #[cfg(test)]
     Fail,
     /// It gets an Outbox entry, to be held, instead of a failure (#173).
     Queue,
     /// A try of an Outbox entry, which stays queued: no History row.
-    Retry,
+    Retry(&'a OutboxId),
 }
 
 impl Inner {
@@ -1333,12 +1340,14 @@ impl Inner {
         content: Arc<Content>,
         items: Vec<SendItem>,
         to: Vec<Recipient>,
-        unreachable: IfUnreachable,
+        unreachable: IfUnreachable<'_>,
     ) -> Result<TransferId> {
         let peers = self.peers_of(&to)?;
         let id = TransferId::random();
         let cancel = self.transfers.begin(&id, peers)?;
-        if unreachable == IfUnreachable::Retry {
+        let retry = matches!(unreachable, IfUnreachable::Retry(_));
+        let queue = unreachable == IfUnreachable::Queue;
+        if retry {
             lock(&self.transfers.retried).insert(id.clone());
         }
         self.history.remember_sources(&id, items.clone());
@@ -1364,7 +1373,15 @@ impl Inner {
                 recipients: to.clone(),
             },
         );
-        if unreachable != IfUnreachable::Retry {
+        if let IfUnreachable::Retry(entry) = unreachable {
+            // Link the try before it can answer, even on another worker.
+            self.outbox.set_state(
+                entry,
+                crate::OutboxState::Delivering {
+                    transfer: id.clone(),
+                },
+            );
+        } else {
             self.history.track_send(&id);
         }
         let inner = self.clone();
@@ -1384,8 +1401,7 @@ impl Inner {
                     match ended {
                         // A copy waits beside this offer: it delivers it instead.
                         Err(End::Unreachable(_))
-                            if unreachable == IfUnreachable::Queue
-                                && inner.outbox.alongside_of(task_id, id).is_some() =>
+                            if queue && inner.outbox.alongside_of(task_id, id).is_some() =>
                         {
                             let Some(entry) = inner.outbox.alongside_of(task_id, id) else {
                                 return ended;
@@ -1401,14 +1417,14 @@ impl Inner {
                         // failed would be wrong (#466, #591).
                         // Their cancel partway is an end, which nothing else would tell.
                         Err(end @ (End::Unreachable(_) | End::Failed(_) | End::Partial(..)))
-                            if unreachable == IfUnreachable::Retry
+                            if retry
                                 && !*cancel.borrow()
                                 && !matches!(end, End::Partial(CoreError::Cancelled, _)) =>
                         {
                             inner.history.forget(task_id);
                             Err(end)
                         }
-                        Err(End::Unreachable(error)) if unreachable == IfUnreachable::Queue => {
+                        Err(End::Unreachable(error)) if queue => {
                             let entry = inner
                                 .outbox
                                 .enqueue_again(

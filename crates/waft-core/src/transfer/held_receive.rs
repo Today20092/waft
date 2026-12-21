@@ -10,6 +10,7 @@ use n0_future::time::Instant;
 
 use crate::platform::{Storage, load_json, lock, save_json};
 
+const DECLINED: &str = "held_declined";
 const RECEIVED: &str = "held_received";
 /// How many held sends a recipient remembers having, to answer repeat offers.
 const RECEIVED_KEEP: usize = 500;
@@ -27,6 +28,9 @@ pub(crate) struct HeldReceives {
     /// Held sends this device already has, by root and the device they were
     /// for (a bare root, from before #483: this one).
     received: Mutex<Vec<String>>,
+    /// Direct offers refused before their sender could cancel a standby.
+    /// Only the original sender and delivery identify the matching copy.
+    declined: Mutex<Vec<String>>,
     /// Held sends being received now, by root, and direct sends that may be
     /// held beside them, by their `same` key: how many receives hold each, so
     /// one ending doesn't unmark another of the same send.
@@ -68,6 +72,19 @@ impl Receiving<'_> {
         }
     }
 
+    /// The holder may offer as soon as the sender goes away, before it
+    /// can hear the cancel. Remember the answer across a recipient restart.
+    pub(crate) fn declined_direct(&self) {
+        let mut declined = lock(&self.of.declined);
+        declined.retain(|k| k != &self.key);
+        declined.push(self.key.clone());
+        let extra = declined.len().saturating_sub(RECEIVED_KEEP);
+        declined.drain(..extra);
+        if let Err(e) = save_json(self.of.storage.as_ref(), DECLINED, &*declined) {
+            log::warn!("could not save a decline for a standby copy: {e}");
+        }
+    }
+
     /// The direct send at this key arrived whole: its held copy hears "done".
     pub(crate) fn got_direct(&self) {
         let mut got = lock(&self.of.just_got);
@@ -79,6 +96,7 @@ impl Receiving<'_> {
 impl HeldReceives {
     pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
         Self {
+            declined: Mutex::new(load_json(storage.as_ref(), DECLINED)),
             received: Mutex::new(load_json(storage.as_ref(), RECEIVED)),
             storage,
             receiving: Mutex::default(),
@@ -111,6 +129,10 @@ impl HeldReceives {
         receiving.insert(root.to_owned(), 1);
         drop(receiving);
         Ok(self.guard(root))
+    }
+
+    pub(crate) fn declined(&self, key: &str) -> bool {
+        lock(&self.declined).iter().any(|k| k == key)
     }
 
     /// Whether the direct send at `key` arrived a short while ago

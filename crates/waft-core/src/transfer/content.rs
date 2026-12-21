@@ -349,6 +349,15 @@ impl Inner {
         content: &Content,
         recipients: &[iroh::EndpointId],
     ) -> Result<Content> {
+        self.seal_copy(content, recipients, false).await
+    }
+
+    pub(crate) async fn seal_copy(
+        &self,
+        content: &Content,
+        recipients: &[iroh::EndpointId],
+        standby: bool,
+    ) -> Result<Content> {
         let store = self.node.blobs.serving();
         let plain = Collection::load(content.root, store)
             .await
@@ -372,7 +381,7 @@ impl Inner {
             &key,
             files,
             Some(content.root),
-            content.delivery.clone(),
+            content.delivery.clone().map(|id| (id, standby)),
         )?;
         Ok(Content {
             root,

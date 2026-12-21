@@ -1313,6 +1313,7 @@ impl Inner {
                 drop_folder: None,
             },
         };
+        let same_guard = same_guard.as_ref();
         let (inner, answer, recipient) = (&self, &answer, &recipient);
         let (offer, offered, contact, told) = (&offer, &offered, &contact, &heard.told);
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
@@ -1384,9 +1385,15 @@ impl Inner {
             }
             end
         };
-        self.transfers
+        let outcome = self
+            .transfers
             .run_receive(receive, consent, answer.closed(), carry)
             .await;
+        if outcome == crate::TransferOutcome::Declined
+            && let Some(direct) = same_guard
+        {
+            direct.declined_direct();
+        }
         drop(auto);
     }
 
