@@ -440,12 +440,12 @@ impl Inner {
     ) -> Result<Room> {
         let carried = self.carried(fetch.root).await?;
         let room = self.fetch_once(fetch, report).await?;
-        if carried.is_empty() || self.node.blobs.drop_damaged(carried.clone()).await {
+        if carried.is_empty() || self.node.blobs.drop_damaged(carried.clone()).await? {
             return Ok(room);
         }
         drop(room);
         let room = self.fetch_once(fetch, report).await?;
-        match self.node.blobs.drop_damaged(carried).await {
+        match self.node.blobs.drop_damaged(carried).await? {
             true => Ok(room),
             false => Err(CoreError::storage(UNWRITTEN)),
         }
