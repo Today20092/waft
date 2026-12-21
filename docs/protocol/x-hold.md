@@ -43,11 +43,14 @@ From the sender, or from a holder copying a send to another holder:
 	"size": 1048832,
 	"header": "<sealed header, base64>",
 	"also": ["<peer id>"],
+	"expires_at_ms": 1800000000000,
 	"standby": false
 }
 ```
 
 The `header` is standard padded base64 of the UTF-8 JSON object `{"sender","eph","slots","body"}`. The peer id is a string, `eph` and `body` are arrays of bytes, and `slots` is an array of byte arrays. The encrypted body contains the header JSON followed by its 64-byte signature. The signed JSON can also include `plain`, the plaintext collection root, for recognizing a direct offer of the same files. An optional `push` gives an authorized holder (the sender's or recipient's own Waft holder, on a session that lists `x-waft-profile`) the recipient's wake id; it is omitted when absent, never sent to a contact's desktop or another app, and never sent when offering a held send to the recipient.
+
+`expires_at_ms` is the absolute deadline in Unix milliseconds. The sender sets it once for the hand-off (Waft allows up to 30 days). Every holder passes the same deadline on when copying or offering the send. A holder may drop its own copy sooner under its local retention setting. It refuses an expired hand-off and caps an excessive deadline at its maximum hold period. Older peers omit or ignore the field. When absent, a holder sets the shared deadline to 30 days from receipt. Its own copy still expires sooner if configured that way. An existing record without a separate deadline keeps its saved expiry.
 
 For an `x-hold` body longer than 60 KiB, send its JSON text in order as `x-hold` messages with `{"id":"<delivery_id>","data":"<piece>"}`. Wait for each answer, then send `{"parts":"<delivery_id>"}` as the body of `x-hold`. Waft sends at most 10 KiB per piece and accepts at most 384 KiB of reassembled JSON.
 
@@ -60,6 +63,14 @@ The sender sends a normal `offer` with that `delivery_id`, its files named `0`, 
 ### Offering a held send: `x-hold`
 
 The holder sends the same message with `"held": true` to the recipient, or to one of `also` while the recipient is away. The recipient checks the signature, send id, intended device and contact before answering. It refuses a header it can't open and answers `{"outdated":true}` for a header sealed before senders named the recipients.
+
+A signed header can also carry `delivery` (the direct delivery id) and `standby` (the attempt id of the direct offer it backs up). Waft recognizes a saved delivery by sender and delivery id, and a refusal by sender and attempt id. An explicit retry can therefore ask again. Without a standby attempt, a refusal of a held send applies to its sealed root. Leaving a send for the intended device is a separate choice.
+
+For a send to a person, My devices shares fingerprints of both saved deliveries and declined attempts. Once the answer reaches another device it closes any pending holder question there. For a send to individually selected devices, each target has its own answer. A device that learns of a save elsewhere can tell the holder to drop a duplicate, but cannot sign for the other device. When upgrading, a device can also match its own older decline to a standby whose signed header allows several recipients. It never uses this fallback for a single-device offer.
+
+Waft treats a held offer up to seven days past its deadline as possible clock skew. Beyond that it answers `{"busy":true}` so the holder keeps the copy until its own deadline. Expiry never means the person declined.
+
+Waft keeps an answer for 67 days from the time it answers, even if the offer lists a shorter deadline. One upgraded holder might know only its own local expiry. A different, older holder could keep its copy for 30 days and pass it on just before expiry for another 30 days. The remaining seven days allow for clock differences. Refusing another copy renews the 67 days from the latest refusal. A chain of older holders can restart the clock repeatedly without the recipient seeing an offer, so an unseen copy can outlive the record. Waft skips pruning while its clock is behind the last write. A forward jump beyond the retention period can still erase an answer before the clock is corrected.
 
 The numbered offer follows. The recipient checks each encrypted size against its signed plaintext size and shows the real names under the signer's identity. Once accepted, it decrypts and authenticates each file as it arrives. A concurrent copy hears `busy`. A copy already received hears `delivery_conflict` and can collect the receipt again.
 
@@ -93,7 +104,7 @@ The sender answers once it has the end. A holder that gets no answer tells it ag
 ## What a holder does
 
 - It holds only for peers it knows and chose to hold for, and only up to the room it set aside. A full holder refuses new sends; it never drops one it holds to make room.
-- It drops a send after the days it keeps them, and says `expired`.
+- It stops offering and copying a send at its local expiry or the shared deadline, whichever comes first, and reports `expired`.
 - It never learns file names or contents: it keeps the header and the ciphertext as they came.
 
 A peer without `x-hold` sends only while the recipient is online, as before.

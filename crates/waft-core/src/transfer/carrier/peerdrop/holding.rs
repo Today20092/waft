@@ -33,6 +33,7 @@ pub(super) struct Hold {
     #[cfg(not(target_family = "wasm"))]
     #[serde(default)]
     standby: bool,
+    expires_at_ms: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
     #[serde(default)]
     also: Vec<String>,
@@ -130,6 +131,18 @@ impl Holds {
 
     fn hear(&mut self, inner: &Inner, peer: &str, body: Body) -> Option<Body> {
         let msg: Hold = serde_json::from_value(Value::Object(body)).ok()?;
+        if msg.expires_at_ms.is_some_and(|until| {
+            let grace = if msg.held {
+                crate::transfer::held_receive::SKEW_MS
+            } else {
+                0
+            };
+            until.saturating_add(grace) <= crate::history::now_ms()
+        }) {
+            // A missing body means refusal to older holders. Leave their
+            // copy in place until their own clock reaches its deadline.
+            return Some(Map::from_iter([("busy".into(), true.into())]));
+        }
         msg.id.parse::<Hash>().ok()?;
         net::parse_id(&msg.target).ok()?;
         let id = msg.delivery_id.clone();
@@ -200,6 +213,7 @@ struct SendHold<'a> {
     header: &'a Sealed,
     target: &'a str,
     ask: Option<&'a HoldAsk>,
+    expires_at_ms: Option<u64>,
 }
 
 impl SendHold<'_> {
@@ -213,6 +227,9 @@ impl SendHold<'_> {
             "delivery_id": id,
             "held": self.ask.is_none(),
         });
+        if let Some(deadline) = self.expires_at_ms {
+            body["expires_at_ms"] = deadline.into();
+        }
         if let Some(ask) = self.ask {
             body["also"] = json!(ask.also);
             body["standby"] = ask.standby.into();
@@ -416,6 +433,7 @@ impl Inner {
             header: &header,
             target: &target,
             ask: Some(&ask),
+            expires_at_ms: ask.expires_at_ms,
         };
         let copied = &copied;
         self.on_hold_link(holder, |_, session| async move {
@@ -469,12 +487,22 @@ impl Inner {
         target: &str,
         withdraw: impl Future<Output = Withdrawn>,
     ) -> Result<(HeldOutcome, Option<Receipt>)> {
+        // Connection setup, a retry or preparing the files can cross the
+        // local expiry between scheduling and actually sending the offer.
+        let (local_expiry, deadline) = self
+            .held
+            .deadlines(&root.to_string(), target)
+            .ok_or_else(|| CoreError::network("offer withdrawn"))?;
+        if crate::history::now_ms() >= local_expiry {
+            return Ok((HeldOutcome::Expired, None));
+        }
         let hold = SendHold {
             root,
             size,
             header: &header,
             target,
             ask: None,
+            expires_at_ms: Some(deadline),
         };
         let id = TransferId::random().0;
         let Some(reply) = hold.tell(session, &id).await? else {
@@ -487,6 +515,9 @@ impl Inner {
             return Ok((HeldOutcome::Outdated, None));
         }
         let files = self.ciphertext(root, target).await?;
+        if crate::history::now_ms() >= local_expiry {
+            return Ok((HeldOutcome::Expired, None));
+        }
         let cancel = Canceller::default();
         let options = SendOptions {
             delivery_id: Some(id.clone()),
@@ -557,6 +588,51 @@ mod tests {
         (root, recipient.to_string(), header)
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn holder_copy_clock_skew_is_never_a_user_decline() {
+        use crate::tests_network::{Device, pair};
+        let mut sender = Device::start("Sender").await;
+        let r = Device::start("Recipient").await;
+        pair(&mut sender, &r).await;
+        let holder = Device::start("Holder").await;
+        let target = r.id().0;
+        let inner = &sender.core.inner;
+        let plain = inner
+            .import(&[sender.file("one.txt", b"one")])
+            .await
+            .unwrap();
+        let content = inner
+            .seal_content(&plain, &[net::parse_id(&target).unwrap()])
+            .await
+            .unwrap();
+        let now = crate::history::now_ms();
+        let hear = |age| {
+            let body = SendHold {
+                root: content.root,
+                size: content.total,
+                header: content.sealed.as_ref().unwrap(),
+                target: &target,
+                ask: None,
+                expires_at_ms: Some(now - age),
+            }
+            .body("offer", true)
+            .unwrap();
+            Holds::default().hear(
+                &r.core.inner,
+                &holder.id().0,
+                body.as_object().unwrap().clone(),
+            )
+        };
+        assert_eq!(hear(180_000u64), Some(Body::new()));
+        assert_eq!(
+            hear(8 * 86_400_000u64).unwrap().get("busy"),
+            Some(&json!(true))
+        );
+        for d in [sender, r, holder] {
+            d.core.shutdown().await;
+        }
+    }
+
     #[test]
     fn x_hold_carries_push_only_to_waft_holders_and_omits_it_otherwise() {
         let (root, target, header) = sealed_sample();
@@ -570,6 +646,7 @@ mod tests {
             header: &header,
             target: &target,
             ask: Some(&with_push),
+            expires_at_ms: None,
         };
         let waft = hold.body("d1", true).unwrap();
         assert_eq!(waft.get("push"), Some(&json!("push-id-for-holder-01")));

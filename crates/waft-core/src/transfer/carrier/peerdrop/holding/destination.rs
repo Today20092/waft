@@ -54,6 +54,7 @@ pub(super) fn keeping(
         Some(msg.header),
         msg.also,
         Some(crate::held::HandOff {
+            expires_at_ms: msg.expires_at_ms,
             files: files.clone(),
             standby: msg.standby,
             relay: (from != offer.peer).then(|| offer.peer.clone()),

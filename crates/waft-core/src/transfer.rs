@@ -1078,8 +1078,9 @@ impl Transfers {
         let outcome = match sink {
             Ok(sink) => outcome(&[(from, carry(Ok(sink), cancel).await)], true),
             Err(declined) => {
-                carry(Err(declined), cancel).await;
-                if declined {
+                if let End::Failed(error) = carry(Err(declined), cancel).await {
+                    TransferOutcome::Failed { error }
+                } else if declined {
                     TransferOutcome::Declined
                 } else {
                     TransferOutcome::Cancelled

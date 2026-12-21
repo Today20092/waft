@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use iroh::EndpointId;
+use iroh_blobs::Hash;
 use serde::{Deserialize, Serialize};
 
 use crate::contacts::{Contact, ContactId, ContactKind};
@@ -35,6 +36,12 @@ const NO_GROUP_PHOTO: u64 = u64::MAX;
 /// What one device tells the others in its group.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Synced {
+    /// Fingerprints of refused attempts and when to forget them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declines: Vec<(Hash, u64)>,
+    /// Saved on a member. This is never a signed delivery receipt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saves: Vec<(Hash, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_face: Option<Shared>,
     /// What some of the group's devices wear, by device id.
@@ -44,7 +51,7 @@ pub(crate) struct Synced {
     pub contacts: Vec<Entry>,
     /// What the sender has, sent on connect in place of everything (#414).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<Digest>,
+    pub digest: Option<Box<Digest>>,
 }
 
 /// Each entry's version and each face's, without the photos. A member that
@@ -52,6 +59,11 @@ pub(crate) struct Synced {
 /// older one answers `Done`, so it gets everything as before.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Digest {
+    /// One fixed-size digest even for a busy device. Older peers omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declines: Option<Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saves: Option<Hash>,
     /// When the one photo of the whole group last changed, which versions from
     /// before faces per device need. This one takes no such photo, so it says
     /// [`NO_GROUP_PHOTO`] and they send none.
@@ -308,6 +320,8 @@ impl View {
     /// What a member that just connected hears first (#414).
     pub(crate) fn digest(&self) -> Digest {
         Digest {
+            declines: None,
+            saves: None,
             profile_ms: NO_GROUP_PHOTO,
             faces: None,
             contacts: (self.entries().into_iter())
@@ -455,7 +469,50 @@ pub(crate) fn introduce(
     })
 }
 
+// HeldReceives returns the live entries in fingerprint order.
+fn answer_digest(answers: &[(Hash, u64)]) -> Hash {
+    let mut bytes = Vec::with_capacity(40 * answers.len());
+    for (key, until) in answers {
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(&until.to_le_bytes());
+    }
+    Hash::new(bytes)
+}
+
 impl Inner {
+    /// Give online members a chance to save the decline before the sender
+    /// withdraws their questions. A missing device catches up on reconnect.
+    pub(crate) async fn sync_decline(
+        self: &Arc<Self>,
+        sender: &str,
+        attempt: &str,
+    ) -> crate::Result<()> {
+        let answer = self.held_receives.remember_decline(sender, attempt)?;
+        self.sync_answer(Synced {
+            declines: vec![answer],
+            ..Synced::default()
+        })
+        .await;
+        Ok(())
+    }
+
+    pub(crate) async fn sync_save(self: &Arc<Self>, answer: (Hash, u64)) {
+        self.sync_answer(Synced {
+            saves: vec![answer],
+            ..Synced::default()
+        })
+        .await;
+    }
+
+    async fn sync_answer(self: &Arc<Self>, answer: Synced) {
+        let members = self.members();
+        let request = Request::Synced(answer);
+        let tell = members.iter().map(|to| self.call_contact(to, &request));
+        let _ =
+            n0_future::time::timeout(std::time::Duration::from_secs(1), n0_future::join_all(tell))
+                .await;
+    }
+
     fn sync_view(&self) -> View {
         View {
             contacts: self.contacts.list(),
@@ -519,10 +576,12 @@ impl Inner {
         n0_future::task::spawn(async move {
             for wait in my_devices::RETRY_WAITS {
                 let request = Request::Synced(Synced {
-                    digest: Some(Digest {
+                    digest: Some(Box::new(Digest {
+                        declines: Some(answer_digest(&inner.held_receives.declines())),
+                        saves: Some(answer_digest(&inner.held_receives.saves())),
                         faces: Some(inner.faces_digest()),
                         ..inner.sync_view().digest()
-                    }),
+                    })),
                     ..Synced::default()
                 });
                 match inner.call_contact(&to, &request).await {
@@ -540,8 +599,40 @@ impl Inner {
         });
     }
 
+    fn send_answers(
+        self: &Arc<Self>,
+        to: &ContactId,
+        theirs: Hash,
+        answers: Vec<(Hash, u64)>,
+        field: fn(&mut Synced) -> &mut Vec<(Hash, u64)>,
+    ) {
+        if answer_digest(&answers) != theirs {
+            for batch in answers.chunks(MAX_ENTRIES) {
+                let mut message = Synced::default();
+                field(&mut message).extend_from_slice(batch);
+                self.send_synced(to, message);
+            }
+        }
+    }
+
     /// Takes what member `from` sent. Whether it was a digest.
     pub(crate) fn on_synced(self: &Arc<Self>, from: &ContactId, mut synced: Synced) -> bool {
+        if let Err(e) = self
+            .held_receives
+            .merge_answers(&synced.declines, &synced.saves)
+        {
+            log::warn!("could not persist synced answers: {e}");
+        }
+        if let Some(digest) = &synced.digest {
+            if let Some(theirs) = digest.declines {
+                self.send_answers(from, theirs, self.held_receives.declines(), |s| {
+                    &mut s.declines
+                });
+            }
+            if let Some(theirs) = digest.saves {
+                self.send_answers(from, theirs, self.held_receives.saves(), |s| &mut s.saves);
+            }
+        }
         self.on_faces(from, &mut synced);
         let _merging = lock(&self.synced.merging);
         let fx = self.sync_view().merge(synced, &self.node.device_id());
@@ -737,7 +828,7 @@ mod tests {
             ..View::default()
         };
         let digest = Synced {
-            digest: Some(Digest::default()),
+            digest: Some(Box::default()),
             ..Synced::default()
         };
         let fx = view.merge(digest, "me");

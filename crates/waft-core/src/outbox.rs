@@ -1541,6 +1541,7 @@ impl Inner {
         let mut full = None;
         // Whether the first holder that took it can wake the recipient too.
         let mut waking = false;
+        let expires_at_ms = Some(crate::held::hold_limit(now_ms()));
         for (holder, name, own) in holders {
             // A contact's desktop keeps the only copy; a second one is own.
             if taken.len() == 2 || (!taken.is_empty() && !own) {
@@ -1563,6 +1564,7 @@ impl Inner {
                 }
             };
             let ask = HoldAsk {
+                expires_at_ms,
                 also: also.clone(),
                 push,
                 standby: false,
@@ -1709,6 +1711,7 @@ impl Inner {
         let to = self.usable_contact(&entry.contact)?;
         let for_device = net::parse_id(&to.id.0)?;
         let also = self.other_devices(&to);
+        let expires_at_ms = Some(crate::held::hold_limit(now_ms()));
         // shortcut: reads the files again, as the direct offer's content isn't
         // kept where this can reach it; share it if sealing big sends shows.
         let mut plain = self.import(&entry.items).await?;
@@ -1724,6 +1727,7 @@ impl Inner {
             return Ok(());
         }
         let ask = HoldAsk {
+            expires_at_ms,
             also: also.iter().map(ToString::to_string).collect(),
             push: to.push_id.clone(),
             standby: true,
