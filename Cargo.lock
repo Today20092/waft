@@ -6500,6 +6500,7 @@ version = "0.6.6"
 dependencies = [
  "acto",
  "hickory-proto",
+ "netdev",
  "rand",
  "socket2",
  "thiserror 2.0.21",

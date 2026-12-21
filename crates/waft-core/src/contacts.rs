@@ -1278,7 +1278,7 @@ pub(crate) async fn run_address_watch(inner: Weak<Inner>) {
     else {
         return;
     };
-    let mut last = None;
+    let (mut last, mut last_lan) = (None, None);
     while addrs.next().await.is_some() {
         sleep(ADDRESSES_SETTLE).await;
         let Some(this) = inner.upgrade() else { return };
@@ -1288,6 +1288,31 @@ pub(crate) async fn run_address_watch(inner: Weak<Inner>) {
         let mut now = net::own_ips(&this.node.endpoint);
         now.sort_unstable();
         now.dedup();
+        // mDNS joins the networks there are when it starts. A public address
+        // iroh learns later is not one.
+        // shortcut: a network with public addresses only isn't noticed; list
+        // the interfaces themselves if one matters.
+        let lan: Vec<_> = (now.iter().copied())
+            .filter(|ip| ip.is_ipv4() && net::is_local(*ip))
+            .collect();
+        if last_lan
+            .replace(lan.clone())
+            .is_some_and(|before| before != lan)
+        {
+            this.node.mdns.refresh(&this.node.endpoint);
+            // Starts PeerDrop's afresh, and forgets who was near on the old network.
+            loop {
+                let value = this.settings.get().discoverability;
+                if let Err(e) = this.apply_discoverability(value) {
+                    log::warn!("Nearby didn't start again on the new network: {e}");
+                }
+                // Hidden meanwhile: that wins.
+                if this.settings.get().discoverability == value {
+                    break;
+                }
+            }
+            this.localsend.announce_now();
+        }
         if last
             .replace(now.clone())
             .is_some_and(|before| before != now)

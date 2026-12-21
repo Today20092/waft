@@ -11176,6 +11176,15 @@ async fn bench_counts() {
     };
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
+    // Nearby asks a device it finds for its name, over one more connection. It
+    // finds none where a network blocks mDNS, so it stays out of the count.
+    for d in [&a, &b] {
+        let node = &d.core.inner.node;
+        for mdns in [&node.mdns, &node.peerdrop_mdns] {
+            mdns.off.store(true, std::sync::atomic::Ordering::SeqCst);
+            mdns.stop();
+        }
+    }
     pair(&mut a, &b).await;
     // Pairing ends with a shared-devices exchange that `pair` doesn't wait for:
     // let it go quiet, so its activity counts here and not in the send.
