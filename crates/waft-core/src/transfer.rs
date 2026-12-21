@@ -860,10 +860,10 @@ impl Transfers {
     }
 
     /// The only way transfer events leave this module: History records each one
-    /// before the UI hears about it. A transfer is in History before it stops
-    /// running, so no one sees it as neither (the Outbox would send it again).
+    /// before the UI hears about it. Unless explicitly cleared, its row must
+    /// exist before it stops running so the Outbox sees the result.
     pub(crate) fn emit(&self, event: TransferEvent) {
-        self.history.record(&event);
+        let cleared_results = self.history.record(&event);
         if let TransferChange::Finished { .. } = &event.change {
             {
                 let mut running = lock(&self.running);
@@ -884,8 +884,12 @@ impl Transfers {
         let mut statuses = lock(&self.statuses);
         status::apply(&mut statuses, &event);
         if let Some(status) = statuses.iter_mut().find(|t| t.id == event.id) {
-            self.history
-                .claim_received_only(&event.id, &mut status.results);
+            if let Some(results) = cleared_results {
+                status.results = results;
+            } else {
+                self.history
+                    .claim_received_only(&event.id, &mut status.results);
+            }
         }
         // Its History row knows whose word an end is: the screen claims no more.
         // The send it was another attempt at has a new result too.
@@ -1333,6 +1337,7 @@ impl Inner {
         }
         self.history.remember_sources(&id, items.clone());
         let delivery = SentDelivery {
+            replacements: Default::default(),
             id: content.delivery.clone().unwrap_or_else(|| id.0.clone()),
             root: if content.read() {
                 content.root.to_string()
@@ -1340,6 +1345,7 @@ impl Inner {
                 String::new()
             },
             files: 0,
+            offered: Vec::new(),
         };
         self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, &to);
@@ -1352,6 +1358,9 @@ impl Inner {
                 recipients: to.clone(),
             },
         );
+        if unreachable != IfUnreachable::Retry {
+            self.history.track_send(&id);
+        }
         let inner = self.clone();
         let task_id = id.clone();
         n0_future::task::spawn(async move {
@@ -1867,9 +1876,11 @@ impl Inner {
         self.history.remember_sources(&id, items);
         // What it sent was sealed: the plain root isn't known any more.
         let delivery = SentDelivery {
+            replacements: Default::default(),
             id: delivery,
             root: String::new(),
             files: 0,
+            offered: Vec::new(),
         };
         self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, std::slice::from_ref(&to));

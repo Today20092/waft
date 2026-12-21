@@ -52,6 +52,8 @@ pub struct RecentError {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
+    /// The latest History write failed. The next change retries it.
+    pub history_not_saved: bool,
     /// The last failed transfers, newest first.
     pub recent_errors: Vec<RecentError>,
     /// How the last transfers connected, newest first.
@@ -73,6 +75,7 @@ pub(crate) fn derive(entries: &[HistoryEntry]) -> Diagnostics {
         .collect();
     let recent_methods = entries.iter().take(MAX_METHODS).map(Method::of).collect();
     Diagnostics {
+        history_not_saved: false,
         recent_errors,
         recent_methods,
     }

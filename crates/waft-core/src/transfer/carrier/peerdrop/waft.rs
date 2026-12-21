@@ -26,8 +26,7 @@ use crate::transfer::carrier::{End, Ended, Race, Reporter, Step, until_cancelled
 use crate::transfer::content::SourceFile;
 use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
 use crate::transfer::{
-    Content, ItemSource, MAX_TEXT, Recipient, RecipientResult, TransferId, item_of_each,
-    parse_request,
+    Content, ItemSource, MAX_TEXT, Recipient, RecipientResult, TransferId, parse_request,
 };
 use crate::{ContactId, Inner};
 
@@ -283,11 +282,9 @@ impl Inner {
                 }
             }
         };
-        self.history.remember_files(id, files.len());
-        let items = item_of_each(files.iter().map(|f| f.name.as_str()));
         let texts = texts_of(&files);
         let token = request_token(recipient);
-        let (outgoing, changed) = self.outgoing_checked(files);
+        let (outgoing, items, changed) = self.outgoing_for_send(id, files);
         // Its attempts share it, so a receiver never saves one twice.
         let mut delivery = (content.delivery.clone()).unwrap_or_else(|| id.0.clone());
         let mut again = content.delivery.is_some();
@@ -341,11 +338,11 @@ impl Inner {
                 return Err(End::Cancelled);
             }
             // A retry of files touched since, though the same: a new delivery.
-            // shortcut: Check delivery then asks about the first one; keep
-            // the new id in History if that shows.
             let conflict = (result.as_ref()).is_ok_and(|r| r.declined == Some(DeliveryConflict));
             if conflict && std::mem::take(&mut again) {
                 delivery = TransferId::random().0;
+                self.history
+                    .replace_delivery(id, peer.to_string(), delivery.clone());
                 link = match self.waft_link(peer, cancel).await? {
                     Some(link) => link,
                     None => return Err(End::Unreachable(CoreError::network("the device left"))),
@@ -528,7 +525,8 @@ impl Inner {
             Ok(None) => return Ok(None),
             Err(_) => return Err(CoreError::network("the device is offline")),
         };
-        let answer = link.session.check(&sent.id).await;
+        let delivery = sent.replacements.get(&peer.to_string()).unwrap_or(&sent.id);
+        let answer = link.session.check(delivery).await;
         link.done();
         super::checked(sent, answer).map(Some)
     }

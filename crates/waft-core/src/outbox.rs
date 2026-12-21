@@ -315,8 +315,11 @@ impl Outbox {
                 entry.state = OutboxState::Queued;
             }
             // The direct offer it waited beside ended with the restart.
-            if entry.alongside.take().is_some() && matches!(entry.state, OutboxState::Held { .. }) {
-                to_release.push(entry.id.clone());
+            if let Some(transfer) = entry.alongside.take() {
+                history.recover_alongside(&transfer, entry);
+                if matches!(entry.state, OutboxState::Held { .. }) {
+                    to_release.push(entry.id.clone());
+                }
             }
             if entry.waiting_since_ms == 0 {
                 entry.waiting_since_ms = entry.created_at_ms;

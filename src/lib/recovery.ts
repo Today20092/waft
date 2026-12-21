@@ -23,12 +23,19 @@ const has = (list: Recipient[], to: Recipient) =>
 export const originOf = (
 	records: HistoryEntry[] | undefined,
 	id: string | null | undefined
-) =>
-	id
-		? (records?.find((r) => r.retries.rows.includes(id)) ??
-			records?.find((r) => r.id !== id && r.queued.some(([, q]) => q === id)) ??
-			records?.find((r) => r.id === id))
-		: undefined
+) => {
+	if (!id || !records) return undefined
+	const parent = (attempt: string) =>
+		records.find((r) => r.retries.rows.includes(attempt))
+	const original = parent(id)
+	if (original) return original
+	const queued = records.find(
+		(r) => r.id !== id && r.queued.some(([, q]) => q === id)
+	)
+	return queued
+		? (parent(queued.id) ?? queued)
+		: records.find((r) => r.id === id)
+}
 
 /** All or some of it was sent, but their last word was lost. */
 export const mayHaveArrived = (result: RecipientResult | undefined) =>

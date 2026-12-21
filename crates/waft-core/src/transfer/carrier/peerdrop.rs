@@ -228,9 +228,7 @@ impl Inner {
                 .await?
             }
         };
-        self.history.remember_files(id, files.len());
-        let items = item_of_each(files.iter().map(|f| f.name.as_str()));
-        let (outgoing, changed) = self.outgoing_checked(files);
+        let (outgoing, items, changed) = self.outgoing_for_send(id, files);
         loop {
             let (session, conn) = self.connect_in_view(&peer, cancel, report).await?;
             report.report(Step::Waiting);
@@ -320,6 +318,24 @@ impl Inner {
         self.outgoing_checked(files).0
     }
 
+    fn outgoing_for_send(
+        self: &Arc<Self>,
+        id: &TransferId,
+        files: Vec<SourceFile>,
+    ) -> (Vec<Outgoing>, Vec<u32>, Arc<AtomicBool>) {
+        let items = item_of_each(files.iter().map(|f| f.name.as_str()));
+        let (outgoing, changed) = self.outgoing_checked(files);
+        self.history.remember_files(
+            id,
+            outgoing
+                .iter()
+                .zip(&items)
+                .map(|(file, item)| (file.item.id.clone(), *item))
+                .collect(),
+        );
+        (outgoing, items, changed)
+    }
+
     fn outgoing_checked(
         self: &Arc<Self>,
         files: Vec<SourceFile>,
@@ -389,11 +405,37 @@ fn checked(
         Ok(_) => return Ok((DeliveryCheck::Unknown, None)),
         Err(e) => return Err(error(e)),
     };
-    // shortcut: only a delivery that arrived whole is settled. Its ids are
-    // of files, and a History row has only items; ask the person otherwise.
-    // An app leaves out the files it can't speak for (§3.7).
-    let all = sent.files > 0 && results.len() >= sent.files;
-    if !all || !results.iter().all(ItemResult::arrived) {
+    // A retry may have offered a subset. Ignore the other files in the
+    // delivery and require an explicit answer for every file in this offer.
+    if !sent.offered.is_empty() {
+        let mut by_id = HashMap::new();
+        for result in results {
+            if by_id.insert(result.id.clone(), result).is_some() {
+                return Ok((DeliveryCheck::Unknown, None));
+            }
+        }
+        let mut ends = Vec::new();
+        let mut items = Vec::new();
+        for (id, item) in &sent.offered {
+            let Some(result) = by_id.get(id) else {
+                return Ok((DeliveryCheck::Unknown, None));
+            };
+            ends.push(match (result.status, result.reason) {
+                (Status::Saved, _) => SendEnd::Saved,
+                (Status::Received, _) => SendEnd::Received,
+                (Status::Failed, Some(reason)) => SendEnd::Failed(reason),
+                _ => return Ok((DeliveryCheck::Unknown, None)),
+            });
+            items.push(*item);
+        }
+        let mut got = RecipientResult::from(tally(&ends, &items));
+        if got.delivery == crate::Delivery::Delivered && ends.contains(&SendEnd::Received) {
+            got.delivery = crate::Delivery::Received;
+        }
+        return Ok((DeliveryCheck::Settled, Some(got)));
+    }
+    // Older rows kept only a count, enough to recognize a complete success.
+    if sent.files == 0 || results.len() < sent.files || !results.iter().all(ItemResult::arrived) {
         return Ok((DeliveryCheck::Unknown, None));
     }
     let saved = results.iter().all(|r| r.status == Status::Saved);
@@ -2320,6 +2362,34 @@ mod tests {
         assert!(matches!(two.try_recv(), Err(TryRecvError::Empty)));
         drop(second);
         assert!(matches!(two.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    #[test]
+    fn interrupted_sender_needs_an_answer_for_each_offered_file() {
+        let sent = SentDelivery {
+            replacements: Default::default(),
+            id: "delivery".into(),
+            root: String::new(),
+            files: 2,
+            offered: vec![("a".into(), 0), ("b".into(), 1)],
+        };
+        let saved = ItemResult::new("a", Status::Saved);
+        let other = ItemResult::new("earlier", Status::Saved);
+        let failed = ItemResult::failed("b", FailReason::NotReceived);
+        let check = |results| checked(&sent, Ok(Answer::Ended(results))).unwrap();
+        for incomplete in [
+            vec![saved.clone(), other.clone()],
+            vec![saved.clone(), saved.clone()],
+            vec![saved.clone(), ItemResult::new("b", Status::Paused)],
+        ] {
+            assert_eq!(check(incomplete), (DeliveryCheck::Unknown, None));
+        }
+        let (check, got) = check(vec![other, failed, saved]);
+        assert_eq!(check, DeliveryCheck::Settled);
+        let got = got.unwrap();
+        assert_eq!(got.delivery, crate::Delivery::Partial);
+        let items = got.items.unwrap();
+        assert_eq!((items.delivered, items.failed), (1, 1));
     }
 
     fn report(ends: &[SendEnd]) -> Said {

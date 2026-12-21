@@ -10,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{
-    Carrier, Delivery, Recipient, TransferChange, TransferEvent, TransferId, recipient_key,
-};
+use super::{Carrier, Recipient, TransferChange, TransferEvent, TransferId, recipient_key};
 use crate::Inner;
 use crate::contacts::ContactId;
 use crate::error::{CoreError, Result};
@@ -30,6 +28,12 @@ pub struct SentDelivery {
     /// How many files it offers a PeerDrop app; 0 for other recipients.
     #[serde(default)]
     pub(crate) files: usize,
+    /// PeerDrop file ids and their top-level items while an answer is outstanding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) offered: Vec<(String, u32)>,
+    /// A peer may require a fresh offer id. Keep the shared id for retry folding.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) replacements: HashMap<String, String>,
 }
 
 /// What checking an unconfirmed delivery came to.
@@ -165,8 +169,7 @@ fn unconfirmed(
         .flat_map(|row| row.recipients.iter().map(move |to| (row, to)))
         .filter(|(row, to)| {
             matches!(to, Recipient::Contact { id } if contacts.contains(id))
-                && (row.results.get(&recipient_key(to)))
-                    .is_some_and(|r| r.delivery == Delivery::Unconfirmed)
+                && (row.results.get(&recipient_key(to))).is_some_and(|r| r.unconfirmed())
         })
         .map(|(row, to)| (row.id.clone(), to.clone()))
         .collect()

@@ -40,6 +40,7 @@ globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
 const client = {
 	onEvent: () => () => {},
 	diagnostics: async () => ({
+		historyNotSaved: true,
 		recentErrors: [{ kind: 'network', method: 'relay' }],
 		recentMethods: ['relay', 'direct'],
 	}),
@@ -74,6 +75,7 @@ describe('FeedbackSheet', () => {
 		fireEvent.change(screen.getByLabelText('Email (optional)'), {
 			target: { value: 'me@example.com' },
 		})
+		await screen.findByText(/History couldn.t be saved/)
 		await screen.findByText('Recent error codes')
 		fireEvent.click(
 			screen.getByRole('checkbox', { name: /How recent transfers connected/ })
@@ -93,7 +95,7 @@ describe('FeedbackSheet', () => {
 			diagnostics: {
 				appVersion: version,
 				platform: expect.any(String),
-				recentErrors: 'network (relay)',
+				recentErrors: 'historyNotSaved, network (relay)',
 				reportedError: 'busy',
 			},
 		})

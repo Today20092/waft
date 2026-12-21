@@ -621,6 +621,8 @@ export type DeviceKind_Deserialize = "phone" | "tablet" | "browser" | string;
 export type DeviceKind_Serialize = "phone" | "tablet" | "browser" | "computer";
 
 export type Diagnostics = {
+	/**  The latest History write failed. The next change retries it. */
+	historyNotSaved: boolean,
 	/**  The last failed transfers, newest first. */
 	recentErrors: RecentError[],
 	/**  How the last transfers connected, newest first. */
