@@ -19,6 +19,7 @@ use crate::transfer::{
 };
 
 const KEY: &str = "history";
+const SENDING: &str = "sending";
 /// Oldest entries drop off past this many.
 pub(crate) const MAX_ENTRIES: usize = 500;
 
@@ -195,6 +196,7 @@ impl HistoryEntry {
             id: self.id.0.clone(),
             root: String::new(),
             files: 0,
+            offered: Vec::new(),
         });
     }
 
@@ -336,8 +338,10 @@ fn send_again_to(recipients: &[Recipient], missed: &[Recipient]) -> Vec<Recipien
 }
 
 /// What Transfer tells History beyond its events.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Details {
+    /// Only a direct send needs recovery. The Outbox owns its own attempts.
+    direct: bool,
     sources: Vec<SendItem>,
     saved_to: Option<String>,
     peer_name: Option<String>,
@@ -354,6 +358,7 @@ struct Details {
 }
 
 /// A transfer that has started but not finished.
+#[derive(Clone)]
 struct Running {
     direction: Direction,
     items: Vec<ItemSummary>,
@@ -368,7 +373,113 @@ struct Running {
     started_at_ms: u64,
 }
 
+/// The row a restart would leave, including the mapping needed to fold a retry.
+#[derive(Serialize, Deserialize)]
+struct SendEnd {
+    row: HistoryEntry,
+    taken: Vec<(Recipient, Recipient)>,
+}
+
 impl Running {
+    /// Without a final event, only the recipients who answered are certain.
+    fn end(
+        mut self,
+        id: &TransferId,
+        mut details: Details,
+        outcome: Option<&TransferOutcome>,
+    ) -> SendEnd {
+        let route = self.main_route();
+        for (named, by) in &details.taken {
+            for to in self.recipients.iter_mut().chain(&mut details.received_only) {
+                if to == named {
+                    *to = by.clone();
+                }
+            }
+            if let Some(state) = self.states.remove(named) {
+                self.states.insert(by.clone(), state);
+            }
+            for (to, _) in details.left.iter_mut().filter(|(to, _)| to == named) {
+                *to = by.clone();
+            }
+        }
+        let word = match (details.already_here, &details.unverified) {
+            (true, _) => Some(Delivery::AlreadyHere),
+            (_, Some(_)) => Some(Delivery::HolderSays),
+            _ => None,
+        };
+        let results = (self.recipients.iter())
+            .map(|to| {
+                let got = result(self.direction, to, self.states.get(to), outcome);
+                let got = match word {
+                    _ if got.delivery == Delivery::Pending => Delivery::Unconfirmed.into(),
+                    Some(word) if got.delivery == Delivery::Delivered => word.into(),
+                    None if got.delivery == Delivery::Delivered
+                        && details.received_only.contains(to) =>
+                    {
+                        Delivery::Received.into()
+                    }
+                    _ => got,
+                };
+                (recipient_key(to), got)
+            })
+            .collect();
+        let queued = (self.states.into_iter())
+            .filter_map(|(to, state)| match state {
+                RecipientState::Queued { entry } => Some((to, entry)),
+                _ => None,
+            })
+            .collect();
+        let left = (details.left.into_iter())
+            .map(|(to, left)| (recipient_key(&to), left))
+            .collect();
+        let mut entry = HistoryEntry {
+            id: id.clone(),
+            direction: self.direction,
+            items: self.items,
+            recipients: self.recipients,
+            route,
+            outcome: outcome.cloned().unwrap_or(TransferOutcome::Failed {
+                error: CoreError::Unconfirmed,
+            }),
+            started_at_ms: self.started_at_ms,
+            finished_at_ms: now_ms(),
+            sources: details.sources,
+            saved_to: details.saved_to,
+            peer_name: details.peer_name,
+            missed: Vec::new(),
+            send_again_to: Vec::new(),
+            results,
+            queued,
+            unverified: details.unverified.is_some(),
+            held_root: details.unverified,
+            already_here: details.already_here,
+            delivery: details.delivery,
+            // `settle` clears it when nothing went wrong.
+            needs_attention: true,
+            retries: Retries {
+                left,
+                ..Retries::default()
+            },
+        };
+        if outcome.is_none() {
+            entry.all_arrived();
+        }
+        entry.settle();
+        if !entry
+            .results
+            .values()
+            .any(|r| r.delivery == Delivery::Unconfirmed)
+            && let Some(sent) = &mut entry.delivery
+        {
+            sent.offered.clear();
+        }
+
+        SendEnd {
+            row: entry,
+            taken: details.taken,
+        }
+    }
+
     /// The route that carried most bytes, else the last one seen.
     fn main_route(&self) -> Option<Route> {
         self.carried
@@ -391,7 +502,27 @@ pub(crate) struct History {
 impl History {
     pub(crate) fn load(storage: Arc<dyn Storage>, events: EventBus) -> Self {
         let mut entries: Vec<HistoryEntry> = load_json(storage.as_ref(), KEY);
+        let mut interrupted: Vec<SendEnd> = load_json(storage.as_ref(), SENDING);
+        if !interrupted.is_empty() {
+            interrupted.sort_by_key(|end| end.row.started_at_ms);
+            for end in interrupted {
+                // The normal end may have reached disk just before the crash.
+                if !entries.iter().any(|e| e.id == end.row.id) {
+                    Self::insert(&mut entries, end.row, &end.taken);
+                }
+            }
+            if save_json(storage.as_ref(), KEY, &entries).is_ok() {
+                let _ = save_json(storage.as_ref(), SENDING, &Vec::<SendEnd>::new());
+            }
+        }
         for e in &mut entries {
+            // Browser File handles belong to the previous page.
+            if e.sources
+                .iter()
+                .any(|item| matches!(item.source, crate::ItemSource::Browser { .. }))
+            {
+                e.sources.clear();
+            }
             // Rows from before Send again's default was reported.
             if e.results.is_empty() {
                 e.send_again_to = send_again_to(&e.recipients, &e.missed);
@@ -439,6 +570,27 @@ impl History {
         self.changed(entries);
     }
 
+    /// Save before the first offer, then only when the answer could change.
+    pub(crate) fn track_send(&self, id: &TransferId) {
+        let running = lock(&self.running);
+        lock(&self.details).entry(id.clone()).or_default().direct = true;
+        self.save_sends(&running);
+    }
+
+    // The running lock orders these writes with Finished and forget.
+    fn save_sends(&self, running: &HashMap<TransferId, Running>) {
+        let details = lock(&self.details);
+        let sends: Vec<_> = running
+            .iter()
+            .filter_map(|(id, r)| {
+                let d = details.get(id).filter(|d| d.direct)?;
+                Some(r.clone().end(id, d.clone(), None))
+            })
+            .collect();
+        drop(details);
+        let _ = save_json(self.storage.as_ref(), SENDING, &sends);
+    }
+
     pub(crate) fn remember_sources(&self, id: &TransferId, sources: Vec<SendItem>) {
         lock(&self.details).entry(id.clone()).or_default().sources = sources;
     }
@@ -447,13 +599,20 @@ impl History {
         lock(&self.details).entry(id.clone()).or_default().delivery = Some(delivery);
     }
 
-    /// A PeerDrop app is offered `files` files. A retry may offer fewer.
-    pub(crate) fn remember_files(&self, id: &TransferId, files: usize) {
-        if let Some(sent) = lock(&self.details)
-            .get_mut(id)
-            .and_then(|d| d.delivery.as_mut())
+    /// The files in this offer. A retry may offer fewer.
+    pub(crate) fn remember_files(&self, id: &TransferId, offered: Vec<(String, u32)>) {
+        let running = lock(&self.running);
+        let mut details = lock(&self.details);
+        if let Some(d) = details.get_mut(id)
+            && let Some(sent) = &mut d.delivery
+            && offered.len() > sent.files
         {
-            sent.files = sent.files.max(files);
+            sent.files = offered.len();
+            sent.offered = offered;
+            if d.direct {
+                drop(details);
+                self.save_sends(&running);
+            }
         }
     }
 
@@ -585,8 +744,12 @@ impl History {
 
     /// Leaves a running transfer out of History; its `Finished` adds nothing.
     pub(crate) fn forget(&self, id: &TransferId) {
-        lock(&self.running).remove(id);
-        lock(&self.details).remove(id);
+        let mut running = lock(&self.running);
+        running.remove(id);
+        let removed = lock(&self.details).remove(id);
+        if removed.is_some_and(|d| d.direct) {
+            self.save_sends(&running);
+        }
     }
 
     pub(crate) fn remember_saved(&self, id: &TransferId, saved_to: Option<String>) {
@@ -758,14 +921,17 @@ impl History {
         by: Recipient,
         name: Option<String>,
     ) {
-        let alone = lock(&self.running)
-            .get(id)
-            .is_some_and(|r| r.recipients.len() == 1);
-        let mut details = lock(&self.details);
-        let details = details.entry(id.clone()).or_default();
+        let running = lock(&self.running);
+        let alone = running.get(id).is_some_and(|r| r.recipients.len() == 1);
+        let mut guard = lock(&self.details);
+        let details = guard.entry(id.clone()).or_default();
         details.taken.push((named, by));
         if alone && name.is_some() {
             details.peer_name = name;
+        }
+        if details.direct {
+            drop(guard);
+            self.save_sends(&running);
         }
     }
 
@@ -825,84 +991,18 @@ impl History {
                 }
             }
             TransferChange::Finished { outcome } => {
-                let Some(mut r) = running.remove(&event.id) else {
+                let Some(r) = running.remove(&event.id) else {
                     return;
                 };
-                let route = r.main_route();
-                let mut details = lock(&self.details).remove(&event.id).unwrap_or_default();
-                for (named, by) in &details.taken {
-                    for to in r.recipients.iter_mut().chain(&mut details.received_only) {
-                        if to == named {
-                            *to = by.clone();
-                        }
-                    }
-                    if let Some(state) = r.states.remove(named) {
-                        r.states.insert(by.clone(), state);
-                    }
-                    for (to, _) in details.left.iter_mut().filter(|(to, _)| to == named) {
-                        *to = by.clone();
-                    }
-                }
-                let word = match (details.already_here, &details.unverified) {
-                    (true, _) => Some(Delivery::AlreadyHere),
-                    (_, Some(_)) => Some(Delivery::HolderSays),
-                    _ => None,
-                };
-                let results = (r.recipients.iter())
-                    .map(|to| {
-                        let got = result(r.direction, to, r.states.get(to), Some(outcome));
-                        let got = match word {
-                            Some(word) if got.delivery == Delivery::Delivered => word.into(),
-                            None if got.delivery == Delivery::Delivered
-                                && details.received_only.contains(to) =>
-                            {
-                                Delivery::Received.into()
-                            }
-                            _ => got,
-                        };
-                        (recipient_key(to), got)
-                    })
-                    .collect();
-                let queued = (r.states.into_iter())
-                    .filter_map(|(to, state)| match state {
-                        RecipientState::Queued { entry } => Some((to, entry)),
-                        _ => None,
-                    })
-                    .collect();
-                let left = (details.left.into_iter())
-                    .map(|(to, left)| (recipient_key(&to), left))
-                    .collect();
-                let mut entry = HistoryEntry {
-                    id: event.id.clone(),
-                    direction: r.direction,
-                    items: r.items,
-                    recipients: r.recipients,
-                    route,
-                    outcome: outcome.clone(),
-                    started_at_ms: r.started_at_ms,
-                    finished_at_ms: now_ms(),
-                    sources: details.sources,
-                    saved_to: details.saved_to,
-                    peer_name: details.peer_name,
-                    missed: Vec::new(),
-                    send_again_to: Vec::new(),
-                    results,
-                    queued,
-                    unverified: details.unverified.is_some(),
-                    held_root: details.unverified,
-                    already_here: details.already_here,
-                    delivery: details.delivery,
-                    // `settle` clears it when nothing went wrong.
-                    needs_attention: true,
-                    retries: Retries {
-                        left,
-                        ..Retries::default()
-                    },
-                };
-                entry.settle();
+                let details = lock(&self.details).remove(&event.id).unwrap_or_default();
+                let direct = details.direct;
+                let end = r.end(&event.id, details, Some(outcome));
                 // `running` is held until here, so a recipient queued
                 // meanwhile finds the transfer running or its row.
-                self.push(entry, &details.taken);
+                self.push(end.row, &end.taken);
+                if direct {
+                    self.save_sends(&running);
+                }
             }
             TransferChange::Recipient { recipient, state } => {
                 if let Some(r) = running.get_mut(&event.id) {
@@ -911,6 +1011,15 @@ impl History {
                         r.recipients.push(recipient.clone());
                     }
                     r.states.insert(recipient.clone(), state.clone());
+                    if !matches!(
+                        state,
+                        RecipientState::Waiting
+                            | RecipientState::Connecting
+                            | RecipientState::Transferring
+                    ) && lock(&self.details).get(&event.id).is_some_and(|d| d.direct)
+                    {
+                        self.save_sends(&running);
+                    }
                 } else if let RecipientState::Queued { entry } = state {
                     self.add_queued(&event.id, recipient, entry);
                 }
@@ -941,8 +1050,17 @@ impl History {
     /// cancelled send that turned out delivered). A row under an Outbox
     /// entry's id is that entry's end, which the send it came from shows too.
     /// `taken`: each Recipient named, and the device that answered for it.
-    fn push(&self, mut entry: HistoryEntry, taken: &[(Recipient, Recipient)]) {
+    fn push(&self, entry: HistoryEntry, taken: &[(Recipient, Recipient)]) {
         let mut entries = lock(&self.entries);
+        Self::insert(&mut entries, entry, taken);
+        self.changed(entries);
+    }
+
+    fn insert(
+        entries: &mut Vec<HistoryEntry>,
+        mut entry: HistoryEntry,
+        taken: &[(Recipient, Recipient)],
+    ) {
         entries.retain(|e| e.id != entry.id);
         for e in entries.iter_mut() {
             if e.fold(&entry, Some(taken)) {
@@ -958,7 +1076,6 @@ impl History {
         }
         entries.insert(0, entry);
         entries.truncate(MAX_ENTRIES);
-        self.changed(entries);
     }
 }
 
@@ -1183,8 +1300,7 @@ mod tests {
         assert_eq!(ends, ["t1", "t2"]);
     }
 
-    /// `id`, a send to `who`, ended with `states`; its delivery is `delivery`.
-    fn sent(h: &History, id: &str, delivery: &str, ends: &[(&str, RecipientState)]) {
+    fn sending(h: &History, id: &str, delivery: &str, ends: &[(&str, RecipientState)]) {
         let to = |id: &str| Recipient::Contact {
             id: crate::ContactId(id.into()),
         };
@@ -1198,15 +1314,17 @@ mod tests {
             name: "a.txt".into(),
             size: 1,
             files: None,
-            source: crate::ItemSource::Browser { handle: 1 },
+            source: crate::ItemSource::Text { text: "a".into() },
         };
         h.remember_sources(&TransferId(id.into()), vec![source]);
         let delivery = SentDelivery {
             id: delivery.into(),
             root: "r".into(),
             files: 0,
+            offered: Vec::new(),
         };
         h.remember_delivery(&TransferId(id.into()), delivery);
+        h.track_send(&TransferId(id.into()));
         for (who, state) in ends {
             let change = TransferChange::Recipient {
                 recipient: to(who),
@@ -1214,7 +1332,69 @@ mod tests {
             };
             h.record(&event(id, change));
         }
+    }
+
+    fn sent(h: &History, id: &str, delivery: &str, ends: &[(&str, RecipientState)]) {
+        sending(h, id, delivery, ends);
         h.record(&finished(id, TransferOutcome::Completed));
+    }
+
+    #[test]
+    fn interrupted_sender_keeps_answers_and_folds_an_interrupted_retry() {
+        let (h, storage) = history();
+        sending(
+            &h,
+            "s",
+            "s",
+            &[
+                ("one", RecipientState::Done),
+                ("two", RecipientState::Transferring),
+            ],
+        );
+        assert!(h.list().is_empty());
+        let h = History::load(storage.clone(), EventBus::new());
+        let id = TransferId("s".into());
+        let row = h.get(&id).unwrap();
+        let to = &row.recipients[1];
+        assert_eq!(row.results[&recipient_key(&row.recipients[0])], got_whole());
+        assert_eq!(
+            row.results[&recipient_key(to)].delivery,
+            Delivery::Unconfirmed
+        );
+        h.confirm(&id, to, Delivery::Failed.into(), None).unwrap();
+        assert_eq!(h.claim_failed(&id, None).unwrap().1.len(), 1);
+        sending(&h, "retry", "s", &[("two", RecipientState::Connecting)]);
+        let h = History::load(storage.clone(), EventBus::new());
+        let retry = TransferId("retry".into());
+        let row = h.get(&id).unwrap();
+        assert!(row.needs_attention && row.retries.running.is_empty());
+        assert_eq!(h.unconfirmed(&id, to).unwrap().0.id, retry);
+        assert_eq!(h.origin(&retry).unwrap().id, id);
+        h.confirm(&retry, to, got_whole(), None).unwrap();
+        let h = History::load(storage, EventBus::new());
+        assert_eq!(h.get(&id).unwrap().outcome, TransferOutcome::Completed);
+        assert_eq!(h.get(&id).unwrap().retries.rows, [retry]);
+    }
+
+    #[test]
+    fn interrupted_sender_drops_stale_browser_handles_and_keeps_normal_ends() {
+        let (h, storage) = history();
+        let id = TransferId("s".into());
+        sending(&h, "s", "s", &[("one", RecipientState::Waiting)]);
+        let mut sources = h.sources(&id);
+        sources[0].source = crate::ItemSource::Browser { handle: 1 };
+        h.remember_sources(&id, sources);
+        h.remember_files(&id, vec![("file".into(), 0)]);
+        let restart = History::load(Arc::new(storage.snapshot()), EventBus::new());
+        let to = restart.get(&id).unwrap().recipients.remove(0);
+        restart
+            .confirm(&id, &to, Delivery::Failed.into(), None)
+            .unwrap();
+        assert!(restart.get(&id).unwrap().retries.to.is_empty());
+        h.record(&finished("s", TransferOutcome::Cancelled));
+        let h = History::load(storage, EventBus::new());
+        assert_eq!(h.list().len(), 1);
+        assert_eq!(h.get(&id).unwrap().outcome, TransferOutcome::Cancelled);
     }
 
     fn failed() -> RecipientState {

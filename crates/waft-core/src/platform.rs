@@ -348,6 +348,16 @@ pub struct MemoryStorage {
     values: Mutex<HashMap<String, String>>,
 }
 
+#[cfg(test)]
+impl MemoryStorage {
+    /// A crash leaves exactly these writes, even if shutdown records more.
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            values: Mutex::new(lock(&self.values).clone()),
+        }
+    }
+}
+
 impl Storage for MemoryStorage {
     fn load(&self, key: &str) -> Result<Option<String>> {
         Ok(lock(&self.values).get(key).cloned())

@@ -26,8 +26,7 @@ use crate::transfer::carrier::{End, Ended, Race, Reporter, Step, until_cancelled
 use crate::transfer::content::SourceFile;
 use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
 use crate::transfer::{
-    Content, ItemSource, MAX_TEXT, Recipient, RecipientResult, TransferId, item_of_each,
-    parse_request,
+    Content, ItemSource, MAX_TEXT, Recipient, RecipientResult, TransferId, parse_request,
 };
 use crate::{ContactId, Inner};
 
@@ -283,11 +282,9 @@ impl Inner {
                 }
             }
         };
-        self.history.remember_files(id, files.len());
-        let items = item_of_each(files.iter().map(|f| f.name.as_str()));
         let texts = texts_of(&files);
         let token = request_token(recipient);
-        let (outgoing, changed) = self.outgoing_checked(files);
+        let (outgoing, items, changed) = self.outgoing_for_send(id, files);
         // Its attempts share it, so a receiver never saves one twice.
         let mut delivery = (content.delivery.clone()).unwrap_or_else(|| id.0.clone());
         let mut again = content.delivery.is_some();

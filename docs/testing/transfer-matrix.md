@@ -109,7 +109,7 @@ Two debug builds of the app with their own `WAFT_DATA_DIR`, driven through the W
 | Then Retry failed                           | Sent, in the same row                  | a row with only the missing item | all three; the two saved before were not rewritten |
 | Old file locked by another program, Replace | Sent                                   | saved under another name         | `locked (1).bin`, not compared                     |
 | Receiver killed midway, then started again  | Sent, after the receiver accepts again | Done                             | one copy of 1.5 GB                                 |
-| Sender killed midway, then started again    | **no row at all** (see below)          | Failed, after about 70 s         | nothing                                            |
+| Sender killed midway, then started again    | Unconfirmed, then Failed (#616)        | Failed                           | no finished file before retry                      |
 | Receiver not running, started later         | Waiting, then Sent                     | Done                             | one copy; the Outbox is empty                      |
 | A folder of 500 small files                 | Sent                                   | Done                             | 500, identical, in 8 s with a debug build          |
 | Link                                        | Download served                        | Done                             | identical                                          |
@@ -127,8 +127,12 @@ Not covered by that run, and why:
 - **Real LocalSend app, older Waft versions, Safari and Firefox, phones, screen readers: not run.**
   No phone was attached. Older versions are covered by tests that send their messages.
 
-Known gap: a first send whose app is killed partway leaves nothing on the sender after a restart,
-since a running send is kept only in memory. The receiver says it failed, and keeps nothing.
+Retested the sender kill on macOS on 2026-12-21 (#616) with two debug desktop instances.
+Killed the sender after 3.25 MiB of a 1.5 GiB file. On restart, one row under Needs attention
+named the file and contact. It stayed Unconfirmed while the receiver was saving. The Outbox
+was empty. Once the receiver reported failure, the same row offered Retry failed.
+The test harness timed out during that retry. Repeated with 64 MiB, killed after 4.5 MiB,
+then chose Retry failed. The original row changed to Sent and one file matched by SHA-256.
 
 ### Windows ↔ Android
 

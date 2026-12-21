@@ -1340,6 +1340,7 @@ impl Inner {
                 String::new()
             },
             files: 0,
+            offered: Vec::new(),
         };
         self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, &to);
@@ -1352,6 +1353,9 @@ impl Inner {
                 recipients: to.clone(),
             },
         );
+        if unreachable != IfUnreachable::Retry {
+            self.history.track_send(&id);
+        }
         let inner = self.clone();
         let task_id = id.clone();
         n0_future::task::spawn(async move {
@@ -1870,6 +1874,7 @@ impl Inner {
             id: delivery,
             root: String::new(),
             files: 0,
+            offered: Vec::new(),
         };
         self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, std::slice::from_ref(&to));

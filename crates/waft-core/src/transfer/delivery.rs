@@ -30,6 +30,9 @@ pub struct SentDelivery {
     /// How many files it offers a PeerDrop app; 0 for other recipients.
     #[serde(default)]
     pub(crate) files: usize,
+    /// PeerDrop file ids and their top-level items while an answer is outstanding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) offered: Vec<(String, u32)>,
 }
 
 /// What checking an unconfirmed delivery came to.

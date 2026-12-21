@@ -4530,6 +4530,85 @@ fn saved_names(device: &Device) -> Vec<String> {
     names
 }
 
+/// Disconnect during the transfer. Shutdown may write a final event that a
+/// killed process never would, so restart with just the writes at the cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_sender_retries_only_after_a_confirmed_failure() {
+    let (mut a, mut b) = paired().await;
+    let to = Recipient::Contact { id: a.id() };
+    a.accept_from(&b.id());
+    let file = b.big_file("cut.bin", 128);
+    let sent = b
+        .core
+        .send(vec![file.clone()], vec![to.clone()])
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    b.storage = Arc::new(b.storage.snapshot());
+    let b = b.restart().await;
+    assert_eq!(b.core.history().len(), 1);
+    assert!(b.core.outbox().is_empty());
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    b.until(|core| contact_of(core, &a.id()).is_some_and(|c| c.online))
+        .await;
+    assert_eq!(
+        b.core.check_delivery(&sent, &to).await.unwrap(),
+        DeliveryCheck::Settled
+    );
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Failed);
+    assert_eq!(row_of(&b.core, &sent).retries.to, [to]);
+    let retry = b.core.retry_failed(&sent, None).await.unwrap();
+    let id = retry[0].transfer.as_ref().unwrap();
+    b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
+        .await;
+    assert_eq!(row_of(&b.core, id).delivery.unwrap().id, sent.0);
+    assert_eq!(
+        row_of(&b.core, &sent).retries.rows,
+        std::slice::from_ref(id)
+    );
+    assert_eq!(saved_names(&a), ["cut.bin"]);
+    assert!(a.downloaded_matches("cut.bin", &file));
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Restart from the writes made before the sender heard the answer (#616).
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_sender_checks_the_original_delivery() {
+    let (mut a, mut b) = paired().await;
+    let to = Recipient::Contact { id: a.id() };
+    let file = b.file("once.txt", b"only once");
+    let sent = b.core.send_one(vec![file], to.clone()).await.unwrap();
+    let offer = a.asked().await;
+    b.storage = Arc::new(b.storage.snapshot());
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    a.core.shutdown().await;
+    let b = b.restart().await;
+    assert_eq!(b.core.history().len(), 1);
+    let row = row_of(&b.core, &sent);
+    assert_eq!(row.items[0].name, "once.txt");
+    assert_eq!(row.recipients, std::slice::from_ref(&to));
+    assert!(row.needs_attention && row.retries.to.is_empty());
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
+    let a = a.restart().await;
+    b.until(|core| contact_of(core, &a.id()).is_some_and(|c| c.online))
+        .await;
+    assert_eq!(
+        b.core.check_delivery(&sent, &to).await.unwrap(),
+        DeliveryCheck::Settled
+    );
+    assert_eq!(row_of(&b.core, &sent).outcome, TransferOutcome::Completed);
+    assert_eq!(saved_names(&a), ["once.txt"]);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// Completes a send from `b` to `a`, then marks `b`'s History row `Unconfirmed`
 /// as if the final reply had been lost after `a` saved and recorded the delivery.
 async fn unconfirmed_send(a: &mut Device, b: &mut Device) -> TransferId {
