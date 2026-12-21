@@ -519,6 +519,20 @@ impl Contacts {
         self.upsert_all(vec![contact]).map(|_| ())
     }
 
+    /// Adds `contact` unless there is one already: both sides can call at once.
+    pub(crate) fn add_new(&self, contact: Contact) -> Result<()> {
+        self.change(|list| {
+            if list.iter().any(|c| c.id == contact.id) {
+                return Ok(());
+            }
+            if list.len() >= MAX_CONTACTS {
+                return Err(CoreError::invalid("too many contacts"));
+            }
+            list.push(contact);
+            Ok(())
+        })
+    }
+
     /// Adds or replaces each contact in one write and one event; the ones it
     /// took, in order. A contact past [`MAX_CONTACTS`] is left out.
     pub(crate) fn upsert_all(&self, contacts: Vec<Contact>) -> Result<Vec<ContactId>> {
@@ -635,6 +649,19 @@ impl Contacts {
             c.last_seen_ms = Some(now_ms());
         });
         // A dropped link (a blip, the peer restarting) comes back now, not on the next tick.
+        self.redial.notify_one();
+    }
+
+    /// As after many failed dials to `id`: the next is an hour away.
+    #[cfg(test)]
+    pub(crate) fn stop_looking_for(&self, id: &ContactId) {
+        let next = Instant::now() + Duration::from_secs(3600);
+        let peer = net::parse_id(&id.0).unwrap();
+        lock(&self.redials).backoff.insert(peer, (9, next));
+    }
+
+    /// Presence looks now for whoever isn't waiting out a failure.
+    pub(crate) fn redial_now(&self) {
         self.redial.notify_one();
     }
 
@@ -1099,6 +1126,14 @@ impl Inner {
             _ => return Err(DialFailure::Failed),
         };
 
+        // Blocked or forgotten since the dial began: it hears nothing of this device.
+        let known = (self.contacts.by_peer(peer))
+            .map_or_else(|| self.holders_to_meet().contains(&peer), |c| !c.blocked);
+        if !known {
+            conn.close(0u32.into(), b"blocked");
+            return Err(DialFailure::Failed);
+        }
+
         // A transfer may already use the link that got through first.
         {
             let mut links = lock(&self.contacts.links);
@@ -1132,6 +1167,11 @@ impl Inner {
         let timed_out = reply.is_none();
         let duplicate = closed_as_duplicate(&conn);
         if !duplicate && let Some(Ok(Some(profile))) = reply {
+            // A contact from here on, as when it calls; not one forgotten
+            // while this greeting was on its way.
+            if self.holders_to_meet().contains(&peer) {
+                self.introduced(peer, &profile);
+            }
             self.keep_link(peer, presence, profile, true, Some(sent));
         }
 
@@ -1164,6 +1204,14 @@ impl Inner {
         } else {
             DialFailure::Failed
         })
+    }
+
+    pub(crate) fn holders_to_meet(&self) -> Vec<EndpointId> {
+        holders_to_meet(
+            &self.contacts.list(),
+            &self.node.device_id(),
+            &self.synced.removed(),
+        )
     }
 
     /// Dropping the session lets PeerDrop finish its transfers. A reverse
@@ -1298,6 +1346,29 @@ pub(crate) async fn run_address_watch(inner: Weak<Inner>) {
     }
 }
 
+/// The devices that hold for a contact and that this one hasn't met. A holder
+/// waits up to `MAX_REDIAL` before it looks for someone who was away, so a
+/// device coming back calls it instead (#682). Not `me`, nor one `removed` here.
+fn holders_to_meet(contacts: &[Contact], me: &str, removed: &[(String, u64)]) -> Vec<EndpointId> {
+    let mut meet = Vec::new();
+    let vouching =
+        (contacts.iter()).filter(|c| c.kind == ContactKind::Person && !c.blocked && !c.introduced);
+    for d in vouching.flat_map(|c| &c.devices).filter(|d| d.holds) {
+        let Ok(peer) = net::parse_id(&d.id.0) else {
+            continue;
+        };
+        // The usual spelling: a list saved before may hold the other one.
+        let id = peer.to_string();
+        let known = id == me
+            || contacts.iter().any(|c| c.id.0 == id)
+            || removed.iter().any(|(gone, _)| *gone == id);
+        if !known && !meet.contains(&peer) {
+            meet.push(peer);
+        }
+    }
+    meet
+}
+
 /// Keeps a control connection to every contact that is reachable, so presence
 /// and sends use a warm route.
 pub(crate) async fn run_presence(inner: Weak<Inner>) {
@@ -1315,15 +1386,22 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
             }
             // Waits count from this tick, so the first retry rides the next one.
             let started = Instant::now();
-            for contact in this.contacts.list() {
-                let Ok(peer) = net::parse_id(&contact.id.0) else {
-                    continue;
-                };
+            let contacts = this.contacts.list();
+            let meet = this.holders_to_meet();
+            let known =
+                (contacts.iter()).filter_map(|c| Some((net::parse_id(&c.id.0).ok()?, c.blocked)));
+            let peers: Vec<_> = known.chain(meet.into_iter().map(|p| (p, false))).collect();
+            // One that is gone leaves its wait behind only until it ends, so a
+            // contact can't cut waits short by changing its list back and forth.
+            lock(&this.contacts.redials)
+                .backoff
+                .retain(|peer, (_, next)| *next > started || peers.iter().any(|(p, _)| p == peer));
+            for (peer, blocked) in peers {
                 if this.contacts.link(peer).is_some() {
                     lock(&this.contacts.redials).backoff.remove(&peer);
                     continue;
                 }
-                if contact.blocked || lock(&this.contacts.links).draining(peer) {
+                if blocked || lock(&this.contacts.links).draining(peer) {
                     continue;
                 }
                 let Some(generation) = lock(&this.contacts.redials).start(peer, Instant::now())
@@ -1353,6 +1431,48 @@ mod tests {
 
     fn some_peer() -> EndpointId {
         iroh::SecretKey::generate().public()
+    }
+
+    #[test]
+    fn only_an_unmet_holder_of_a_trusted_contact_is_called() {
+        let [me, sara, desk, phone] = [(); 4].map(|()| some_peer().to_string());
+        let shared = |id: &String, holds| SharedDevice {
+            id: ContactId(id.clone()),
+            name: "Desk".into(),
+            device_kind: DeviceKind::Computer,
+            holds,
+            at_ms: 1,
+        };
+        let mut c = contact(&sara);
+        c.devices = vec![
+            shared(&desk, true),
+            shared(&phone, false),
+            shared(&me, true),
+        ];
+        let meet = |c: &Contact, removed: &[(String, u64)]| {
+            holders_to_meet(std::slice::from_ref(c), &me, removed)
+        };
+        assert_eq!(meet(&c, &[]), [net::parse_id(&desk).unwrap()]);
+        assert!(meet(&c, &[(desk.clone(), 1)]).is_empty(), "forgotten here");
+        // The same id spelled the other way is still the same device.
+        let mut other = c.clone();
+        let bytes = *net::parse_id(&desk).unwrap().as_bytes();
+        other.devices[0].id.0 = data_encoding::BASE32_NOPAD.encode(&bytes).to_lowercase();
+        assert_ne!(other.devices[0].id.0, desk);
+        assert_eq!(meet(&other, &[]), [net::parse_id(&desk).unwrap()]);
+        assert!(meet(&other, &[(desk.clone(), 1)]).is_empty());
+        assert!(holders_to_meet(&[other, contact(&desk)], &me, &[]).is_empty());
+        let met = [c.clone(), contact(&desk)];
+        assert!(holders_to_meet(&met, &me, &[]).is_empty());
+        for edit in [
+            |c: &mut Contact| c.blocked = true,
+            |c: &mut Contact| c.introduced = true,
+            |c: &mut Contact| c.kind = ContactKind::MyDevice,
+        ] {
+            let mut c = c.clone();
+            edit(&mut c);
+            assert!(meet(&c, &[]).is_empty());
+        }
     }
 
     const OLD: OldLink = OldLink {

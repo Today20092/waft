@@ -20,7 +20,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::held::{HeldOutcome, Receipt};
 use crate::history::{History, now_ms};
-use crate::holding::x_hold::HoldRequest;
+use crate::holding::x_hold::{HoldReply, HoldRequest};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
     Content, HandOff, HoldAsk, Recipient, RecipientState, SendItem, TransferChange, TransferEvent,
@@ -436,7 +436,7 @@ impl Outbox {
     pub(crate) fn untold_cancels(&self) -> Vec<PendingCancel> {
         lock(&self.cancels)
             .iter()
-            .filter(|c| !c.told)
+            .filter(|c| !c.told && now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS)
             .cloned()
             .collect()
     }
@@ -790,9 +790,9 @@ impl Outbox {
         last: bool,
         requeue: Option<String>,
         ending: impl FnOnce(&OutboxEntry),
-    ) -> Option<OutboxEntry> {
+    ) -> Result<Option<OutboxEntry>> {
         let mut taken = None;
-        let _ = self.change(|entries| {
+        self.change(|entries| {
             let held = |e: &OutboxEntry| {
                 e.contact.0 == for_device
                     && matches!(&e.state, OutboxState::Held { holder: h, root: r, copies, .. }
@@ -811,7 +811,9 @@ impl Outbox {
                 return Ok(());
             };
             copies.retain(|c| c.holder.0 != holder);
-            if !last && h.0 == holder && !copies.is_empty() {
+            if !last && h.0 != holder {
+                // Another holder still keeps it.
+            } else if !last && !copies.is_empty() {
                 let next = copies.remove(0);
                 *h = next.holder;
                 *holder_name = next.holder_name;
@@ -822,13 +824,13 @@ impl Outbox {
                 entry.note = Some(note);
                 // A fresh week's wait: the copy may have been kept longer.
                 entry.waiting_since_ms = now_ms();
-            } else if last || h.0 == holder {
+            } else {
                 ending(&entries[index]);
                 taken = Some(entries.remove(index));
             }
             Ok(())
-        });
-        taken
+        })?;
+        Ok(taken)
     }
 
     /// `id` arrived after all: it leaves the list, `ending` run first as in
@@ -837,16 +839,16 @@ impl Outbox {
         &self,
         id: &OutboxId,
         ending: impl FnOnce(&OutboxEntry),
-    ) -> Option<OutboxEntry> {
+    ) -> Result<Option<OutboxEntry>> {
         let mut taken = None;
-        let _ = self.change(|entries| {
+        self.change(|entries| {
             if let Some(index) = entries.iter().position(|e| &e.id == id) {
                 ending(&entries[index]);
                 taken = Some(entries.remove(index));
             }
             Ok(())
-        });
-        taken
+        })?;
+        Ok(taken)
     }
 
     /// `holder` made a copy of `root` for `for_device` on `copy` (#322): the
@@ -1121,7 +1123,8 @@ impl Inner {
     /// leaves the list, so no screen sees it gone with its end unknown.
     /// False when no entry holds `root` yet but one for `for_device` is
     /// queued or delivering: its hand-off may not have recorded the holder
-    /// (a lost "Done", or the notice beat it), so the holder tells again.
+    /// (a lost "Done", or the notice beat it), so the holder tells again. Also
+    /// when the end couldn't be saved.
     pub(crate) fn settle_held(
         &self,
         holder: &str,
@@ -1198,7 +1201,10 @@ impl Inner {
             }
             settle::Settle::Arrived(id) => {
                 let arrived = |e: &OutboxEntry| ended(e, TransferOutcome::Completed);
-                let taken = self.outbox.take_arrived(&id, arrived);
+                // Not saved: told again.
+                let Ok(taken) = self.outbox.take_arrived(&id, arrived) else {
+                    return false;
+                };
                 // Held again meanwhile: those copies go, told by the loop.
                 if let Some(entry) = taken
                     && let OutboxState::Held {
@@ -1233,7 +1239,8 @@ impl Inner {
             } => (holder, last, requeue, outcome, unverified),
         };
         let requeue = requeue.map(str::to_owned);
-        self.outbox
+        let saved = self
+            .outbox
             .take_held(&holder, root, for_device, last, requeue, |entry| {
                 if unverified {
                     let id = TransferId(entry.id.0.clone());
@@ -1241,6 +1248,10 @@ impl Inner {
                 }
                 ended(entry, outcome);
             });
+        if let Err(e) = saved {
+            log::warn!("a held send's end wasn't saved: {e}");
+            return false;
+        }
         // An entry back in the queue is looked at now.
         self.outbox.wake.notify_one();
         true
@@ -1883,7 +1894,10 @@ impl Inner {
                     for_device: cancel.for_device.clone(),
                 };
                 for wait in [1, 2, 4, 8, 0] {
-                    if inner.call_hold(holder, &request).await.is_ok() {
+                    // Refused: it couldn't drop the copy yet, so it is told again.
+                    if let Ok(HoldReply::Done | HoldReply::Unsupported) =
+                        inner.call_hold(holder, &request).await
+                    {
                         inner.outbox.cancel_told(&cancel);
                         break;
                     }
@@ -2724,12 +2738,18 @@ mod tests {
             .unwrap();
         assert!(outbox.set_held(&entry.id, held(), None));
         // The first copy expires: the second holder keeps it.
-        assert_eq!(outbox.take_held("h1", "r", "c", false, None, |_| {}), None);
+        assert_eq!(
+            outbox
+                .take_held("h1", "r", "c", false, None, |_| {})
+                .unwrap(),
+            None
+        );
         assert!(matches!(&outbox.list()[0].state,
             OutboxState::Held { holder, copies, .. } if holder.0 == "h2" && copies.is_empty()));
         assert!(
             outbox
                 .take_held("h2", "r", "c", false, None, |_| {})
+                .unwrap()
                 .is_some()
         );
         // Delivered by either: closed at once; the other's word changes nothing.
@@ -2740,9 +2760,15 @@ mod tests {
         assert!(
             outbox
                 .take_held("h2", "r", "c", true, None, |_| {})
+                .unwrap()
                 .is_some()
         );
-        assert_eq!(outbox.take_held("h1", "r", "c", true, None, |_| {}), None);
+        assert_eq!(
+            outbox
+                .take_held("h1", "r", "c", true, None, |_| {})
+                .unwrap(),
+            None
+        );
         assert!(outbox.list().is_empty());
         // The last copy expires: back to the queue, not closed (#321).
         let entry = outbox
@@ -2751,15 +2777,27 @@ mod tests {
         assert!(outbox.set_held(&entry.id, held(), None));
         let again = || Some("again".to_owned());
         assert_eq!(
-            outbox.take_held("h1", "r", "c", false, again(), |_| {}),
+            outbox
+                .take_held("h1", "r", "c", false, again(), |_| {})
+                .unwrap(),
             None
         );
         assert_eq!(
-            outbox.take_held("h2", "r", "c", false, again(), |_| {}),
+            outbox
+                .take_held("h2", "r", "c", false, again(), |_| {})
+                .unwrap(),
             None
         );
         assert_eq!(outbox.list()[0].state, OutboxState::Queued);
         assert_eq!(outbox.list()[0].note, again());
+        // The second copy expires first: the first holder still keeps it, so a
+        // cancel must still reach that holder.
+        assert!(outbox.set_held(&entry.id, held(), None));
+        outbox
+            .take_held("h2", "r", "c", false, again(), |_| {})
+            .unwrap();
+        assert!(matches!(&outbox.list()[0].state,
+            OutboxState::Held { holder, copies, .. } if holder.0 == "h1" && copies.is_empty()));
     }
 
     #[tokio::test(start_paused = true)]

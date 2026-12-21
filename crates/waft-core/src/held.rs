@@ -470,13 +470,19 @@ impl HeldStore {
     pub(crate) fn tell_copies(&self, h: &HeldSend) {
         let mut notices = lock(&self.notices);
         let mut next = notices.clone();
-        next.extend(h.copies.iter().map(|to| Notice {
-            to: to.clone(),
-            root: h.id.clone(),
-            for_device: h.for_device.clone(),
-            outcome: HeldOutcome::Removed,
-            receipt: None,
-        }));
+        for to in &h.copies {
+            let notice = Notice {
+                to: to.clone(),
+                root: h.id.clone(),
+                for_device: h.for_device.clone(),
+                outcome: HeldOutcome::Removed,
+                receipt: None,
+            };
+            // A cancel told again adds nothing.
+            if !next.contains(&notice) {
+                next.push(notice);
+            }
+        }
         keep_last(&mut next, NOTICES_KEEP);
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
@@ -508,6 +514,11 @@ impl HeldStore {
     /// Copies whose sender hasn't heard of them yet.
     pub(crate) fn copy_notices(&self) -> Vec<CopyNotice> {
         lock(&self.copy_notices).clone()
+    }
+
+    /// Whether the sender of `id` hasn't heard of this holder's copy yet.
+    pub(crate) fn has_copy_notice(&self, id: &str, for_device: &str) -> bool {
+        (lock(&self.copy_notices).iter()).any(|c| c.root == id && c.for_device == for_device)
     }
 
     /// Drops the copy notice for `id` and returns whether there was one.

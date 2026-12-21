@@ -199,6 +199,19 @@ hand-off read its sealed copy in whole chunk groups, not through `blobs().reader
   `net.held.big_deliver.mib_per_s` starts at the holder's offer, so it leaves that wait out; the
   first run still counted it and has no comparable number.
 
+On 2026-12-21 (#682) a device that comes back calls a holder it knows of but never met, instead of
+waiting for the holder's next look. That look backs off to 10 minutes in the shipped app. Between
+two real machines on one network, a Windows PC (sender and recipient) and a Linux PC (holder), with
+a 5 KB file, the sender closed and debug builds, one run each:
+
+| Recipient was away | 0.16.1 | After |
+| ------------------ | ------ | ----- |
+| 3 s                |        | 1.0 s |
+| 15 s               | 15.7 s | 1.1 s |
+| 95 s               | 14.1 s | 1.4 s |
+
+The time runs from the recipient's start until its History shows the file.
+
 ## Not measured here
 
 Real networks and phones: a real LAN against a real relay, a phone on a VPN, Android cold start.

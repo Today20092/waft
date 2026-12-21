@@ -8558,6 +8558,27 @@ async fn holder_and_offline_contact() -> (Device, Device, Device) {
     (a, h, r)
 }
 
+/// Romeo never met Alpha's holder and Alpha's holder has given up looking for
+/// Romeo for now. Back online, Romeo calls it, so the send comes at once
+/// instead of after the holder's next look, up to 10 minutes later (#682).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_is_back_calls_a_holder_it_never_met() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let (h_id, r_id) = (h.id(), r.id());
+    assert!(contact_of(&r.core, &h_id).is_none(), "met already");
+    send_held(&mut a, &r_id, "waiting.txt", b"hello").await;
+    h.core.inner.contacts.stop_looking_for(&r_id);
+
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert!(contact_of(&r.core, &h_id).unwrap().introduced);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// The holder of `held` stops holding and its copy expires: the entry is
 /// back in Alpha's queue, saying why (#321).
 async fn expire_only_copy(a: &Device, h: &Device, held: &OutboxEntry) {
@@ -9027,10 +9048,13 @@ async fn a_cancel_the_holder_missed_is_told_again_later() {
             at_ms: crate::history::now_ms(),
         });
     });
+    // The holder can't save the end at first: it says so, and is told again.
+    *h.storage.fail_saves.lock().unwrap() = Some(("held", 1));
     let a = a.restart().await;
     h.until(|core| core.inner.held.list().is_empty()).await;
     a.until(|core| core.inner.outbox.untold_cancels().is_empty())
         .await;
+    assert_eq!(h.storage.fail_saves.lock().unwrap().unwrap().1, 0);
 
     // The holder had delivered it before the cancel arrived.
     let to = Recipient::Contact { id: b_id.clone() };
@@ -9470,7 +9494,9 @@ async fn a_copy_delivered_before_the_sender_heard_of_it_passes_on_the_receipt() 
         .await;
     r.core.shutdown().await;
 
-    // A holder removes the send before it queues the notice (#683).
+    // A holder removes the send before it queues the notice (#683). Its first
+    // save fails: the copy's end still reaches the sender.
+    *h1.storage.fail_saves.lock().unwrap() = Some(("held", 1));
     let h1 = h1.restart().await;
     h1.until(|core| core.inner.held.notices().iter().any(|n| n.to == a_id.0))
         .await;
