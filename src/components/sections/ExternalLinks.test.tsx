@@ -37,7 +37,7 @@ describe('a waft:// link that launched the app', () => {
 	})
 
 	it('opens People, History and the selected question from notifications', async () => {
-		let follow: ((url: string) => void) | undefined
+		let follow: ((url: string, rendered?: () => void) => void) | undefined
 		const client = {
 			onEvent: () => () => {},
 			onExternalLink: (listener: (url: string) => void) => {
@@ -64,7 +64,15 @@ describe('a waft:// link that launched the app', () => {
 		await act(async () => follow?.('waft://history'))
 		expect(screen.getByText('History page: no row')).toBeTruthy()
 		// A finished transfer's notification names its row.
-		await act(async () => follow?.('waft://history#t1'))
+		let acknowledged = false
+		await act(async () => {
+			follow?.('waft://history#t1', () => {
+				expect(screen.getByText('History page: t1')).toBeTruthy()
+				acknowledged = true
+			})
+			expect(acknowledged).toBe(false)
+		})
+		expect(acknowledged).toBe(true)
 		expect(screen.getByText('History page: t1')).toBeTruthy()
 	})
 

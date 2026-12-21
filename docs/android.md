@@ -75,7 +75,9 @@ Play Console: each type needs a declaration under App content → Foreground ser
 
 The core queues transfer starts and ends separately from progress, so a burst of progress cannot displace a result. The shells tell the core whether Waft is in view (`Core::set_in_view`) and draw what it asks for (`crates/waft-core/src/notify.rs`, planned in `notify/alerts.rs`; `src-tauri/src/notifications.rs`). An unanswered offer, file clash, pairing or My devices request gets one alert when you leave Waft. Coming back or answering elsewhere clears it.
 
-Android and iOS post through their own `PhoneNotifications` adapters. Android builds the public preview and private body together. Its private `NotificationTapActivity` accepts immutable notification intents. It queues taps until the native library loads. Both phones buffer the action until the core starts. A body tap selects the question in Waft, opens People for My devices, or opens the latest History row in a batch.
+Android and iOS post through their own `PhoneNotifications` adapters. Android builds the public preview and private body together. Its private `NotificationTapActivity` accepts immutable notification intents. It queues taps until the native library loads. Android spaces posts 350 ms apart across all tags. A mandatory foreground-service start takes a slot immediately. The scheduler gives results priority and keeps the latest pending update per tag. A tap consumes just its displayed revision.
+
+Both phones buffer the action until the core starts. A new window can recover a destination for up to 60 seconds, until the route or dialog renders. A body tap selects the question in Waft, opens People for My devices, or opens the latest History row in a batch.
 
 Each button carries its transfer and the question it was shown for, and the core checks both (`Core::answer_question`), so an old Accept or Replace does nothing to a newer question, also after a restart. Decline holds for 5 s in the core. Undo appears in Waft when it opens, or in the same alert while away. If Android killed the process, a question from its old session has expired. Reopening lets the sender offer again. The new question needs a fresh answer.
 
@@ -94,7 +96,7 @@ On a locked screen set to hide sensitive content, a core notification shows its 
 
 ## Push wake-up
 
-With Wake by push on and Google Play services present, the service runs only during transfers and for two minutes after a push wake (ADR 0016). When a push arrives, `WakeService.kt` calls `nativeWake` to redial Contacts and hold the service. If the core is gone or Android refuses the service, it shows one "Something is waiting for you" alert when both switches and Android allow it. Opening Waft clears that alert and the update reminder. A specific alert replaces the wake reminder. `app/google-services.json` (public client IDs of the `waft-play-publisher` Firebase project) configures Firebase Messaging.
+With Wake by push on and Google Play services present, the service runs only during transfers and for two minutes after a push wake (ADR 0016). When a push arrives, `WakeService.kt` calls `nativeWake` to redial Contacts and hold the service. If the core is gone or Android refuses the service, it shows one "Something is waiting for you" alert when both switches and Android allow it. Opening Waft clears that alert and the update reminder. A push has no sender or transfer ID. The reminder may appear alongside a specific alert so a second sender is never silenced by the first. `app/google-services.json` (public client IDs of the `waft-play-publisher` Firebase project) configures Firebase Messaging.
 
 - Test with Waft swiped away, not force-stopped: Android delivers no FCM message to a force-stopped app until it is opened again.
 - The Worker side is `services/api/src/push.ts`; the Play data-safety form must mention the FCM token sent to api.usewaft.app.

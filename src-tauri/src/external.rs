@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[cfg(desktop)]
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -62,14 +63,23 @@ pub struct ExternalLink {
 
 /// A service can outlive several windows. Emitting to an absent WebView
 /// succeeds, so only the window that handled a link may retire it.
-static PENDING_LINK: Mutex<(u32, Option<String>)> = Mutex::new((0, None));
+struct PendingLink {
+    serial: u32,
+    link: Option<(Instant, String)>,
+}
+
+static PENDING_LINK: Mutex<PendingLink> = Mutex::new(PendingLink {
+    serial: 0,
+    link: None,
+});
+const LINK_LIFETIME: Duration = Duration::from_secs(60);
 
 pub fn offer_link(app: Option<&AppHandle>, url: String) {
     let serial = {
         let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
-        pending.0 = pending.0.wrapping_add(1);
-        pending.1 = Some(url.clone());
-        pending.0
+        pending.serial = pending.serial.wrapping_add(1);
+        pending.link = Some((Instant::now(), url.clone()));
+        pending.serial
     };
     if let Some(app) = app {
         let _ = ExternalLink { serial, url }.emit(app);
@@ -78,12 +88,21 @@ pub fn offer_link(app: Option<&AppHandle>, url: String) {
 
 /// A late acknowledgement cannot consume the next tap, even on the same URL.
 pub fn take_link(handled: Option<u32>) -> Option<ExternalLink> {
+    take_link_at(handled, Instant::now())
+}
+
+fn take_link_at(handled: Option<u32>, now: Instant) -> Option<ExternalLink> {
     let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
-    if handled == Some(pending.0) {
-        pending.1 = None;
+    if handled == Some(pending.serial)
+        || pending
+            .link
+            .as_ref()
+            .is_some_and(|(received, _)| now.duration_since(*received) >= LINK_LIFETIME)
+    {
+        pending.link = None;
     }
-    pending.1.clone().map(|url| ExternalLink {
-        serial: pending.0,
+    pending.link.clone().map(|(_, url)| ExternalLink {
+        serial: pending.serial,
         url,
     })
 }
@@ -269,4 +288,8 @@ fn a_new_window_gets_the_tap_missed_by_the_previous_window() {
         assert!(take_link(Some(next.serial)).is_none());
         assert!(take_link(None).is_none());
     }
+    offer_link(None, "waft://history#old".into());
+    let now = Instant::now();
+    assert!(take_link_at(None, now + Duration::from_secs(59)).is_some());
+    assert!(take_link_at(None, now + Duration::from_secs(61)).is_none());
 }

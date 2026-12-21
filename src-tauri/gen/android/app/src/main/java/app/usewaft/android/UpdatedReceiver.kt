@@ -40,10 +40,8 @@ class UpdatedReceiver : BroadcastReceiver() {
       .setContentIntent(PresenceService.openApp(context))
       .setAutoCancel(true)
       .build()
-    try {
+    PhoneNotifications.updated {
       NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
-    } catch (e: SecurityException) {
-      // Notifications are off: Waft is reachable again once it is opened.
     }
   }
 

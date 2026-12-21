@@ -842,11 +842,12 @@ pub fn set_push(enabled: bool, notifications: bool) {
 pub extern "system" fn Java_app_usewaft_android_WakeService_nativeWake(
     _env: JNIEnv,
     _this: JObject,
+    window_ms: jni::sys::jlong,
 ) -> jni::sys::jboolean {
     let (Some(platform), Some(core)) = (PLATFORM.get(), CORE.get().cloned()) else {
         return 0;
     };
-    let up = platform.hold_awake();
+    let up = platform.hold_awake(std::time::Duration::from_millis(window_ms as u64));
     let quiet = !core.settings().notifications;
     tauri::async_runtime::spawn(async move { core.network_changed().await });
     (up || quiet).into()

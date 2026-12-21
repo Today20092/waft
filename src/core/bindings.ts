@@ -166,9 +166,9 @@ export type AcceptedDropFolder = {
 	saveTo: ReceiveSink,
 };
 
-export type Access = "granted" | 
+export type Access = "granted" |
 /**  The system dialog can still ask. */
-"ask" | 
+"ask" |
 /**  Only the system's settings can turn it on. */
 "blocked";
 
@@ -176,16 +176,16 @@ export type Access = "granted" |
 export type AppAccess = AppAccess_Serialize | AppAccess_Deserialize;
 
 /**  What a token lets its app do. */
-export type AppAccess_Deserialize = 
+export type AppAccess_Deserialize =
 /**  Send files into `folder`; `None` is the Download folder. */
-{ kind: "send"; folder?: string | null } | 
+{ kind: "send"; folder?: string | null } |
 /**  Fetch what is at `path`, as it is then. */
 { kind: "fetch"; path: string };
 
 /**  What a token lets its app do. */
-export type AppAccess_Serialize = 
+export type AppAccess_Serialize =
 /**  Send files into `folder`; `None` is the Download folder. */
-{ kind: "send"; folder: string | null } | 
+{ kind: "send"; folder: string | null } |
 /**  Fetch what is at `path`, as it is then. */
 { kind: "fetch"; path: string };
 
@@ -248,9 +248,9 @@ export type Contact = Contact_Serialize | Contact_Deserialize;
 /**  A contact's device key (its iroh endpoint id). */
 export type ContactId = string;
 
-export type ContactKind = 
+export type ContactKind =
 /**  Another device of mine. */
-"myDevice" | 
+"myDevice" |
 /**  Someone else's device. */
 "person";
 
@@ -391,9 +391,9 @@ export type Contact_Serialize = {
 };
 
 /**  What sort of thing an item is, told by its name. */
-export type ContentKind = "photo" | "video" | "audio" | "document" | "folder" | "archive" | "text" | "link" | 
+export type ContentKind = "photo" | "video" | "audio" | "document" | "folder" | "archive" | "text" | "link" |
 /**  Anything else. */
-"file" | 
+"file" |
 /**  More than one of the kinds above. */
 "mixed";
 
@@ -410,50 +410,50 @@ export type ContentSummary = {
 
 /**
  *  Every error the core reports to a shell or the UI.
- * 
+ *
  *  Serialized as `{ "kind": "...", ...fields }` so the UI can switch on `kind`.
  */
-export type CoreError = 
+export type CoreError =
 /**  The thing the caller named does not exist (a contact, transfer or outbox entry). */
-{ kind: "notFound"; what: string } | 
+{ kind: "notFound"; what: string } |
 /**  The caller passed something the core rejects; `reason` is safe to show. */
-{ kind: "invalidInput"; reason: string } | 
+{ kind: "invalidInput"; reason: string } |
 /**  The feature is designed but not built yet. */
-{ kind: "unimplemented"; feature: string } | 
+{ kind: "unimplemented"; feature: string } |
 /**  Reading or writing the core's persisted state failed. */
-{ kind: "storage"; reason: string } | 
+{ kind: "storage"; reason: string } |
 /**  The network endpoint failed. */
-{ kind: "network"; reason: string } | 
+{ kind: "network"; reason: string } |
 /**  A platform adapter (secrets, files, notifications) failed. */
-{ kind: "platform"; reason: string } | 
+{ kind: "platform"; reason: string } |
 /**  Pairing is only for Waft devices; this Nearby device runs LocalSend. */
-{ kind: "notPairable" } | 
+{ kind: "notPairable" } |
 /**  The receiving device wants a PIN before it takes files. */
-{ kind: "pinRequired" } | 
+{ kind: "pinRequired" } |
 /**  The receiving device is busy with another transfer; try again later. */
-{ kind: "busy" } | 
+{ kind: "busy" } |
 /**
  *  The Wormhole code is wrong: the key exchange failed (a typo, or someone
  *  else's code). A code works once, so the sender needs a new one.
  */
-{ kind: "wrongCode" } | 
+{ kind: "wrongCode" } |
 /**  Every file of a send to send again was moved or deleted: pick them again. */
-{ kind: "filesGone" } | 
+{ kind: "filesGone" } |
 /**
  *  What a send to try again would send is no longer what it was (#593):
  *  pick the files again.
  */
-{ kind: "filesChanged" } | 
+{ kind: "filesChanged" } |
 /**
  *  The request link a send used no longer works (#140): it expired, or
  *  its maker closed Waft. They need to make a new one.
  */
-{ kind: "linkExpired" } | 
+{ kind: "linkExpired" } |
 /**
  *  Everything was sent, but the receiver's last reply never came: it may
  *  have saved the files or not.
  */
-{ kind: "unconfirmed" } | 
+{ kind: "unconfirmed" } |
 /**  Cancelled after some of the items were saved: the rest weren't. */
 { kind: "cancelled" };
 
@@ -467,40 +467,40 @@ export type CoreEvent = CoreEvent_Serialize | CoreEvent_Deserialize;
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Deserialize = 
+export type CoreEvent_Deserialize =
 /**
  *  One change to one Transfer, for core modules. The UI shows `Transfers`
  *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "transfer"; data: TransferEvent_Deserialize } | 
+{ kind: "transfer"; data: TransferEvent_Deserialize } |
 /**  Running Transfers and the most recent finished ones, oldest first. */
-{ kind: "transfers"; data: TransferStatus_Deserialize[] } | { kind: "contacts"; data: Contact_Deserialize[] } | 
+{ kind: "transfers"; data: TransferStatus_Deserialize[] } | { kind: "contacts"; data: Contact_Deserialize[] } |
 /**
  *  The moment a device asks to send, for notifications; the UI shows
  *  `Questions`.
  */
-{ kind: "incomingOffer"; data: IncomingOffer_Deserialize } | 
+{ kind: "incomingOffer"; data: IncomingOffer_Deserialize } |
 /**  The moment a pairing asks, for notifications; the UI shows `Questions`. */
-{ kind: "pairRequest"; data: PairRequest_Deserialize } | 
+{ kind: "pairRequest"; data: PairRequest_Deserialize } |
 /**  Every question waiting for the user. */
-{ kind: "questions"; data: Questions_Deserialize } | 
+{ kind: "questions"; data: Questions_Deserialize } |
 /**
  *  The user confirmed a pairing they asked of a Nearby device: show this
  *  code until it answers too.
  */
-{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
+{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } |
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "dropFolders"; data: DropFolder_Deserialize[] } | 
+{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "dropFolders"; data: DropFolder_Deserialize[] } |
 /**
  *  New Drop folder files waiting a moment before they go, which
  *  `unsend_drop_file` can still skip.
  */
-{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
+{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } |
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
  */
-{ kind: "held"; data: HeldSend_Deserialize[] } | 
+{ kind: "held"; data: HeldSend_Deserialize[] } |
 /**
  *  A receive from a contact went to the normal save folder because the
  *  contact's own folder wasn't there.
@@ -511,40 +511,40 @@ export type CoreEvent_Deserialize =
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Serialize = 
+export type CoreEvent_Serialize =
 /**
  *  One change to one Transfer, for core modules. The UI shows `Transfers`
  *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "transfer"; data: TransferEvent_Serialize } | 
+{ kind: "transfer"; data: TransferEvent_Serialize } |
 /**  Running Transfers and the most recent finished ones, oldest first. */
-{ kind: "transfers"; data: TransferStatus_Serialize[] } | { kind: "contacts"; data: Contact_Serialize[] } | 
+{ kind: "transfers"; data: TransferStatus_Serialize[] } | { kind: "contacts"; data: Contact_Serialize[] } |
 /**
  *  The moment a device asks to send, for notifications; the UI shows
  *  `Questions`.
  */
-{ kind: "incomingOffer"; data: IncomingOffer_Serialize } | 
+{ kind: "incomingOffer"; data: IncomingOffer_Serialize } |
 /**  The moment a pairing asks, for notifications; the UI shows `Questions`. */
-{ kind: "pairRequest"; data: PairRequest_Serialize } | 
+{ kind: "pairRequest"; data: PairRequest_Serialize } |
 /**  Every question waiting for the user. */
-{ kind: "questions"; data: Questions_Serialize } | 
+{ kind: "questions"; data: Questions_Serialize } |
 /**
  *  The user confirmed a pairing they asked of a Nearby device: show this
  *  code until it answers too.
  */
-{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
+{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } |
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "dropFolders"; data: DropFolder_Serialize[] } | 
+{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "dropFolders"; data: DropFolder_Serialize[] } |
 /**
  *  New Drop folder files waiting a moment before they go, which
  *  `unsend_drop_file` can still skip.
  */
-{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
+{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } |
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
  */
-{ kind: "held"; data: HeldSend_Serialize[] } | 
+{ kind: "held"; data: HeldSend_Serialize[] } |
 /**
  *  A receive from a contact went to the normal save folder because the
  *  contact's own folder wasn't there.
@@ -564,41 +564,41 @@ export type CoreUpdate_Serialize = CoreEvent_Serialize;
  *  How one recipient's delivery stands, named for the strongest evidence
  *  there is. In the order a summary lists them.
  */
-export type Delivery = 
+export type Delivery =
 /**  The recipient's device confirmed it saved everything it took. */
-"delivered" | 
+"delivered" |
 /**  Some of the accepted items were saved, and some were not. */
-"partial" | 
+"partial" |
 /**
  *  Their device has it, verified, but its app doesn't say where it was
  *  saved (LocalSend, Magic Wormhole).
  */
-"received" | 
+"received" |
 /**  A holder says it delivered it; the recipient signed no receipt (#321). */
-"holderSays" | 
+"holderSays" |
 /**  Someone downloaded from the link: no word on who, or whether they kept it. */
-"served" | 
+"served" |
 /**  Receives: every file was here already, so none was saved again. */
-"alreadyHere" | 
+"alreadyHere" |
 /**  An attempt is under way. */
-"pending" | 
+"pending" |
 /**  Waiting in the Outbox. */
-"queued" | 
+"queued" |
 /**  Kept by a holder until the recipient is online. */
-"held" | 
+"held" |
 /**  Everything was sent, but the last reply never came: it may have arrived. */
-"unconfirmed" | "declined" | "failed" | "expired" | 
+"unconfirmed" | "declined" | "failed" | "expired" |
 /**  The holder dropped it before it was delivered. */
 "removed" | "cancelled";
 
 /**  What checking an unconfirmed delivery came to. */
-export type DeliveryCheck = 
+export type DeliveryCheck =
 /**  Their device said how it ended, and the results now say so. */
-"settled" | 
+"settled" |
 /**  Their device has it all and is still saving, or asking its person. */
-"saving" | 
+"saving" |
 /**  Their device doesn't know it: still neither delivered nor failed. */
-"unknown" | 
+"unknown" |
 /**  Their app can't be asked. */
 "unsupported";
 
@@ -630,16 +630,16 @@ export type Diagnostics = {
 export type Direction = "send" | "receive";
 
 /**  Who can see this device in Nearby. */
-export type Discoverability = 
+export type Discoverability =
 /**  Everyone on the local network. */
-"everyone" | 
+"everyone" |
 /**  Only paired contacts. The device still listens, so contacts resolve it offline. */
-"contactsOnly" | 
+"contactsOnly" |
 /**  Nobody. Nearby is off. */
 "off";
 
 /**  Where received files go. */
-export type DownloadDir = 
+export type DownloadDir =
 /**  The platform's Downloads folder. */
 { kind: "default" } | { kind: "path"; path: string };
 
@@ -647,11 +647,11 @@ export type DownloadDir =
 export type DropFolder = DropFolder_Serialize | DropFolder_Deserialize;
 
 /**  How a Drop folder is doing, the most pressing first; the UI only words it. */
-export type DropFolderStatus = 
+export type DropFolderStatus =
 /**  Its receiver said no. */
-{ kind: "declined" } | { kind: "paused" } | 
+{ kind: "declined" } | { kind: "paused" } |
 /**  New files waiting out their unsend delay. */
-{ kind: "sending"; count: number } | 
+{ kind: "sending"; count: number } |
 /**  Files the Outbox keeps until the receiver is back. */
 { kind: "holding"; count: number } | { kind: "upToDate" };
 
@@ -718,16 +718,16 @@ export type ExternalLink = {
  *  Whether the firewall keeps other devices from reaching Waft, and whether
  *  Fix can change that.
  */
-export type FirewallBlock = "no" | 
+export type FirewallBlock = "no" |
 /**  Blocked on a private or work network, which Fix opens. */
-"fixable" | 
+"fixable" |
 /**  Blocked only on a public network, which Fix never opens. */
 "publicOnly";
 
 /**  One send to hand to my own holder now (`Core::hand_to_holder`). */
-export type HandOver = 
+export type HandOver =
 /**  A queued Outbox entry, waking its recipient or waiting for them. */
-{ kind: "queued"; id: OutboxId } | 
+{ kind: "queued"; id: OutboxId } |
 /**  A send's offer to `contact`, still waiting for their answer. */
 { kind: "waiting"; transfer: TransferId; contact: ContactId };
 
@@ -1038,11 +1038,11 @@ export type InviteLink = {
 };
 
 /**  Where the platform adapter reads an item from. */
-export type ItemSource = 
+export type ItemSource =
 /**  A filesystem path (desktop) or content URI (Android). */
-{ kind: "path"; path: string } | 
+{ kind: "path"; path: string } |
 /**  A browser `File` registered with the web adapter under this handle. */
-{ kind: "browser"; handle: number } | 
+{ kind: "browser"; handle: number } |
 /**  Pasted text (#142), sent as a text file under the item's name. */
 { kind: "text"; text: string };
 
@@ -1107,9 +1107,9 @@ export type Method = "direct" | "relay" | "localSend" | "wormhole";
 export type MyDevice = MyDevice_Serialize | MyDevice_Deserialize;
 
 /**  A "This is my device" waiting for the other side. */
-export type MyDeviceRequest = 
+export type MyDeviceRequest =
 /**  Asked here; the other device has to confirm. */
-"sent" | 
+"sent" |
 /**  The other device asked; confirm or decline here. */
 "received";
 
@@ -1132,7 +1132,7 @@ export type MyDevice_Serialize = {
 };
 
 /**  What a Nearby device runs. Only Waft devices can be paired. */
-export type NearbyApp = "waft" | "localSend" | 
+export type NearbyApp = "waft" | "localSend" |
 /**  Any app that speaks PeerDrop (ADR 0019). */
 "peerDrop";
 
@@ -1203,63 +1203,63 @@ export type Notification = Notification_Serialize | Notification_Deserialize;
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  *  With `Settings::notify_private` every name in it is empty.
  */
-export type Notification_Deserialize = 
+export type Notification_Deserialize =
 /**  A stricter privacy setting withdraws queued and visible notices. */
-{ key: "clear" } | 
+{ key: "clear" } |
 /**  `id` and `question` let the notification answer it (`Core::answer_question`). */
-{ key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Deserialize; content: ContentSummary; 
+{ key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Deserialize; content: ContentSummary;
 /**  A held send for another of my devices, by name: "Take it here instead?". */
-insteadOf?: string | null; 
+insteadOf?: string | null;
 /**
  *  The sender's Drop folder it comes from: accepting lets its later
  *  sends arrive unasked, so the notification sends the user to the app.
  */
-dropFolder?: string | null } | 
+dropFolder?: string | null } |
 /**
  *  `id`'s offer was declined; its notification offers Undo
  *  (`Core::answer_question`) until the sender is told.
  */
-{ key: "offerDeclined"; id: TransferId; question: QuestionId } | 
+{ key: "offerDeclined"; id: TransferId; question: QuestionId } |
 /**  `id`'s notification has nothing left to do: if still shown, it goes. */
-{ key: "offerClosed"; id: TransferId } | 
+{ key: "offerClosed"; id: TransferId } |
 /**
  *  `id`'s receive waits on keep both or replace (`Core::answer_question`)
  *  for `names`. `from` is the sender as its offer named it, `None`
  *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; question: QuestionId; from?: TransferPeer_Deserialize | null; content: ContentSummary; names: string[] } | 
+{ key: "receiveConflict"; id: TransferId; question: QuestionId; from?: TransferPeer_Deserialize | null; content: ContentSummary; names: string[] } |
 /**  `PairClosed` takes it away. */
-{ key: "pairRequest"; id: PairRequestId; name: string } | 
+{ key: "pairRequest"; id: PairRequestId; name: string } |
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
-{ key: "pairClosed"; id: PairRequestId } | 
+{ key: "pairClosed"; id: PairRequestId } |
 /**  An existing contact wants to join My devices. Answer only in People. */
-{ key: "myDeviceRequest"; id: ContactId; name: string } | { key: "myDeviceClosed"; id: ContactId } | 
+{ key: "myDeviceRequest"; id: ContactId; name: string } | { key: "myDeviceClosed"; id: ContactId } |
 /**
  *  `from` is `None` for a link or code, which doesn't say who shared it.
  *  Several from one contact or device share a notification: `alert` is the
  *  first one's id, which its notification keeps; `content` sums them up.
  */
-{ key: "received"; id: TransferId; alert: TransferId; 
+{ key: "received"; id: TransferId; alert: TransferId;
 /**  It was saved where the shell can show it (its History row's `saved_to`). */
-saved: boolean; from?: TransferPeer_Deserialize | null; content: ContentSummary; 
+saved: boolean; from?: TransferPeer_Deserialize | null; content: ContentSummary;
 /**  Every file was already here, byte for byte, so none was saved again. */
-alreadyHere: boolean } | 
+alreadyHere: boolean } |
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.
  */
-{ key: "sent"; id: TransferId; alert: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary } | 
+{ key: "sent"; id: TransferId; alert: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary } |
 /**
  *  A send ended in any other way than all delivered or all failed;
  *  `results` says how it stands with each recipient. `to` as in `Sent`.
  */
-{ key: "sendEnded"; id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary; results: RecipientResult_Deserialize[]; 
+{ key: "sendEnded"; id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary; results: RecipientResult_Deserialize[];
 /**  What the notification can do about it (`Core::act_on_send`). */
-action?: SendAction | null } | { key: "transferFailed"; id: TransferId; 
+action?: SendAction | null } | { key: "transferFailed"; id: TransferId;
 /**  `None` under private wording: a reason can name a file. */
-error?: CoreError | null; 
+error?: CoreError | null;
 /**  The other side, `None` as in `Received` and `Sent`. */
-peer?: TransferPeer_Deserialize | null; 
+peer?: TransferPeer_Deserialize | null;
 /**  A send can fail even when History offers no further action. */
 sending: boolean; action?: SendAction | null };
 
@@ -1268,63 +1268,63 @@ sending: boolean; action?: SendAction | null };
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  *  With `Settings::notify_private` every name in it is empty.
  */
-export type Notification_Serialize = 
+export type Notification_Serialize =
 /**  A stricter privacy setting withdraws queued and visible notices. */
-{ key: "clear" } | 
+{ key: "clear" } |
 /**  `id` and `question` let the notification answer it (`Core::answer_question`). */
-{ key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Serialize; content: ContentSummary; 
+{ key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Serialize; content: ContentSummary;
 /**  A held send for another of my devices, by name: "Take it here instead?". */
-insteadOf: string | null; 
+insteadOf: string | null;
 /**
  *  The sender's Drop folder it comes from: accepting lets its later
  *  sends arrive unasked, so the notification sends the user to the app.
  */
-dropFolder: string | null } | 
+dropFolder: string | null } |
 /**
  *  `id`'s offer was declined; its notification offers Undo
  *  (`Core::answer_question`) until the sender is told.
  */
-{ key: "offerDeclined"; id: TransferId; question: QuestionId } | 
+{ key: "offerDeclined"; id: TransferId; question: QuestionId } |
 /**  `id`'s notification has nothing left to do: if still shown, it goes. */
-{ key: "offerClosed"; id: TransferId } | 
+{ key: "offerClosed"; id: TransferId } |
 /**
  *  `id`'s receive waits on keep both or replace (`Core::answer_question`)
  *  for `names`. `from` is the sender as its offer named it, `None`
  *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; question: QuestionId; from: TransferPeer_Serialize | null; content: ContentSummary; names: string[] } | 
+{ key: "receiveConflict"; id: TransferId; question: QuestionId; from: TransferPeer_Serialize | null; content: ContentSummary; names: string[] } |
 /**  `PairClosed` takes it away. */
-{ key: "pairRequest"; id: PairRequestId; name: string } | 
+{ key: "pairRequest"; id: PairRequestId; name: string } |
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
-{ key: "pairClosed"; id: PairRequestId } | 
+{ key: "pairClosed"; id: PairRequestId } |
 /**  An existing contact wants to join My devices. Answer only in People. */
-{ key: "myDeviceRequest"; id: ContactId; name: string } | { key: "myDeviceClosed"; id: ContactId } | 
+{ key: "myDeviceRequest"; id: ContactId; name: string } | { key: "myDeviceClosed"; id: ContactId } |
 /**
  *  `from` is `None` for a link or code, which doesn't say who shared it.
  *  Several from one contact or device share a notification: `alert` is the
  *  first one's id, which its notification keeps; `content` sums them up.
  */
-{ key: "received"; id: TransferId; alert: TransferId; 
+{ key: "received"; id: TransferId; alert: TransferId;
 /**  It was saved where the shell can show it (its History row's `saved_to`). */
-saved: boolean; from: TransferPeer_Serialize | null; content: ContentSummary; 
+saved: boolean; from: TransferPeer_Serialize | null; content: ContentSummary;
 /**  Every file was already here, byte for byte, so none was saved again. */
-alreadyHere: boolean } | 
+alreadyHere: boolean } |
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.
  */
-{ key: "sent"; id: TransferId; alert: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary } | 
+{ key: "sent"; id: TransferId; alert: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary } |
 /**
  *  A send ended in any other way than all delivered or all failed;
  *  `results` says how it stands with each recipient. `to` as in `Sent`.
  */
-{ key: "sendEnded"; id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary; results: RecipientResult_Serialize[]; 
+{ key: "sendEnded"; id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary; results: RecipientResult_Serialize[];
 /**  What the notification can do about it (`Core::act_on_send`). */
-action: SendAction | null } | { key: "transferFailed"; id: TransferId; 
+action: SendAction | null } | { key: "transferFailed"; id: TransferId;
 /**  `None` under private wording: a reason can name a file. */
-error: CoreError | null; 
+error: CoreError | null;
 /**  The other side, `None` as in `Received` and `Sent`. */
-peer: TransferPeer_Serialize | null; 
+peer: TransferPeer_Serialize | null;
 /**  A send can fail even when History offers no further action. */
 sending: boolean; action: SendAction | null };
 
@@ -1442,45 +1442,45 @@ export type OutboxId = string;
 
 export type OutboxState = OutboxState_Serialize | OutboxState_Deserialize;
 
-export type OutboxState_Deserialize = 
+export type OutboxState_Deserialize =
 /**  Waiting for the contact to come online. */
-{ kind: "queued" } | 
+{ kind: "queued" } |
 /**  A transfer is running for this entry. */
-{ kind: "delivering"; transfer: TransferId } | 
+{ kind: "delivering"; transfer: TransferId } |
 /**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
-{ kind: "stale" } | 
+{ kind: "stale" } |
 /**  Being copied to one of my own holders: "Copying to `holder_name`… 40%". */
-{ kind: "copying"; holder: ContactId; holderName: string; 
+{ kind: "copying"; holder: ContactId; holderName: string;
 /**  Bytes the holder has, of `total`; 0 until a newer holder says. */
-done: number; total: number } | 
+done: number; total: number } |
 /**
  *  A holder keeps it until the contact is online (ADR 0013): "Held on
  *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
  */
-{ kind: "held"; holder: ContactId; holderName: string; 
+{ kind: "held"; holder: ContactId; holderName: string;
 /**  The sealed send's root, as the holder knows it. */
-root: string; 
+root: string;
 /**  A second holder keeping a copy (decision 7), if one took it. */
 copies?: HeldCopy[] };
 
-export type OutboxState_Serialize = 
+export type OutboxState_Serialize =
 /**  Waiting for the contact to come online. */
-{ kind: "queued" } | 
+{ kind: "queued" } |
 /**  A transfer is running for this entry. */
-{ kind: "delivering"; transfer: TransferId } | 
+{ kind: "delivering"; transfer: TransferId } |
 /**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
-{ kind: "stale" } | 
+{ kind: "stale" } |
 /**  Being copied to one of my own holders: "Copying to `holder_name`… 40%". */
-{ kind: "copying"; holder: ContactId; holderName: string; 
+{ kind: "copying"; holder: ContactId; holderName: string;
 /**  Bytes the holder has, of `total`; 0 until a newer holder says. */
-done: number; total: number } | 
+done: number; total: number } |
 /**
  *  A holder keeps it until the contact is online (ADR 0013): "Held on
  *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
  */
-{ kind: "held"; holder: ContactId; holderName: string; 
+{ kind: "held"; holder: ContactId; holderName: string;
 /**  The sealed send's root, as the holder knows it. */
-root: string; 
+root: string;
 /**  A second holder keeping a copy (decision 7), if one took it. */
 copies: HeldCopy[] };
 
@@ -1637,9 +1637,9 @@ export type ReceiveConflict = {
 };
 
 /**  Where received items go. */
-export type ReceiveSink = 
+export type ReceiveSink =
 /**  The Download folder from Settings. */
-{ kind: "downloadDir" } | { kind: "directory"; path: string } | 
+{ kind: "downloadDir" } | { kind: "directory"; path: string } |
 /**  The browser's download mechanism. */
 { kind: "browser" };
 
@@ -1653,18 +1653,18 @@ export type RecentError = {
 };
 
 /**  Who a send goes to. */
-export type Recipient = 
+export type Recipient =
 /**  A paired contact: one of my devices or another person. */
-{ kind: "contact"; id: ContactId } | 
+{ kind: "contact"; id: ContactId } |
 /**  An unpaired device seen in Nearby. */
-{ kind: "nearby"; deviceId: string } | 
+{ kind: "nearby"; deviceId: string } |
 /**  Anyone with the link or QR code. */
-{ kind: "link" } | 
+{ kind: "link" } |
 /**
  *  Whoever types the Wormhole code, in any Magic Wormhole app. The code
  *  arrives in a `wormholeCodeReady` change.
  */
-{ kind: "wormhole" } | 
+{ kind: "wormhole" } |
 /**
  *  The device that made this request link (#140), which takes the send
  *  without asking.
@@ -1690,15 +1690,15 @@ export type RecipientResult_Serialize = {
 
 export type RecipientState = RecipientState_Serialize | RecipientState_Deserialize;
 
-export type RecipientState_Deserialize = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | 
+export type RecipientState_Deserialize = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } |
 /**  Some of the items were saved before it failed. */
-{ kind: "partial"; items: ItemTally_Deserialize; error: CoreError } | { kind: "failed"; error: CoreError } | 
+{ kind: "partial"; items: ItemTally_Deserialize; error: CoreError } | { kind: "failed"; error: CoreError } |
 /**  Out of reach before it answered: the Outbox keeps the send in `entry`. */
 { kind: "queued"; entry: OutboxId };
 
-export type RecipientState_Serialize = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | 
+export type RecipientState_Serialize = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } |
 /**  Some of the items were saved before it failed. */
-{ kind: "partial"; items: ItemTally_Serialize; error: CoreError } | { kind: "failed"; error: CoreError } | 
+{ kind: "partial"; items: ItemTally_Serialize; error: CoreError } | { kind: "failed"; error: CoreError } |
 /**  Out of reach before it answered: the Outbox keeps the send in `entry`. */
 { kind: "queued"; entry: OutboxId };
 
@@ -1746,13 +1746,13 @@ export type Retries = {
 };
 
 /**  How bytes travel. */
-export type Route = 
+export type Route =
 /**  Same local network. */
-"local" | 
+"local" |
 /**  A direct, hole-punched path across networks. */
-"direct" | 
+"direct" |
 /**  Through a relay that only sees encrypted traffic. */
-"relay" | 
+"relay" |
 /**  Kept by a holder and delivered later (ADR 0013). */
 "held";
 
@@ -1770,11 +1770,11 @@ export type SaveFolderMissing = {
  *  What one tap does about a send that ended badly for someone, without a
  *  word about second copies or a choice between people.
  */
-export type SendAction = 
+export type SendAction =
 /**  `Core::retry_failed`, for everyone it goes to. */
-"retryFailed" | 
+"retryFailed" |
 /**  `Core::check_delivery`, for everyone it may have reached. */
-"check" | 
+"check" |
 /**  `Core::resend`, to the only one it was for. */
 "sendAgain";
 
@@ -2069,30 +2069,30 @@ export type Theme = "system" | "light" | "dark";
 
 export type TransferChange = TransferChange_Serialize | TransferChange_Deserialize;
 
-export type TransferChange_Deserialize = { kind: "started"; direction: Direction; items: ItemSummary_Deserialize[]; recipients: Recipient[] } | 
+export type TransferChange_Deserialize = { kind: "started"; direction: Direction; items: ItemSummary_Deserialize[]; recipients: Recipient[] } |
 /**  Bytes moved for one recipient (for a receive: the sender). */
-{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState_Deserialize } | { kind: "route"; recipient: Recipient; route: Route } | 
+{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState_Deserialize } | { kind: "route"; recipient: Recipient; route: Route } |
 /**  A Link send is ready: anyone with `url` can receive. */
-{ kind: "linkReady"; url: string; 
+{ kind: "linkReady"; url: string;
 /**  When the link stops working (milliseconds since the Unix epoch). */
-expiresAtMs: number } | 
+expiresAtMs: number } |
 /**  A Wormhole send is ready: whoever types `code` receives. It works once. */
-{ kind: "wormholeCodeReady"; code: string } | 
+{ kind: "wormholeCodeReady"; code: string } |
 /**
  *  Somebody asked to stop it. How it ended comes with `Finished`: a save
  *  that was done by then still counts.
  */
 { kind: "cancelling" } | { kind: "finished"; outcome: TransferOutcome };
 
-export type TransferChange_Serialize = { kind: "started"; direction: Direction; items: ItemSummary_Serialize[]; recipients: Recipient[] } | 
+export type TransferChange_Serialize = { kind: "started"; direction: Direction; items: ItemSummary_Serialize[]; recipients: Recipient[] } |
 /**  Bytes moved for one recipient (for a receive: the sender). */
-{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState_Serialize } | { kind: "route"; recipient: Recipient; route: Route } | 
+{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState_Serialize } | { kind: "route"; recipient: Recipient; route: Route } |
 /**  A Link send is ready: anyone with `url` can receive. */
-{ kind: "linkReady"; url: string; 
+{ kind: "linkReady"; url: string;
 /**  When the link stops working (milliseconds since the Unix epoch). */
-expiresAtMs: number } | 
+expiresAtMs: number } |
 /**  A Wormhole send is ready: whoever types `code` receives. It works once. */
-{ kind: "wormholeCodeReady"; code: string } | 
+{ kind: "wormholeCodeReady"; code: string } |
 /**
  *  Somebody asked to stop it. How it ended comes with `Finished`: a save
  *  that was done by then still counts.
@@ -2114,17 +2114,17 @@ export type TransferEvent_Serialize = {
 /**  Identifies one transfer for its whole life, in events and in History. */
 export type TransferId = string;
 
-export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } | 
+export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } |
 /**  A link share reached its time limit and stopped serving. */
-{ kind: "expired" } | 
+{ kind: "expired" } |
 /**
  *  The user declined an incoming offer, or, on the sender's side, every
  *  recipient said no. A send to several keeps each "no" on its leg as
  *  `RecipientState::Declined`.
  */
-{ kind: "declined" } | 
+{ kind: "declined" } |
 /**  A held send expired at its holder before it was delivered (ADR 0013). */
-{ kind: "heldExpired" } | 
+{ kind: "heldExpired" } |
 /**  The holder removed a held send before it was delivered. */
 { kind: "heldRemoved" } | { kind: "failed"; error: CoreError };
 
@@ -2138,11 +2138,11 @@ export type TransferPeer = TransferPeer_Serialize | TransferPeer_Deserialize;
  *  Who is on the other side of a transfer, so a notification can't let a
  *  stranger's chosen name read like a contact's.
  */
-export type TransferPeer_Deserialize = 
+export type TransferPeer_Deserialize =
 /**  One of My devices, by its name. */
-{ kind: "myDevice"; name: string } | 
+{ kind: "myDevice"; name: string } |
 /**  Someone in my contacts, by the name saved here. */
-{ kind: "contact"; name: string } | 
+{ kind: "contact"; name: string } |
 /**
  *  Not in my contacts. `name` is their own word, if they gave one: show it
  *  only labelled as such.
@@ -2153,11 +2153,11 @@ export type TransferPeer_Deserialize =
  *  Who is on the other side of a transfer, so a notification can't let a
  *  stranger's chosen name read like a contact's.
  */
-export type TransferPeer_Serialize = 
+export type TransferPeer_Serialize =
 /**  One of My devices, by its name. */
-{ kind: "myDevice"; name: string } | 
+{ kind: "myDevice"; name: string } |
 /**  Someone in my contacts, by the name saved here. */
-{ kind: "contact"; name: string } | 
+{ kind: "contact"; name: string } |
 /**
  *  Not in my contacts. `name` is their own word, if they gave one: show it
  *  only labelled as such.
@@ -2291,11 +2291,11 @@ export type UpdateInfo_Serialize = {
 export type UpdateState = UpdateState_Serialize | UpdateState_Deserialize;
 
 /**  An in-place update, from download to install. */
-export type UpdateState_Deserialize = { kind: "downloading"; 
+export type UpdateState_Deserialize = { kind: "downloading";
 /**  Android: how much of the APK has arrived, from 0 to 100. */
-percent?: number | null } | 
+percent?: number | null } |
 /**  Downloaded and its signature verified: installing only restarts. */
-{ kind: "ready" } | 
+{ kind: "ready" } |
 /**
  *  The download, the signature or the install failed; the current
  *  version keeps running and the next check tries again.
@@ -2303,11 +2303,11 @@ percent?: number | null } |
 { kind: "failed"; reason: string };
 
 /**  An in-place update, from download to install. */
-export type UpdateState_Serialize = { kind: "downloading"; 
+export type UpdateState_Serialize = { kind: "downloading";
 /**  Android: how much of the APK has arrived, from 0 to 100. */
-percent: number | null } | 
+percent: number | null } |
 /**  Downloaded and its signature verified: installing only restarts. */
-{ kind: "ready" } | 
+{ kind: "ready" } |
 /**
  *  The download, the signature or the install failed; the current
  *  version keeps running and the next check tries again.
@@ -2355,11 +2355,11 @@ export type UsageReport = {
  *  Where the wake of an offline Contact stands, for a waiting send's row
  *  (ADR 0016, #399).
  */
-export type WakeStage = 
+export type WakeStage =
 /**  Not woken: online, no push ID, or blocked. */
-"none" | 
+"none" |
 /**  Woken, inside `WAKE_WAIT`. */
-"waking" | 
+"waking" |
 /**  Woken, and `WAKE_WAIT` passed without it coming online. */
 "noAnswer";
 

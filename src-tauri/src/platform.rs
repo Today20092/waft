@@ -37,10 +37,6 @@ pub struct AppPlatform {
 
 /// Where a Contact's push ID is woken (ADR 0016).
 const WAKE_URL: &str = "https://api.usewaft.app/push/wake";
-/// How long a push wake keeps the background service up, so the offer that
-/// follows it can arrive and be answered.
-#[cfg(target_os = "android")]
-const WAKE_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl AppPlatform {
     /// `separate_secrets` keeps secrets in `data_dir` instead of the keychain,
@@ -57,17 +53,17 @@ impl AppPlatform {
         })
     }
 
-    /// A push wake arrived: stay reachable for [`WAKE_WINDOW`]. False when
+    /// A push wake arrived: stay reachable for the wake lock’s lifetime. False when
     /// Android refused the background service. `WakeService` holds a wake lock
     /// for the same window, so this sleep isn't frozen by Doze.
     #[cfg(target_os = "android")]
-    pub fn hold_awake(self: &Arc<Self>) -> bool {
+    pub fn hold_awake(self: &Arc<Self>, window: std::time::Duration) -> bool {
         let this_wake = self.woken.fetch_add(1, Ordering::SeqCst) + 1;
         self.background.set_woken(true);
         let up = self.update_background();
         let platform = self.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(WAKE_WINDOW).await;
+            tokio::time::sleep(window).await;
             if platform.woken.load(Ordering::SeqCst) == this_wake {
                 platform.background.set_woken(false);
                 platform.update_background();

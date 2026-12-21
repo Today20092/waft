@@ -3,7 +3,6 @@ package app.usewaft.android
 import android.os.Bundle
 import android.view.View
 import androidx.activity.enableEdgeToEdge
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -45,6 +44,6 @@ class MainActivity : TauriActivity() {
     // dataSync budget, so a transfer dropped by onTimeout gets it back.
     PresenceService.foregrounded()
     super.onResume()
-    NotificationManagerCompat.from(this).cancel(UpdatedReceiver.NOTIFICATION_ID)
+    PhoneNotifications.cancelUpdate(this)
   }
 }

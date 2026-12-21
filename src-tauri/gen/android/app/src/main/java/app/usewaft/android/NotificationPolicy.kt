@@ -32,41 +32,68 @@ fun showWaiting(
   alerts: Boolean,
   permission: Boolean,
   visible: Boolean,
-  specific: Boolean = false,
-) = push && alerts && permission && !visible && !specific
+) = push && alerts && permission && !visible
 
-/** Post the first result now, then the latest at each tick until idle.
- * The owner serializes ticks, updates and cancellations. A timer from
- * before a cancellation cannot publish a replacement under the same tag. */
-class ResultUpdates<T : Any>(
+/** One timer for the package. A completed transfer goes before progress
+ * and questions. Replacing a tag keeps its place among its peers.
+ * The owner serializes submissions, cancellations and timer callbacks. */
+class PostingQueue<T>(
   private val later: (() -> Unit) -> Unit,
   private val post: (T) -> Unit,
 ) {
-  private class Slot<T>(var latest: T? = null)
-  private val slots = mutableMapOf<String, Slot<T>>()
+  private class Job<T>(val value: T, val terminal: Boolean)
+  private val pending = linkedMapOf<String, Job<T>>()
+  private var tick: Any? = null
 
-  fun update(tag: String, value: T) {
-    val current = slots[tag]
-    if (current != null) {
-      current.latest = value
-      return
-    }
-    val slot = Slot<T>()
-    slots[tag] = slot
+  fun update(tag: String, value: T, terminal: Boolean = true) {
+    pending[tag] = Job(value, terminal)
+    if (tick == null) drain()
+  }
+
+  private fun drain() {
+    val next = pending.entries.firstOrNull { it.value.terminal }
+      ?: pending.entries.firstOrNull() ?: return
+    pending.remove(next.key)
+    postedNow()
+    post(next.value.value)
+  }
+
+  // Mandatory startForeground calls cannot wait for the next slot.
+  // Count them against the same budget before sending another update.
+  fun postedNow() {
+    val ticket = Any()
+    tick = ticket
     later {
-      if (slots[tag] === slot) {
-        slots.remove(tag)
-        slot.latest?.let { update(tag, it) }
+      if (tick === ticket) {
+        tick = null
+        drain()
       }
     }
-    post(value)
   }
 
-  fun remove(tag: String) {
-    slots.remove(tag)
+  fun remove(tag: String) { pending.remove(tag) }
+  fun clearExcept(keep: Set<String>) { pending.keys.retainAll(keep) }
+}
+
+/** Android can accept a post before listing it in activeNotifications.
+ * Record its revision at submission. A tap never removes pending work. */
+class SubmittedTags {
+  private val revisions = mutableMapOf<String, String>()
+
+  fun record(tag: String, revision: String) { revisions[tag] = revision }
+  fun forget(tag: String) { revisions.remove(tag) }
+
+  fun consume(tag: String, revision: String, restored: () -> String?): Boolean {
+    if ((revisions[tag] ?: restored()) != revision) return false
+    forget(tag)
+    return true
   }
 
-  fun clear() = slots.clear()
+  fun clear(visible: Set<String>): Set<String> {
+    val tags = visible + revisions.keys
+    revisions.clear()
+    return tags
+  }
 }
 
 /** Only a refused push window warrants a fallback. A presence start

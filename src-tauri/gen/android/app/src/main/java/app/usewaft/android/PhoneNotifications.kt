@@ -11,10 +11,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.tauri.annotation.InvokeArg
+import java.util.UUID
 
 @InvokeArg
 class NoticeButton {
@@ -44,10 +44,12 @@ class NotificationTapActivity : Activity() {
       val action = intent.getStringExtra("tap")
       if (!action.isNullOrEmpty()) {
         PhoneNotifications.taps.offer(action)
-        // Android auto-cancels body taps only. A result button also
-        // consumes its alert. Question removal belongs to the core.
+        // Consume exactly the result that supplied this PendingIntent.
+        // The core handles question removal.
         if (intent.getBooleanExtra("result", false)) {
-          PhoneNotifications.dismiss(this, intent.getStringExtra("tag"))
+          PhoneNotifications.consume(
+            this, intent.getStringExtra("tag"), intent.getStringExtra("revision"),
+          )
         }
       }
       startActivity(Intent(this, MainActivity::class.java))
@@ -64,13 +66,18 @@ object PhoneNotifications {
   private const val QUESTION = "waft.question"
   val taps = PendingTaps()
   private var visible = false
-  private var specificUntil = 0L
+  private const val REVISION = "waft.revision"
+  private const val PROGRESS = "service.progress"
+  private const val WAKE = "service.wake"
+  private const val UPDATED = "service.updated"
+  private val submitted = SubmittedTags()
   private val handler = Handler(Looper.getMainLooper())
-  private val results = ResultUpdates<Pair<Context, Notice>>(
-    later = { tick -> handler.postDelayed({ synchronized(this) { tick() } }, 1_000L) },
-    post = { (context, note) ->
+  // Leave room for mandatory foreground-service starts.
+  private val posts = PostingQueue<() -> Unit>(
+    later = { tick -> handler.postDelayed({ synchronized(this) { tick() } }, 350L) },
+    post = { send ->
       try {
-        post(context, note)
+        send()
       } catch (_: SecurityException) {
         // Permission changed between the check and a delayed update.
       }
@@ -85,22 +92,39 @@ object PhoneNotifications {
 
   @Synchronized
   fun cancelWaiting(context: Context) {
+    posts.remove(WAKE)
     NotificationManagerCompat.from(context).cancel(WakeService.NOTIFICATION_ID)
   }
 
-  /** Push has no transfer ID. Prefer a specific alert during this wake
-   * window, including one still in the shade after a process restart. */
+  // A push has no sender or transfer ID. A previous specific alert
+  // cannot establish that this reminder is redundant.
   @Synchronized
   fun waiting(context: Context, post: () -> Unit) {
-    val manager = context.getSystemService(NotificationManager::class.java)
-    val specific = SystemClock.elapsedRealtime() < specificUntil || manager.activeNotifications.any {
-      it.id == ID && (it.notification.extras.getBoolean(QUESTION) ||
-        it.postTime >= System.currentTimeMillis() - WakeWindow.MS)
-    }
-    if (showWaiting(Push.enabled(context), Push.notifications(context), allowed(context), visible, specific)) {
-      post()
-    }
+    posts.update(WAKE, {
+      if (showWaiting(Push.enabled(context), Push.notifications(context), allowed(context), visible)) post()
+    }, terminal = false)
   }
+
+  @Synchronized
+  fun updated(post: () -> Unit) = posts.update(UPDATED, post, terminal = false)
+
+  @Synchronized
+  fun cancelUpdate(context: Context) {
+    posts.remove(UPDATED)
+    NotificationManagerCompat.from(context).cancel(UpdatedReceiver.NOTIFICATION_ID)
+  }
+
+  @Synchronized
+  fun progress(post: () -> Unit) = posts.update(PROGRESS, post, terminal = false)
+
+  @Synchronized
+  fun serviceStarted() {
+    posts.remove(PROGRESS)
+    posts.postedNow()
+  }
+
+  @Synchronized
+  fun serviceStopped() = posts.remove(PROGRESS)
 
   fun allowed(context: Context): Boolean {
     if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
@@ -120,20 +144,27 @@ object PhoneNotifications {
   }
 
   @Synchronized
-  fun dismiss(context: Context, tag: String?) {
-    if (tag == null) return
-    results.remove(tag)
-    context.getSystemService(NotificationManager::class.java).cancel(tag, ID)
+  fun consume(context: Context, tag: String?, revision: String?) {
+    if (tag == null || revision == null) return
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val current = submitted.consume(tag, revision) {
+      // After process death only Android knows which revision is showing.
+      manager.activeNotifications.firstOrNull { it.id == ID && it.tag == tag }
+        ?.notification?.extras?.getString(REVISION)
+    }
+    if (current) manager.cancel(tag, ID)
   }
 
-  private fun tap(context: Context, note: Notice, action: String): PendingIntent {
+  private fun tap(context: Context, note: Notice, revision: String, action: String): PendingIntent {
     // Extras alone do not distinguish PendingIntents. Include the full
     // question and transfer, even for two updates of the same alert.
-    val key = Uri.Builder().scheme("waft-notice").appendPath(note.tag).appendPath(action).build()
+    val key = Uri.Builder().scheme("waft-notice")
+      .appendPath(note.tag).appendPath(revision).appendPath(action).build()
     val intent = Intent(context, NotificationTapActivity::class.java)
       .setData(key)
       .putExtra("tap", action)
       .putExtra("tag", note.tag)
+      .putExtra("revision", revision)
       .putExtra("result", !note.question)
     return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
   }
@@ -142,15 +173,19 @@ object PhoneNotifications {
   fun update(context: Context, note: Notice) {
     when {
       note.clear -> {
-        results.clear()
+        posts.clearExcept(setOf(WAKE, UPDATED))
+        // Clearing may have overtaken a queued, redacted progress update.
+        handler.post { PresenceService.hideProgressDetails(context) }
         val manager = context.getSystemService(NotificationManager::class.java)
-        for (shown in manager.activeNotifications) {
-          if (shown.id == ID) manager.cancel(shown.tag, ID)
-        }
+        val visible = manager.activeNotifications.filter { it.id == ID }.mapNotNull { it.tag }.toSet()
+        for (tag in submitted.clear(visible)) manager.cancel(tag, ID)
       }
-      note.remove -> dismiss(context, note.tag)
-      note.question -> post(context, note)
-      else -> results.update(note.tag, context.applicationContext to note)
+      note.remove -> {
+        posts.remove(note.tag)
+        submitted.forget(note.tag)
+        context.getSystemService(NotificationManager::class.java).cancel(note.tag, ID)
+      }
+      else -> posts.update(note.tag, { post(context, note) }, terminal = !note.question)
     }
   }
 
@@ -164,6 +199,7 @@ object PhoneNotifications {
     }
     // Build both versions before posting. Reading and reposting an active
     // notification later can resurrect a closed question or undo an update.
+    val revision = UUID.randomUUID().toString()
     val public = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_waft)
       .setContentTitle(note.title)
@@ -177,15 +213,16 @@ object PhoneNotifications {
       .setPublicVersion(public)
       .setOnlyAlertOnce(true)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
-      .setAutoCancel(true)
       .setOngoing(note.ongoing)
-      .setContentIntent(tap(context, note, note.tap))
-      .addExtras(Bundle().apply { putBoolean(QUESTION, note.question) })
+      .setContentIntent(tap(context, note, revision, note.tap))
+      .addExtras(Bundle().apply {
+        putBoolean(QUESTION, note.question)
+        putString(REVISION, revision)
+      })
     for (button in note.actions) {
-      builder.addAction(0, button.title, tap(context, note, button.id))
+      builder.addAction(0, button.title, tap(context, note, revision, button.id))
     }
-    cancelWaiting(context)
+    submitted.record(note.tag, revision)
     manager.notify(note.tag, ID, builder.build())
-    specificUntil = SystemClock.elapsedRealtime() + WakeWindow.MS
   }
 }

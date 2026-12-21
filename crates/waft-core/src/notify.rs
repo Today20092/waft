@@ -7,7 +7,7 @@ mod inbox;
 mod summary;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use alerts::{Alerts, Batches, Key, Place, Question};
 use inbox::Input;
@@ -18,7 +18,7 @@ pub use summary::{ContentKind, ContentSummary, TransferPeer};
 use crate::Inner;
 use crate::event::CoreEvent;
 use crate::history::HistoryEntry;
-use crate::platform::{Notification, SendAction, lock};
+use crate::platform::{Notification, SendAction, Storage, load_json, lock, save_json};
 use crate::transfer::{
     Delivery, Direction, IncomingOffer, QuestionId, Recipient, RecipientResult, RecipientState,
     TransferChange, TransferEvent, TransferId, TransferOutcome,
@@ -174,22 +174,87 @@ fn sender_of(inner: &Inner, offer: &IncomingOffer) -> TransferPeer {
     }
 }
 
-/// Remember only actionable alerts, including those left in the shade by
-/// a previous run. A History correction must retire the old action even
-/// when there is no longer a running Transfer to emit another Finished.
-fn actionable(row: HistoryEntry) -> Option<(TransferId, (SendAction, Vec<RecipientResult>))> {
-    let action = row.action()?;
-    (row.direction == Direction::Send)
-        .then(|| (row.id, (action, row.results.into_values().collect())))
+/// Keep only IDs and result states, never file or peer names. An empty
+/// state remembers a cancellation until its History row ages out: the
+/// process can die between saving History and Android removing the alert.
+type ActionState = (SendAction, Vec<RecipientResult>);
+type Actions = HashMap<TransferId, Option<ActionState>>;
+const ACTIONS: &str = "notification-actions";
+
+fn action_state(row: &HistoryEntry) -> Option<ActionState> {
+    Some((row.action()?, row.results.values().cloned().collect()))
+}
+
+fn save_actions(storage: &dyn Storage, actions: &Actions) {
+    if let Err(error) = save_json(storage, ACTIONS, actions) {
+        tracing::warn!("could not save notification actions: {error}");
+    }
+}
+
+/// Recheck only results that actually had a button. Never cancel a
+/// successful batch merely because its first row has no action.
+fn reconcile_actions(
+    inner: &Inner,
+    actions: &mut Actions,
+    storage: &dyn Storage,
+    startup: bool,
+    cleared: bool,
+) {
+    let settings = inner.settings.get();
+    let mut changed = false;
+    actions.retain(|id, was| {
+        let row = inner.history.origin(id);
+        if row.is_none() {
+            changed = true;
+        }
+        let now = row.as_ref().and_then(action_state);
+        if *was != now {
+            *was = now;
+            changed = true;
+        } else if !cleared && !(startup && now.is_none()) {
+            return row.is_some();
+        }
+        if let (Some(row), Some((action, results))) = (&row, was.as_ref()) {
+            if settings.notifications {
+                let note = Notification::SendEnded {
+                    id: id.clone(),
+                    to: peer_of(inner, &row.recipients),
+                    content: summarize(&row.items, &inner.transfers.folders(id)),
+                    results: results.clone(),
+                    action: Some(*action),
+                };
+                inner.platform.notify(if settings.notify_private {
+                    alerts::private(note)
+                } else {
+                    note
+                });
+            }
+        } else if !cleared {
+            inner
+                .platform
+                .notify(Notification::OfferClosed { id: id.clone() });
+        }
+        row.is_some()
+    });
+    if changed {
+        save_actions(storage, actions);
+    }
 }
 
 pub(crate) async fn run_notifications(
     inner: Weak<Inner>,
     mut rx: inbox::Reader,
-    initial: Vec<HistoryEntry>,
+    storage: Arc<dyn Storage>,
     mut private: bool,
 ) {
-    let mut actions: HashMap<_, _> = initial.into_iter().filter_map(actionable).collect();
+    let mut actions: Actions = load_json(storage.as_ref(), ACTIONS);
+    {
+        let Some(this) = inner.upgrade() else { return };
+        if private {
+            this.platform.notify(Notification::Clear);
+        }
+        reconcile_actions(&this, &mut actions, storage.as_ref(), true, private);
+    }
     // A phone starts the core with its window.
     let mut looking = cfg!(any(target_os = "android", target_os = "ios"));
     // Direction, content and other side of each running transfer.
@@ -202,23 +267,15 @@ pub(crate) async fn run_notifications(
     while let Some(batch) = rx.next().await {
         let Some(this) = inner.upgrade() else { return };
         let settings = this.settings.get();
-        if !private && (settings.notify_private || batch.hide) {
+        let cleared = !private && (settings.notify_private || batch.hide);
+        if cleared {
             this.platform.notify(Notification::Clear);
             alerts = Alerts::default();
             batches.seen();
-            actions.clear();
         }
         private = settings.notify_private;
-        if batch.history {
-            actions.retain(|id, was| {
-                let current = this.history.get(id).and_then(actionable);
-                let keep = current.as_ref().is_some_and(|(_, now)| now == was);
-                if !keep {
-                    this.platform
-                        .notify(Notification::OfferClosed { id: id.clone() });
-                }
-                keep
-            });
+        if batch.history || cleared {
+            reconcile_actions(&this, &mut actions, storage.as_ref(), false, cleared);
         }
         let mut reconcile = batch.reconcile;
         let mut events = batch.events.into_iter().peekable();
@@ -335,22 +392,28 @@ pub(crate) async fn run_notifications(
                 && !looking
                 && (!settings.notify_attention_only || alerts::needs_attention(&note))
             {
-                if let Notification::SendEnded {
-                    id,
-                    action: Some(action),
-                    results,
-                    ..
-                } = &note
-                {
-                    actions.insert(id.clone(), (*action, results.clone()));
-                } else if let Notification::TransferFailed {
-                    id,
-                    action: Some(_),
-                    ..
-                } = &note
-                    && let Some((id, state)) = this.history.get(id).and_then(actionable)
-                {
-                    actions.insert(id, state);
+                // Remember the revision we actually sent. A confirmation
+                // racing this post may already have changed History.
+                let issued = match &note {
+                    Notification::SendEnded {
+                        id,
+                        action: Some(action),
+                        results,
+                        ..
+                    } => Some((id, (*action, results.clone()))),
+                    Notification::TransferFailed {
+                        id,
+                        action: Some(action),
+                        ..
+                    } => this
+                        .history
+                        .origin(id)
+                        .map(|row| (id, (*action, row.results.into_values().collect()))),
+                    _ => None,
+                };
+                if let Some((id, state)) = issued {
+                    actions.insert(id.clone(), Some(state));
+                    save_actions(storage.as_ref(), &actions);
                 }
                 notify(grouped(&mut batches, contact.as_ref(), note));
             }
@@ -1328,5 +1391,112 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn startup_retries_an_interrupted_privacy_clear() {
+        let storage = Arc::new(MemoryStorage::default());
+        let core = Core::start(Arc::new(Recorder::default()), storage.clone())
+            .await
+            .unwrap();
+        patch(
+            &core,
+            crate::SettingsPatch {
+                notify_private: Some(true),
+                ..Default::default()
+            },
+        );
+        core.shutdown().await;
+        let platform = Arc::new(Recorder::default());
+        let restarted = Core::start(platform.clone(), storage).await.unwrap();
+        assert_shown(&restarted, &platform, &[Notification::Clear]).await;
+    }
+
+    #[tokio::test]
+    async fn one_confirmation_updates_the_same_alert_until_everyone_is_done() {
+        let platform = Arc::new(Recorder::default());
+        let storage = Arc::new(MemoryStorage::default());
+        let core = Core::start(platform.clone(), storage.clone())
+            .await
+            .unwrap();
+        let id = TransferId("group".into());
+        let to = ["sam", "lee"].map(|name| Recipient::Contact {
+            id: ContactId(name.into()),
+        });
+        let mut start = transfer(started("group", Direction::Send));
+        if let TransferChange::Started { recipients, .. } = &mut start.change {
+            *recipients = to.to_vec();
+        }
+        core.inner.transfers.emit(start);
+        for recipient in &to {
+            core.inner.transfers.emit(TransferEvent {
+                id: id.clone(),
+                change: TransferChange::Recipient {
+                    recipient: recipient.clone(),
+                    state: RecipientState::Failed {
+                        error: CoreError::Unconfirmed,
+                    },
+                },
+            });
+        }
+        core.inner
+            .transfers
+            .emit(transfer(finished("group", TransferOutcome::Completed)));
+        settled(&core, &platform, 1).await;
+        core.inner
+            .history
+            .confirm(&id, &to[0], Delivery::Delivered.into(), None)
+            .unwrap();
+        settled(&core, &platform, 2).await;
+        assert!(matches!(
+            &platform.0.lock().unwrap()[1],
+            Notification::SendEnded { id: shown, results, action: Some(SendAction::Check), .. }
+            if *shown == id && results.contains(&Delivery::Delivered.into())
+                && results.contains(&Delivery::Unconfirmed.into())
+        ));
+        core.inner
+            .history
+            .confirm(&id, &to[1], Delivery::Delivered.into(), None)
+            .unwrap();
+        settled(&core, &platform, 3).await;
+        assert_eq!(platform.0.lock().unwrap()[2], closed("group"));
+    }
+
+    #[tokio::test]
+    async fn startup_retires_an_alert_if_confirmation_was_saved_before_cleanup() {
+        let storage = Arc::new(MemoryStorage::default());
+        let platform = Arc::new(Recorder::default());
+        let core = Core::start(platform.clone(), storage.clone())
+            .await
+            .unwrap();
+        let id = TransferId("old".into());
+        let recipient = Recipient::Contact {
+            id: ContactId("peer".into()),
+        };
+        core.inner
+            .transfers
+            .emit(transfer(started("old", Direction::Send)));
+        core.inner.transfers.emit(TransferEvent {
+            id: id.clone(),
+            change: TransferChange::Recipient {
+                recipient: recipient.clone(),
+                state: RecipientState::Failed {
+                    error: CoreError::Unconfirmed,
+                },
+            },
+        });
+        core.inner
+            .transfers
+            .emit(transfer(finished("old", TransferOutcome::Completed)));
+        settled(&core, &platform, 1).await;
+        core.shutdown().await;
+        // Persist the correction without a live worker to close the OS notice.
+        let history = crate::history::History::load(storage.clone(), crate::event::EventBus::new());
+        history
+            .confirm(&id, &recipient, Delivery::Delivered.into(), None)
+            .unwrap();
+        let restarted = Arc::new(Recorder::default());
+        let core = Core::start(restarted.clone(), storage).await.unwrap();
+        assert_shown(&core, &restarted, &[closed("old")]).await;
     }
 }

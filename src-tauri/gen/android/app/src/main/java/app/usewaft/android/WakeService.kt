@@ -140,7 +140,7 @@ object Push {
  * wake lock's timeout ends it on elapsed time even if nothing else runs.
  */
 object WakeWindow {
-  const val MS = 120_000L // The shell's WAKE_WINDOW.
+  const val MS = 120_000L
 
   private val window = PushWindow()
 
@@ -198,7 +198,7 @@ object WakeWindow {
  */
 class WakeService : FirebaseMessagingService() {
   /** True when the core took the wake (or its notifications are off), false to show [waiting]. */
-  private external fun nativeWake(): Boolean
+  private external fun nativeWake(windowMs: Long): Boolean
 
   override fun onNewToken(token: String) = Push.tokenChanged(this)
 
@@ -208,14 +208,19 @@ class WakeService : FirebaseMessagingService() {
     WakeWindow.hold(this)
     // False also before the core has started, or when Android refused the background service:
     // then nothing will arrive in the window, so the locks go at once.
-    if (!nativeWake()) {
+    if (!nativeWake(WakeWindow.MS)) {
       WakeWindow.end()
       waiting(this)
     }
   }
 
   companion object {
-    fun waiting(context: Context) = PhoneNotifications.waiting(context) {
+    fun waiting(service: Context) {
+      val app = service.applicationContext
+      PhoneNotifications.waiting(app) { postReminder(app) }
+    }
+
+    private fun postReminder(context: Context) {
       if (Build.VERSION.SDK_INT >= 26) {
         val channel = NotificationChannel(CHANNEL, "Waiting for you", NotificationManager.IMPORTANCE_HIGH)
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -229,11 +234,7 @@ class WakeService : FirebaseMessagingService() {
         .setAutoCancel(true)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .build()
-      try {
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
-      } catch (e: SecurityException) {
-        // Notifications are off: the offer waits until Waft is opened.
-      }
+      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
     }
 
     const val CHANNEL = "wake"

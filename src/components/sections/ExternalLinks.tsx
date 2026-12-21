@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { Button } from '@/components/ui/button'
 import {
@@ -30,26 +30,56 @@ export function ExternalLinks() {
 	const { t } = useTranslation()
 	const [invite, setInvite] = useState<string | null>(null)
 
+	// Keep the subscription through route changes. An interrupted render
+	// must leave its link in the native buffer for the next window.
+	const location = useLocation()
+	const go = useRef(navigate)
+	const sequence = useRef(0)
+	const pending = useRef<{
+		token: number
+		rendered: () => void
+		invite?: string
+	} | null>(null)
 	useEffect(() => {
-		const open = (url: string | null) => {
-			if (!url) return
-			if (url.startsWith('waft://prompt#'))
-				navigate('/history', { state: { prompt: url.split('#')[1] } })
-			else if (url.includes('pair#')) setInvite(url)
-			else if (url === 'waft://people') navigate('/contacts')
-			// The desktop tray's "Holding…" line.
-			else if (url === 'waft://history') navigate('/history')
-			// A finished transfer's notification: its row opens.
-			else if (url.startsWith('waft://history#'))
-				navigate('/history', { state: { row: url.split('#')[1] } })
-			// A request link: send files to whoever made it.
-			// The browser stays on /request (its own route), so a reload isn't the site's home page.
-			else if (url.includes('request#'))
-				navigate(IS_WEB ? '/request' : '/', { state: { request: url } })
-			else navigate('/receive', { state: { link: url } })
+		go.current = navigate
+		const target = pending.current
+		if (!target) return
+		if (
+			target.invite
+				? invite === target.invite
+				: location.state?.externalLink === target.token
+		) {
+			pending.current = null
+			target.rendered()
 		}
-		return client.onExternalLink(open)
-	}, [client, navigate])
+	}, [location, navigate, invite])
+
+	useEffect(
+		() =>
+			client.onExternalLink((url, rendered) => {
+				const token = ++sequence.current
+				const pair = !url.startsWith('waft://prompt#') && url.includes('pair#')
+				pending.current = rendered
+					? { token, rendered, invite: pair ? url : undefined }
+					: null
+				if (pair) {
+					setInvite(url)
+					return
+				}
+				const open = (path: string, state?: Record<string, string>) =>
+					go.current(path, { state: { ...state, externalLink: token } })
+				if (url.startsWith('waft://prompt#'))
+					open('/history', { prompt: url.split('#')[1] })
+				else if (url === 'waft://people') open('/contacts')
+				else if (url === 'waft://history') open('/history')
+				else if (url.startsWith('waft://history#'))
+					open('/history', { row: url.split('#')[1] })
+				else if (url.includes('request#'))
+					open(IS_WEB ? '/request' : '/', { request: url })
+				else open('/receive', { link: url })
+			}),
+		[client]
+	)
 
 	const [busy, setBusy] = useState(false)
 	const [failed, setFailed] = useState<string | null>(null)

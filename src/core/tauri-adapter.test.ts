@@ -85,7 +85,19 @@ test('the new window acknowledges taps missed while its WebView was gone', async
 		old()
 		emit(pending)
 		expect(pending).not.toBeNull()
-		const current = client.onExternalLink((url) => seen.push(url))
+		let show: () => void
+		let rendered: (() => void) | undefined
+		const arrived = new Promise<void>((resolve) => {
+			show = resolve
+		})
+		const current = client.onExternalLink((url, done) => {
+			seen.push(url)
+			rendered = done
+			show()
+		})
+		await arrived
+		expect(pending).not.toBeNull()
+		rendered?.()
 		await acknowledged
 		expect(pending).toBeNull()
 		emit({ url, serial: index + 1 })

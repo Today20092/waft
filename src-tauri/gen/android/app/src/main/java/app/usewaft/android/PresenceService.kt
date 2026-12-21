@@ -72,6 +72,7 @@ class PresenceService : Service() {
       val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
       try {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        PhoneNotifications.serviceStarted()
       } catch (refused: IllegalStateException) {
         // Past the background exemption: it stops just below either way.
       }
@@ -132,6 +133,7 @@ class PresenceService : Service() {
     }
     try {
       ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+      PhoneNotifications.serviceStarted()
     } catch (e: IllegalStateException) {
       // Android 15+ refuses dataSync once its budget is spent (also from a past process
       // run, which dataSyncSpent can't know): drop it rather than crash.
@@ -150,6 +152,7 @@ class PresenceService : Service() {
         val connected = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         try {
           ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, connected)
+          PhoneNotifications.serviceStarted()
         } catch (refused: IllegalStateException) {
           // The background exemption ran out too: nothing can run, so stop instead of crashing.
           stopSelf()
@@ -189,6 +192,7 @@ class PresenceService : Service() {
   }
 
   override fun onDestroy() {
+    PhoneNotifications.serviceStopped()
     transferring = false
     progress = null
     releaseTransferLocks()
@@ -253,9 +257,20 @@ class PresenceService : Service() {
      */
     fun showProgress(context: Context, title: String, body: String, done: Long, total: Long) {
       progress = Progress(title, body, done, total)
+      refreshProgress(context)
+    }
+
+    fun hideProgressDetails(context: Context) {
+      progress = null
+      refreshProgress(context)
+    }
+
+    private fun refreshProgress(context: Context) {
       if (!transferring) return
-      context.getSystemService(NotificationManager::class.java)
-        .notify(NOTIFICATION_ID, progressNotification(context))
+      PhoneNotifications.progress {
+        if (transferring) context.getSystemService(NotificationManager::class.java)
+          .notify(NOTIFICATION_ID, progressNotification(context))
+      }
     }
 
     private fun progressNotification(context: Context): android.app.Notification {

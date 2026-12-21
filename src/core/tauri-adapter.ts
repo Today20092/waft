@@ -74,7 +74,7 @@ function follow<T>(
 
 /** Register first, then read. A tap racing the read can arrive twice.
  * A discarded WebView must leave it pending for its replacement. */
-function followLinks(listener: (url: string) => void) {
+function followLinks(listener: Parameters<WaftClient['onExternalLink']>[0]) {
 	let active = true
 	let last = 0
 	const open = (
@@ -82,8 +82,10 @@ function followLinks(listener: (url: string) => void) {
 	) => {
 		if (!active || !link || link.serial <= last) return
 		last = link.serial
-		listener(link.url)
-		void commands.takeExternalLink(link.serial).then(open, reportError)
+		listener(link.url, () => {
+			if (active && last === link.serial)
+				void commands.takeExternalLink(link.serial).then(open, reportError)
+		})
 	}
 	const stop = events.externalLink.listen(({ payload }) => open(payload))
 	void stop

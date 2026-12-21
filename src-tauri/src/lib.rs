@@ -678,6 +678,14 @@ pub fn export_bindings(path: &str) {
             path,
         )
         .expect("bindings export");
+    // Specta leaves a space after union separators at line breaks.
+    let generated = std::fs::read_to_string(path).expect("read exported bindings");
+    let clean = generated
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(path, format!("{clean}\n")).expect("normalize exported bindings");
 }
 
 /// Logs to the console (logcat on Android) and to a file in the app's log

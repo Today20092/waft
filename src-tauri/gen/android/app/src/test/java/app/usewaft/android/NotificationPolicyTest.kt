@@ -32,31 +32,81 @@ class NotificationPolicyTest {
     assertFalse(showWaiting(true, true, true, true))
   }
 
-  @Test fun aBurstPostsFirstAndLatestPerTagAndNeverRevivesAnOldResult() {
+  @Test fun privacyCancelsSubmittedTagsBeforeTheyAppearInTheShade() {
+    val tags = SubmittedTags()
+    tags.record("flight", "1")
+    assertEquals(setOf("old", "flight"), tags.clear(setOf("old")))
+    assertTrue(tags.clear(emptySet()).isEmpty())
+  }
+
+  @Test fun aTapOnTheFirstDoesNotConsumeTheTrailingUpdate() {
+    val posted = mutableListOf<String>()
+    val timers = ArrayDeque<() -> Unit>()
+    val tags = SubmittedTags()
+    val updates = PostingQueue<String>({ timers.add(it) }, {
+      tags.record("a", it)
+      posted.add(it)
+    })
+    updates.update("a", "first")
+    updates.update("a", "second")
+    assertTrue(tags.consume("a", "first") { null })
+    timers.removeFirst()()
+    assertEquals(listOf("first", "second"), posted)
+    assertFalse(tags.consume("a", "first") { "first" })
+    assertTrue(tags.consume("a", "second") { null })
+    assertTrue(tags.consume("b", "restored") { "restored" })
+    updates.update("a", "third")
+    updates.remove("a")
+    timers.removeFirst()()
+    assertEquals(listOf("first", "second"), posted)
+  }
+
+  @Test fun onePackageBudgetGivesResultsPriorityAndKeepsEachLatestPost() {
     val posted = mutableListOf<Int>()
-    val timers = mutableListOf<() -> Unit>()
-    val updates = ResultUpdates<Int>({ timers.add(it) }, { posted.add(it) })
-    fun tick() {
-      val ready = timers.toList()
-      timers.clear()
-      ready.forEach { it() }
-    }
+    val timers = ArrayDeque<() -> Unit>()
+    val updates = PostingQueue<Int>({ timers.add(it) }, { posted.add(it) })
+    updates.update("progress", 0, terminal = false)
+    updates.update("question", 1, terminal = false)
     repeat(100) { updates.update("a", it) }
     updates.update("b", 100)
     updates.update("b", 101)
-    updates.remove("b")
-    assertEquals(listOf(0, 100), posted)
-    tick()
-    assertEquals(listOf(0, 100, 99), posted)
-    updates.update("a", 102)
-    updates.clear()
-    tick()
-    assertEquals(listOf(0, 100, 99), posted)
+    updates.update("progress", 102, terminal = false)
+    assertEquals(listOf(0), posted)
+    for (expected in listOf(99, 101, 1, 102)) {
+      assertEquals(1, timers.size)
+      timers.removeFirst()()
+      assertEquals(expected, posted.last())
+    }
+    updates.update("a", 103)
+    updates.clearExcept(emptySet())
+    timers.removeFirst()()
+    assertEquals(listOf(0, 99, 101, 1, 102), posted)
   }
 
-  @Test fun aDelayedPushCannotCoverASpecificAlert() {
-    assertFalse(showWaiting(true, true, true, false, specific = true))
-    assertFalse(showWaiting(true, true, false, false, specific = false))
+  @Test fun foregroundStartTakesTheNextSlotAndPrivacyKeepsReminders() {
+    val posted = mutableListOf<String>()
+    val timers = ArrayDeque<() -> Unit>()
+    val updates = PostingQueue<String>({ timers.add(it) }, { posted.add(it) })
+    updates.update("a", "first")
+    updates.update("a", "private")
+    updates.update("wake", "waiting", false)
+    updates.postedNow()
+    updates.clearExcept(setOf("wake"))
+    timers.removeFirst()()
+    assertEquals(listOf("first"), posted)
+    timers.removeFirst()()
+    assertEquals(listOf("first", "waiting"), posted)
+  }
+
+  @Test fun anEarlierAlertCannotSilenceAnUnrelatedPush() {
+    val posted = mutableListOf<String>()
+    val timers = ArrayDeque<() -> Unit>()
+    val updates = PostingQueue<String>({ timers.add(it) }, { posted.add(it) })
+    updates.update("sender-a", "result")
+    if (showWaiting(true, true, true, false)) updates.update("wake", "sender-b", false)
+    timers.removeFirst()()
+    assertEquals(listOf("result", "sender-b"), posted)
+    assertFalse(showWaiting(true, true, false, false))
   }
 
   @Test fun onlyAnActivePushNeedsAFallbackWhenPromotionFails() {

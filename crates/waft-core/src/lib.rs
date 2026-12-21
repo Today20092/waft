@@ -205,7 +205,7 @@ impl Core {
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
             outbox: outbox::Outbox::load(
-                storage,
+                storage.clone(),
                 events.clone(),
                 drop_folders.clone(),
                 history.clone(),
@@ -276,7 +276,7 @@ impl Core {
         n0_future::task::spawn(notify::run_notifications(
             weak.clone(),
             notifications,
-            inner.history.list(),
+            storage,
             settings.notify_private,
         ));
         n0_future::task::spawn(transfer::delivery::run_checks(weak.clone()));
