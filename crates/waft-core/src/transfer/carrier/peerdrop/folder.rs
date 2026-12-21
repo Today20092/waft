@@ -274,6 +274,12 @@ impl FolderState {
         // sender heard "couldn't save" (#325): make the folder again. Windows
         // says "access denied" while the folder is still being removed.
         let gone = |e: &io::Error| {
+            // On APFS, mkdirat for the delivery key can return EINVAL while
+            // another receive removes the open parent (#692). Reopen it too.
+            #[cfg(target_vendor = "apple")]
+            if e.raw_os_error() == Some(libc::EINVAL) {
+                return true;
+            }
             let kind = e.kind();
             kind == io::ErrorKind::NotFound
                 || cfg!(windows) && kind == io::ErrorKind::PermissionDenied
