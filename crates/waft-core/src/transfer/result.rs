@@ -73,6 +73,13 @@ pub struct RecipientResult {
     pub items: Option<ItemTally>,
 }
 
+impl RecipientResult {
+    pub(crate) fn unconfirmed(&self) -> bool {
+        self.delivery == Delivery::Unconfirmed
+            || self.items.is_some_and(|items| items.unconfirmed > 0)
+    }
+}
+
 impl From<Delivery> for RecipientResult {
     fn from(delivery: Delivery) -> Self {
         Self {

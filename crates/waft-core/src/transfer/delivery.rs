@@ -10,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{
-    Carrier, Delivery, Recipient, TransferChange, TransferEvent, TransferId, recipient_key,
-};
+use super::{Carrier, Recipient, TransferChange, TransferEvent, TransferId, recipient_key};
 use crate::Inner;
 use crate::contacts::ContactId;
 use crate::error::{CoreError, Result};
@@ -171,8 +169,7 @@ fn unconfirmed(
         .flat_map(|row| row.recipients.iter().map(move |to| (row, to)))
         .filter(|(row, to)| {
             matches!(to, Recipient::Contact { id } if contacts.contains(id))
-                && (row.results.get(&recipient_key(to)))
-                    .is_some_and(|r| r.delivery == Delivery::Unconfirmed)
+                && (row.results.get(&recipient_key(to))).is_some_and(|r| r.unconfirmed())
         })
         .map(|(row, to)| (row.id.clone(), to.clone()))
         .collect()
