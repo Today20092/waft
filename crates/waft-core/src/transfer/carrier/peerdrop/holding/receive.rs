@@ -70,7 +70,7 @@ impl Inner {
         let same = opened
             .delivery
             .as_deref()
-            .map(|d| format!("same {scope} {d}"))
+            .map(|d| crate::transfer::held_receive::delivery_key(&scope, d, opened.plain))
             .or_else(|| opened.plain.map(|plain| format!("same {scope} {plain}")));
         // A standby shares the direct attempt's answer. For a send that
         // only went through holders, every copy has the same sealed root.
@@ -92,10 +92,25 @@ impl Inner {
             }
             return refuse(DeclineReason::UserDeclined);
         }
-        if let Some(key) = &same
-            && let Some(got) = ledger.state(key)
+        let legacy = opened
+            .delivery
+            .as_ref()
+            .map(|d| format!("same {scope} {d}"));
+        let copy = match same
+            .as_deref()
+            .map(|key| {
+                if let Some(old) = legacy.as_deref()
+                    && old != key
+                    && let Some(saved) = ledger.state(old)
+                {
+                    return Err(saved);
+                }
+                ledger.reserve_copy(key)
+            })
+            .transpose()
         {
-            if got {
+            Ok(copy) => copy,
+            Err(true) => {
                 if let Err(e) = guard.got_held(target) {
                     log::warn!("could not record held receipt: {e}");
                     return refuse(DeclineReason::Internal);
@@ -103,8 +118,8 @@ impl Inner {
                 received(true);
                 return refuse(DeclineReason::DeliveryConflict);
             }
-            return refuse(DeclineReason::Busy);
-        }
+            Err(false) => return refuse(DeclineReason::Busy),
+        };
         if elsewhere() {
             received(false);
             return refuse(DeclineReason::DeliveryConflict);
@@ -196,6 +211,13 @@ impl Inner {
                 inner
                     .ended(transfer, &place, result, &offered, 0, &report)
                     .await?;
+                // An old seal without a delivery id may be an intentional
+                // second send of the same bytes. Only remember its own root.
+                if opened.delivery.is_some()
+                    && let Some(copy) = copy
+                {
+                    inner.sync_save(copy.got_direct()?).await;
+                }
                 inner.sync_save(guard.got_held(target)?).await;
                 received(true);
                 Ok(End::Done)

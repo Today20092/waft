@@ -6831,6 +6831,15 @@ async fn a_direct_offer_waiting_for_its_answer_gets_a_copy_that_a_yes_drops() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_after_direct_save_and_restart_is_not_offered_again() {
+    saved_before_restart(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_after_failed_record_survives_a_crash() {
+    saved_before_restart(true).await;
+}
+
+async fn saved_before_restart(fail: bool) {
     let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
     let transfer = a
         .core
@@ -6849,12 +6858,27 @@ async fn holder_copy_after_direct_save_and_restart_is_not_offered_again() {
         .outbox
         .stop_delivery
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    if fail {
+        *r.storage.fail_saves.lock().unwrap() = Some(("held_direct", 2));
+    }
     r.core.respond_to_offer(&offer.id, true).unwrap();
-    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    let outcome = r.finished(&offer.id).await;
+    if fail {
+        assert!(matches!(
+            outcome,
+            TransferOutcome::Failed {
+                error: CoreError::Storage { .. }
+            }
+        ));
+    } else {
+        assert_eq!(outcome, TransferOutcome::Completed);
+    }
+    let snapshot = r.storage.snapshot();
     assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("one.txt"), b"once");
     assert_eq!(h.core.inner.held.list().len(), 1);
-    let r = r.restart().await;
+    r.core.shutdown().await;
+    let r = Device::open(r.platform.clone(), Arc::new(snapshot)).await;
     a.core.shutdown().await;
     h.until(|c| c.inner.held.list().is_empty() || !r.core.questions().offers.is_empty())
         .await;
@@ -6862,7 +6886,10 @@ async fn holder_copy_after_direct_save_and_restart_is_not_offered_again() {
         r.core.questions().offers.is_empty(),
         "asked again after saving"
     );
-    assert_eq!(received(&r), 1);
+    assert_eq!(r.downloaded("one.txt"), b"once");
+    if !fail {
+        assert_eq!(received(&r), 1);
+    }
     h.core.shutdown().await;
     r.core.shutdown().await;
 }
@@ -7006,6 +7033,27 @@ async fn answer_on_tablet(accept: bool, late: bool) {
     assert_eq!(h.core.inner.held.list().len(), 1);
     tablet.core.shutdown().await;
     let phone = phone.restart().await;
+    if accept {
+        // The sender missed the tablet's answer. A new direct attempt
+        // must finish via the phone without another offer or a false receipt.
+        a.until(|c| contact_of(c, &phone.id()).is_some_and(|p| p.online))
+            .await;
+        let again = a
+            .core
+            .inner
+            .send_or_queue(
+                vec![a.file("no.txt", b"no")],
+                vec![Recipient::Contact { id: phone.id() }],
+                None,
+                Some(transfer.0.clone()),
+            )
+            .await
+            .unwrap()
+            .transfer
+            .unwrap();
+        assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
+        assert!(phone.core.questions().offers.is_empty());
+    }
     a.core.shutdown().await;
     if late {
         let prompt = phone.asked().await;
@@ -7133,6 +7181,100 @@ async fn holder_copy_after_declining_the_first_holder_is_not_offered_again() {
     for d in [a, r, h, second] {
         d.core.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_resealed_after_restart_is_saved_once() {
+    let (mut a, mut r) = paired().await;
+    let h = Device::start("First").await;
+    let second = Device::start("Second").await;
+    pair(&mut a, &h).await;
+    pair(&mut a, &second).await;
+    let target = net::parse_id(&r.id().0).unwrap();
+    let inner = &a.core.inner;
+    let mut plain = inner.import(&[a.file("held.txt", b"once")]).await.unwrap();
+    plain.delivery = Some(TransferId::random().0);
+    let first = inner.seal_content(&plain, &[target]).await.unwrap();
+    let next = inner.seal_content(&plain, &[target]).await.unwrap();
+    assert_ne!(first.root, next.root);
+    keep_for_offer(&a, &h, &r, &first).await;
+    keep_for_offer(&a, &second, &r, &next).await;
+    let release = |holder: &Device| {
+        let store = &holder.core.inner.held;
+        let copy = &store.list()[0];
+        assert!(store.set_standby(&copy.id, &target.to_string(), &a.id().0, false));
+        store.wake.notify_one();
+    };
+    release(&h);
+    let offer = r.asked().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    h.until(|c| c.inner.held.list().is_empty()).await;
+    let r = r.restart().await;
+    assert_eq!(r.downloaded("held.txt"), b"once");
+    release(&second);
+    second
+        .until(|c| c.inner.held.list().is_empty() || !r.core.questions().offers.is_empty())
+        .await;
+    assert!(
+        r.core.questions().offers.is_empty(),
+        "asked again by another holder"
+    );
+    for d in [a, r, h, second] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_confirmation_matches_each_retry_and_its_contents() {
+    let (mut a, mut r) = paired().await;
+    let item = a.file("edit.txt", b"old");
+    let to = vec![Recipient::Contact { id: r.id() }];
+    let delivery = a
+        .core
+        .send(vec![item.clone()], to.clone())
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let q = r.asked().await;
+    r.core.respond_to_offer(&q.id, true).unwrap();
+    assert_eq!(r.finished(&q.id).await, TransferOutcome::Completed);
+    assert_eq!(a.finished(&delivery).await, TransferOutcome::Completed);
+
+    let peer = net::parse_id(&r.id().0).unwrap();
+    let presence = a.core.inner.contacts.presence(peer).unwrap();
+    let root = a.core.inner.import(&[item]).await.unwrap().root;
+    let checks = (0..20).map(|i| {
+        let body = serde_json::json!({
+            "delivery_id": delivery.0, "attempt": format!("try-{i}"), "plain": root.to_string()
+        });
+        presence
+            .session()
+            .extension("x-waft-attempt", body.as_object().unwrap().clone())
+    });
+    for reply in n0_future::join_all(checks).await {
+        assert_eq!(
+            reply.unwrap().unwrap().get("saved"),
+            Some(&serde_json::Value::Bool(true))
+        );
+    }
+    // Same name, delivery and length. A different payload still needs consent.
+    let again = a
+        .core
+        .inner
+        .send_or_queue(vec![a.file("edit.txt", b"new")], to, None, Some(delivery.0))
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let q = r.asked().await;
+    r.core.respond_to_offer(&q.id, true).unwrap();
+    assert_eq!(r.finished(&q.id).await, TransferOutcome::Completed);
+    assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("edit (2).txt"), b"new");
+    a.core.shutdown().await;
+    r.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

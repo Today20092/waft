@@ -33,6 +33,15 @@ pub(crate) fn scope(sender: &Contact, target: &str) -> String {
     }
 }
 
+// A new seal changes the encrypted root. A retry after editing a file can
+// keep the delivery id. Only the pair identifies the original contents.
+pub(crate) fn delivery_key(scope: &str, delivery: &str, plain: Option<Hash>) -> String {
+    match plain {
+        Some(root) => format!("saved {scope} {delivery} {root}"),
+        None => format!("same {scope} {delivery}"),
+    }
+}
+
 type Answers = BTreeMap<Hash, u64>;
 pub(crate) type Answer = (Hash, u64);
 
@@ -164,8 +173,14 @@ impl Receiving<'_> {
     }
 
     pub(crate) fn got_direct(&self) -> CoreResult<Answer> {
-        self.of
-            .record(&self.of.direct, DIRECT, Hash::new(&self.key))
+        let key = Hash::new(&self.key);
+        let result = self.of.record(&self.of.direct, DIRECT, key);
+        if result.is_err() {
+            // Keep a recovery copy in the independent receipt book before
+            // reporting the original storage error. Shutdown may never run.
+            self.of.record(&self.of.received, RECEIVED, key)?;
+        }
+        result
     }
 }
 
@@ -333,11 +348,37 @@ impl HeldReceives {
 
     /// A completed direct delivery (true) or one still in progress (false).
     pub(crate) fn state(&self, key: &str) -> Option<bool> {
-        let mut got = lock(&self.direct);
-        if got.entries.contains_key(&Hash::new(key)) {
-            return Some(got.flush(self.storage.as_ref(), DIRECT, now_ms()).is_ok());
+        let receiving = lock(&self.receiving);
+        self.saved(key)
+            .or_else(|| receiving.contains_key(key).then_some(false))
+    }
+
+    fn saved(&self, key: &str) -> Option<bool> {
+        let hash = Hash::new(key);
+        for (book, name) in [(&self.direct, DIRECT), (&self.received, RECEIVED)] {
+            let mut got = lock(book);
+            if got.entries.contains_key(&hash) {
+                return Some(got.flush(self.storage.as_ref(), name, now_ms()).is_ok());
+            }
         }
-        lock(&self.receiving).contains_key(key).then_some(false)
+        None
+    }
+
+    pub(crate) fn confirmed(&self, key: &str) -> bool {
+        self.saved(key) == Some(true) || lock(&self.elsewhere).entries.contains_key(&Hash::new(key))
+    }
+
+    // Reserve the plaintext delivery as well as the unique sealed root.
+    pub(crate) fn reserve_copy(&self, key: &str) -> Result<Receiving<'_>, bool> {
+        let mut receiving = lock(&self.receiving);
+        if let Some(saved) = self.saved(key) {
+            return Err(saved);
+        }
+        if receiving.contains_key(key) {
+            return Err(false);
+        }
+        receiving.insert(key.to_owned(), 1);
+        Ok(self.guard(key))
     }
 
     /// Marks the direct send at `key` as being asked about or received now.

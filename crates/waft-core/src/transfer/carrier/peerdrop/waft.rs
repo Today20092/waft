@@ -41,7 +41,7 @@ pub(crate) const X_WAFT_TAKEN: &str = "x-waft-taken";
 pub(crate) const X_DROP_FOLDER: &str = "x-drop-folder";
 /// A retry keeps the PeerDrop delivery id for deduplication. Only its
 /// own standby shares the answer to this attempt.
-const X_WAFT_ATTEMPT: &str = "x-waft-attempt";
+pub(super) const X_WAFT_ATTEMPT: &str = "x-waft-attempt";
 /// What a Waft device lists in its `hello`: these, My devices' (#646) and
 /// holding's (#647).
 pub(crate) const WAFT_EXPERIMENTS: [&str; 17] = {
@@ -147,7 +147,7 @@ pub(super) fn request_token(recipient: &Recipient) -> Option<peerdrop::token::Se
 /// What one connection was told of its deliveries before their offers.
 #[derive(Default)]
 pub(super) struct Told {
-    pub attempts: HashMap<String, String>,
+    pub attempts: HashMap<String, (String, Option<iroh_blobs::Hash>)>,
     /// The words of texts, by delivery and item.
     pub texts: HashMap<String, HashMap<String, String>>,
     /// The Drop folder each delivery comes from.
@@ -157,6 +157,38 @@ pub(super) struct Told {
 }
 
 impl Told {
+    /// Reply on this attempt's stream. A synced save can settle a retry,
+    /// but only the device that kept the bytes may sign a holder receipt.
+    pub(super) fn attempt(
+        &mut self,
+        inner: &Inner,
+        peer: &str,
+        body: &Map<String, Value>,
+    ) -> Option<Map<String, Value>> {
+        use crate::transfer::held_receive::{delivery_key, scope};
+        let delivery = body.get("delivery_id")?.as_str()?;
+        let attempt = body.get("attempt")?.as_str()?;
+        let plain = body
+            .get("plain")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok());
+        if let Some(root) = plain
+            && let Some(contact) = inner.waft_contact(peer)
+        {
+            let sender = scope(&contact, &inner.node.device_id());
+            let key = delivery_key(&sender, delivery, Some(root));
+            if inner.held_receives.confirmed(&key) {
+                return Some(Map::from_iter([("saved".into(), true.into())]));
+            }
+        }
+        if self.attempts.len() >= KEPT && !self.attempts.contains_key(delivery) {
+            return None;
+        }
+        self.attempts
+            .insert(delivery.into(), (attempt.into(), plain));
+        Some(Map::new())
+    }
+
     /// Answers delivery extensions, or `None` for an unknown or invalid request.
     pub(super) fn hear(&mut self, kind: &str, body: &Map<String, Value>) -> Option<()> {
         match kind {
@@ -173,14 +205,6 @@ impl Told {
                     return None;
                 }
                 self.folders.insert(delivery, tag);
-            }
-            X_WAFT_ATTEMPT => {
-                let delivery = body.get("delivery_id")?.as_str()?;
-                let attempt = body.get("attempt")?.as_str()?;
-                if self.attempts.len() >= KEPT && !self.attempts.contains_key(delivery) {
-                    return None;
-                }
-                self.attempts.insert(delivery.into(), attempt.into());
             }
             X_WAFT_TAKEN => {
                 let delivery = body.get("delivery_id")?.as_str()?.to_owned();
@@ -305,6 +329,30 @@ impl Inner {
             if race.is_none_or(|r| r.winner().is_none()) {
                 report.report(Step::Waiting);
             }
+            let contact = matches!(recipient, Recipient::Contact { .. }) && content.read();
+            if (delivery != id.0 || contact) && link.session.negotiated().has(X_WAFT_ATTEMPT) {
+                let mut body = delivery_body(&delivery);
+                body.insert("attempt".into(), id.0.clone().into());
+                if contact {
+                    body.insert("plain".into(), content.root.to_string().into());
+                }
+                // The reply belongs to this request, even on a busy shared session.
+                // Older receivers acknowledge with an empty object.
+                let Ok(Some(reply)) = link.session.extension(X_WAFT_ATTEMPT, body).await else {
+                    link.done();
+                    return Err(End::Unreachable(CoreError::network(
+                        "the device missed the attempt id",
+                    )));
+                };
+                if contact && reply.get("saved").and_then(Value::as_bool) == Some(true) {
+                    link.done();
+                    if race.is_some_and(|r| !r.claim(peer)) {
+                        return Err(End::Cancelled);
+                    }
+                    self.outbox.unsure(id, None);
+                    return Ok(End::Done);
+                }
+            }
             if !texts.is_empty() && link.session.negotiated().has(X_TEXT) {
                 let told = link.session.extension(X_TEXT, text_body(&delivery, &texts));
                 if let Err(e) = told.await {
@@ -320,19 +368,6 @@ impl Inner {
                     .extension(X_DROP_FOLDER, folder_body(&delivery, tag));
                 if let Err(e) = told.await {
                     log::debug!("a Drop folder's send went without its name: {e}");
-                }
-            }
-            if delivery != id.0 && link.session.negotiated().has(X_WAFT_ATTEMPT) {
-                let mut body = delivery_body(&delivery);
-                body.insert("attempt".into(), id.0.clone().into());
-                if !matches!(
-                    link.session.extension(X_WAFT_ATTEMPT, body).await,
-                    Ok(Some(_))
-                ) {
-                    link.done();
-                    return Err(End::Unreachable(CoreError::network(
-                        "the device missed the attempt id",
-                    )));
                 }
             }
             let canceller = Canceller::default();
