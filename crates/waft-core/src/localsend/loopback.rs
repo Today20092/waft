@@ -107,16 +107,17 @@ async fn an_announcement_is_listed_and_answered() {
         });
         message.to_string().into_bytes()
     };
+    let id = format!("localsend:{}", phone.fingerprint);
+    // Other devices may already be nearby. Check only this phone.
     // HTTP mode: not listed, since files would travel in cleartext.
     a.core
         .inner
         .localsend_heard(&announcement(port, "http"), LOCALHOST);
-    assert!(a.core.nearby().is_empty());
+    assert!(a.core.nearby().iter().all(|d| d.id != id));
 
     a.core
         .inner
         .localsend_heard(&announcement(port, "https"), LOCALHOST);
-    let id = format!("localsend:{}", phone.fingerprint);
     let listed = a.core.nearby();
     let device = listed.iter().find(|d| d.id == id).expect("listed");
     assert_eq!(
@@ -191,8 +192,12 @@ async fn an_announcement_is_listed_and_answered() {
     conn.write_all(answer.as_bytes()).await.unwrap();
     conn.flush().await.unwrap();
     // The pinned answer proves the device: it may rename its entry.
-    a.until(|c| c.nearby().iter().any(|d| d.name == "Orange Phone"))
-        .await;
+    a.until(|c| {
+        c.nearby()
+            .iter()
+            .any(|d| d.id == id && d.name == "Orange Phone")
+    })
+    .await;
     assert_eq!(addr(), port);
 
     // Its own echo, other Waft devices (listed by mDNS) and junk are skipped.
