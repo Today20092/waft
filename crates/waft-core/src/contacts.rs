@@ -351,9 +351,9 @@ struct Links {
     /// PeerDrop finishes outstanding offers when we drop a timed-out session.
     /// A new outgoing Hello would close it on the peer before they finish.
     draining: HashMap<EndpointId, Connection>,
-    /// The lower id has sent Hello on this session. Don't publish the
-    /// crossing dial as online while this one can still displace it.
-    preferred_hellos: HashMap<EndpointId, PendingHello>,
+    /// One outgoing Hello per peer, even across network changes. The peer
+    /// may already be sending on that session before its reply reaches us.
+    pending_hellos: HashMap<EndpointId, PendingHello>,
 }
 
 impl Links {
@@ -370,8 +370,8 @@ impl Links {
     }
 
     // A closed Hello can be waiting for its task to resume and clean up.
-    fn preferred_hello(&self, peer: EndpointId) -> Option<&Connection> {
-        self.preferred_hellos
+    fn pending_hello(&self, peer: EndpointId) -> Option<&Connection> {
+        self.pending_hellos
             .get(&peer)
             .map(|hello| &hello.conn)
             .filter(|conn| conn.close_reason().is_none())
@@ -580,9 +580,11 @@ impl Contacts {
             if conn.close_reason().is_some() {
                 return Linked::Lost;
             }
-            if links
-                .preferred_hello(peer)
-                .is_some_and(|pending| pending.stable_id() != conn.stable_id())
+            // The lower device's incoming Hello still wins a crossed dial.
+            if !preferred
+                && links
+                    .pending_hello(peer)
+                    .is_some_and(|pending| pending.stable_id() != conn.stable_id())
             {
                 conn.close(0u32.into(), b"duplicate");
                 return Linked::Lost;
@@ -1098,27 +1100,24 @@ impl Inner {
         };
 
         // A transfer may already use the link that got through first.
-        let preferred = self.node.endpoint.id().as_bytes() < peer.as_bytes();
         {
             let mut links = lock(&self.contacts.links);
             if links.live(peer) || links.draining(peer) {
                 return Ok(());
             }
-            if let Some(hello) = links.preferred_hellos.get_mut(&peer)
+            if let Some(hello) = links.pending_hellos.get_mut(&peer)
                 && hello.conn.close_reason().is_none()
             {
                 hello.deferred = true;
                 return Ok(());
             }
-            if preferred {
-                links.preferred_hellos.insert(
-                    peer,
-                    PendingHello {
-                        conn: conn.clone(),
-                        deferred: false,
-                    },
-                );
-            }
+            links.pending_hellos.insert(
+                peer,
+                PendingHello {
+                    conn: conn.clone(),
+                    deferred: false,
+                },
+            );
         }
 
         let presence = Presence(conn.clone(), session);
@@ -1137,19 +1136,16 @@ impl Inner {
         }
 
         let mut links = lock(&self.contacts.links);
-        let mut retry = timed_out;
-        if preferred {
-            // A redial may already have taken this closed greeting's place.
-            let Some(hello) = links
-                .preferred_hellos
-                .get(&peer)
-                .filter(|hello| hello.conn.stable_id() == conn.stable_id())
-            else {
-                return Ok(());
-            };
-            retry |= hello.deferred;
-            links.preferred_hellos.remove(&peer);
-        }
+        // A redial may already have taken this closed greeting's place.
+        let Some(hello) = links
+            .pending_hellos
+            .get(&peer)
+            .filter(|hello| hello.conn.stable_id() == conn.stable_id())
+        else {
+            return Ok(());
+        };
+        let retry = timed_out || hello.deferred;
+        links.pending_hellos.remove(&peer);
         if links.live(peer) {
             return Ok(());
         }
@@ -1432,7 +1428,7 @@ mod tests {
         std::future::poll_fn(|cx| {
             assert!(dial.as_mut().poll(cx).is_pending());
             lock(&lower.contacts.links)
-                .preferred_hello(peer)
+                .pending_hello(peer)
                 .cloned()
                 .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
         })
@@ -1485,7 +1481,7 @@ mod tests {
         assert_eq!(result, Err(DialFailure::Retry));
         assert!(
             !lock(&lower.contacts.links)
-                .preferred_hellos
+                .pending_hellos
                 .contains_key(&peer)
         );
         higher.dial(lower.node.endpoint.id()).await.unwrap();
@@ -1506,7 +1502,7 @@ mod tests {
         let peer = higher.node.endpoint.id();
         let pending = || {
             lock(&lower.contacts.links)
-                .preferred_hellos
+                .pending_hellos
                 .get(&peer)
                 .map(|hello| hello.conn.clone())
         };
@@ -1559,15 +1555,27 @@ mod tests {
 
     #[tokio::test]
     async fn an_offer_survives_the_greeting_deadline() {
-        offer_at_deadline(false).await;
+        offer_during_hello(Reply::Ready).await;
     }
 
     #[tokio::test]
     async fn an_offer_survives_a_late_greeting_reply() {
-        offer_at_deadline(true).await;
+        offer_during_hello(Reply::Late).await;
     }
 
-    async fn offer_at_deadline(late: bool) {
+    /// A change of network can start a second dial before the first reply (#527).
+    #[tokio::test]
+    async fn a_second_dial_from_the_higher_device_keeps_an_offer_alive() {
+        offer_during_hello(Reply::AfterRedial).await;
+    }
+
+    enum Reply {
+        Ready,
+        Late,
+        AfterRedial,
+    }
+
+    async fn offer_during_hello(reply: Reply) {
         use crate::transfer::{Recipient, TransferOutcome};
         use std::task::Poll;
 
@@ -1577,7 +1585,7 @@ mod tests {
         let me = higher.node.endpoint.id();
 
         // The sender can offer a file as soon as it gets the first Hello.
-        // Hold the receiver at the reply until its deadline passes.
+        // Hold the receiver at the reply until the offer arrives.
         let generation = lock(&higher.contacts.redials).dialing[&peer];
         let mut first = std::pin::pin!(higher.run_dial(peer, generation, Instant::now()));
         std::future::poll_fn(|cx| {
@@ -1597,24 +1605,34 @@ mod tests {
             .await
             .unwrap();
         let offer = receiver.offered().await;
-        tokio::time::pause();
-        tokio::time::advance(DIAL_TIMEOUT + Duration::from_millis(1)).await;
-        tokio::time::resume();
-        if late {
-            HOLD_REPLY.scope((), first).await;
-            // The peer is still sending on the old session when the
-            // network changes. Even a fresh dial must leave it alone.
+        if !matches!(reply, Reply::AfterRedial) {
+            tokio::time::pause();
+            tokio::time::advance(DIAL_TIMEOUT + Duration::from_millis(1)).await;
+            tokio::time::resume();
+        }
+        let redial = async {
             higher.contacts.wake();
             let generation = lock(&higher.contacts.redials)
                 .start(peer, Instant::now())
                 .unwrap();
             higher.run_dial(peer, generation, Instant::now()).await;
             assert!(higher.contacts.link(peer).is_none());
-        } else {
-            first.await;
-            assert!(higher.contacts.link(peer).is_some());
+        };
+        match reply {
+            Reply::Ready => {
+                first.as_mut().await;
+                assert!(higher.contacts.link(peer).is_some());
+            }
+            Reply::Late => {
+                HOLD_REPLY.scope((), first.as_mut()).await;
+                redial.await;
+            }
+            Reply::AfterRedial => redial.await,
         }
         receiver.core.respond_to_offer(&offer.id, true).unwrap();
+        if matches!(reply, Reply::AfterRedial) {
+            first.await;
+        }
         assert_eq!(
             receiver.finished(&offer.id).await,
             TransferOutcome::Completed
