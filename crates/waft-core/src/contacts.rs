@@ -69,6 +69,13 @@ fn closed_as_duplicate(conn: &Connection) -> bool {
 /// contact that keeps refusing can't set off a dial storm.
 const HEARD_EVERY: Duration = Duration::from_secs(10);
 
+#[derive(Debug, PartialEq, Eq)]
+enum DialFailure {
+    /// A network change deferred to this greeting, or its deadline passed.
+    Retry,
+    Failed,
+}
+
 /// Presence's dials: which are out, and who waits after failing.
 #[derive(Default)]
 struct Redials {
@@ -95,18 +102,35 @@ impl Redials {
         Some(self.generation)
     }
 
-    /// A dial started in `generation` at `started` ended.
-    fn finish(&mut self, peer: EndpointId, generation: u64, ok: bool, started: Instant) {
+    /// Ends a dial and says whether presence should wake again soon.
+    fn finish(
+        &mut self,
+        peer: EndpointId,
+        generation: u64,
+        result: Result<(), DialFailure>,
+        started: Instant,
+    ) -> bool {
         if self.dialing.get(&peer) == Some(&generation) {
             self.dialing.remove(&peer);
         }
-        if ok {
-            self.backoff.remove(&peer);
-        } else if generation == self.generation {
-            let (fails, next) = self.backoff.entry(peer).or_insert((0, started));
-            *fails += 1;
-            *next = started + redial_after(*fails);
+        let retry = result == Err(DialFailure::Retry);
+        if generation != self.generation {
+            // A newer dial may have stepped aside for this one. Leave any
+            // backoff set by the new network alone.
+            return retry;
         }
+        if result.is_ok() {
+            self.backoff.remove(&peer);
+            return false;
+        }
+        let (fails, next) = self.backoff.entry(peer).or_insert((0, started));
+        *fails += 1;
+        // Give a stalled greeting one prompt retry, then back off normally.
+        if retry && *fails == 1 {
+            return true;
+        }
+        *next = started + redial_after(*fails);
+        false
     }
 
     /// A network change or unblock: everyone may be reachable again.
@@ -316,13 +340,51 @@ impl Contact {
     }
 }
 
+struct PendingHello {
+    conn: Connection,
+    deferred: bool,
+}
+
+#[derive(Default)]
+struct Links {
+    active: HashMap<EndpointId, (Presence, bool)>,
+    /// PeerDrop finishes outstanding offers when we drop a timed-out session.
+    /// A new outgoing Hello would close it on the peer before they finish.
+    draining: HashMap<EndpointId, Connection>,
+    /// The lower id has sent Hello on this session. Don't publish the
+    /// crossing dial as online while this one can still displace it.
+    preferred_hellos: HashMap<EndpointId, PendingHello>,
+}
+
+impl Links {
+    fn draining(&self, peer: EndpointId) -> bool {
+        self.draining
+            .get(&peer)
+            .is_some_and(|conn| conn.close_reason().is_none())
+    }
+
+    fn live(&self, peer: EndpointId) -> bool {
+        self.active
+            .get(&peer)
+            .is_some_and(|(p, _)| p.conn().close_reason().is_none())
+    }
+
+    // A closed Hello can be waiting for its task to resume and clean up.
+    fn preferred_hello(&self, peer: EndpointId) -> Option<&Connection> {
+        self.preferred_hellos
+            .get(&peer)
+            .map(|hello| &hello.conn)
+            .filter(|conn| conn.close_reason().is_none())
+    }
+}
+
 pub(crate) struct Contacts {
     storage: Arc<dyn Storage>,
     events: EventBus,
     list: Mutex<Vec<Contact>>,
     /// The live presence link to each online contact, each with whether it
     /// is the one both sides keep (see `connected`).
-    links: Mutex<HashMap<EndpointId, (Presence, bool)>>,
+    links: Mutex<Links>,
     /// Wakes presence to dial contacts now (start-up, network change).
     wake: Arc<Notify>,
     /// Wakes presence to redial a contact whose link just closed, keeping the
@@ -343,7 +405,7 @@ impl Contacts {
             storage,
             events,
             list: Mutex::new(list),
-            links: Mutex::new(HashMap::new()),
+            links: Mutex::default(),
             wake: Arc::new(Notify::new()),
             redial: Arc::new(Notify::new()),
             redials: Mutex::default(),
@@ -492,6 +554,7 @@ impl Contacts {
 
     pub(crate) fn presence(&self, peer: EndpointId) -> Option<Presence> {
         lock(&self.links)
+            .active
             .get(&peer)
             .map(|(p, _)| p)
             .filter(|p| p.conn().close_reason().is_none())
@@ -514,7 +577,17 @@ impl Contacts {
         let linked = {
             let mut links = lock(&self.links);
             let conn = presence.conn();
-            let old = links.get(&peer).map(|(old, old_preferred)| OldLink {
+            if conn.close_reason().is_some() {
+                return Linked::Lost;
+            }
+            if links
+                .preferred_hello(peer)
+                .is_some_and(|pending| pending.stable_id() != conn.stable_id())
+            {
+                conn.close(0u32.into(), b"duplicate");
+                return Linked::Lost;
+            }
+            let old = links.active.get(&peer).map(|(old, old_preferred)| OldLink {
                 same: old.conn().stable_id() == conn.stable_id(),
                 live: old.conn().close_reason().is_none(),
                 duplicate: closed_as_duplicate(old.conn()),
@@ -525,7 +598,7 @@ impl Contacts {
                 Linked::Same => {}
                 Linked::Lost => conn.close(0u32.into(), b"duplicate"),
                 Linked::Replaced | Linked::Online => {
-                    if let Some((old, _)) = links.insert(peer, (presence, preferred))
+                    if let Some((old, _)) = links.active.insert(peer, (presence, preferred))
                         && old.conn().close_reason().is_none()
                     {
                         old.conn().close(0u32.into(), b"duplicate");
@@ -547,9 +620,9 @@ impl Contacts {
     fn disconnected(&self, peer: EndpointId, conn: &Connection) {
         {
             let mut links = lock(&self.links);
-            match links.get(&peer) {
+            match links.active.get(&peer) {
                 Some((current, _)) if current.conn().stable_id() == conn.stable_id() => {
-                    links.remove(&peer);
+                    links.active.remove(&peer);
                 }
                 _ => return,
             }
@@ -563,8 +636,8 @@ impl Contacts {
         self.redial.notify_one();
     }
 
-    /// Wakes presence after [`CROSSED_REDIAL`], once the dial that met a
-    /// duplicate close has ended.
+    /// Give a crossed dial or failed greeting time to finish before
+    /// waking presence for another attempt.
     fn redial_soon(&self) {
         let redial = self.redial.clone();
         n0_future::task::spawn(async move {
@@ -576,6 +649,7 @@ impl Contacts {
     /// Every live presence link, one per online contact.
     pub(crate) fn live_links(&self) -> Vec<Presence> {
         lock(&self.links)
+            .active
             .values()
             .map(|(p, _)| p.clone())
             .filter(|p| p.conn().close_reason().is_none())
@@ -584,7 +658,7 @@ impl Contacts {
 
     /// Closes the live connection to `peer` (block, forget).
     pub(crate) fn drop_link(&self, peer: EndpointId) {
-        if let Some((presence, _)) = lock(&self.links).remove(&peer) {
+        if let Some((presence, _)) = lock(&self.links).active.remove(&peer) {
             presence.conn().close(0u32.into(), b"blocked");
         }
     }
@@ -668,6 +742,11 @@ fn take_profile(c: &mut Contact, profile: Profile) {
 #[derive(Clone)]
 pub(crate) struct Presence(Connection, peerdrop::v2::Persistent);
 
+#[cfg(test)]
+tokio::task_local! {
+    static HOLD_REPLY: ();
+}
+
 impl Presence {
     pub(crate) fn conn(&self) -> &Connection {
         &self.0
@@ -683,6 +762,10 @@ impl Presence {
         let body = crate::waft_profile::body(Some(profile));
         let answer = self.1.extension(crate::waft_profile::X_WAFT_PROFILE, body);
         let answer = answer.await.map_err(CoreError::network)?;
+        #[cfg(test)]
+        if HOLD_REPLY.try_with(|_| ()).is_ok() {
+            std::future::pending::<()>().await;
+        }
         Ok(answer.and_then(crate::waft_profile::profile))
     }
 }
@@ -988,33 +1071,122 @@ impl Inner {
         });
     }
 
-    /// Dials `peer` for presence over PeerDrop v2.
-    async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
-        let (conn, session) = match self.waft_session(peer.into(), true).await {
+    async fn run_dial(self: &Arc<Self>, peer: EndpointId, generation: u64, started: Instant) {
+        let result = self.dial(peer).await;
+        let retry = lock(&self.contacts.redials).finish(peer, generation, result, started);
+        if retry && !lock(&self.contacts.links).draining(peer) {
+            self.contacts.redial_soon();
+        }
+    }
+
+    /// One deadline covers connecting, opening the PeerDrop session, opening
+    /// and writing the Hello stream, and waiting for the peer's reply.
+    async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<(), DialFailure> {
+        let mut deadline = std::pin::pin!(sleep(DIAL_TIMEOUT));
+        let opened = tokio::select! {
+            biased;
+            () = &mut deadline => return Err(DialFailure::Retry),
+            opened = self.waft_session(peer.into(), true) => opened,
+        };
+        let (conn, session) = match opened {
             Ok(Some(pair)) => pair,
-            Ok(None) => return Err(CoreError::network("offline")),
             Err(e) if is_older_waft(&e) => {
                 self.mark_older_contact(peer);
-                return Err(e);
+                return Err(DialFailure::Failed);
             }
-            Err(e) => return Err(e),
+            _ => return Err(DialFailure::Failed),
         };
-        let presence = Presence(conn, session);
+
+        // A transfer may already use the link that got through first.
+        let preferred = self.node.endpoint.id().as_bytes() < peer.as_bytes();
+        {
+            let mut links = lock(&self.contacts.links);
+            if links.live(peer) || links.draining(peer) {
+                return Ok(());
+            }
+            if let Some(hello) = links.preferred_hellos.get_mut(&peer)
+                && hello.conn.close_reason().is_none()
+            {
+                hello.deferred = true;
+                return Ok(());
+            }
+            if preferred {
+                links.preferred_hellos.insert(
+                    peer,
+                    PendingHello {
+                        conn: conn.clone(),
+                        deferred: false,
+                    },
+                );
+            }
+        }
+
+        let presence = Presence(conn.clone(), session);
         let sent = self.contact_profile();
-        let reply = presence.hello(&sent).await;
-        // Still holding the old link, the peer closed this one: not a failed
-        // dial, so no backoff; presence dials again in a moment (#423).
-        if closed_as_duplicate(presence.conn()) {
+        // The peer can already be sending on this session when we wake.
+        // Take a ready reply even if the deadline has passed too.
+        let reply = tokio::select! {
+            biased;
+            reply = presence.hello(&sent) => Some(reply),
+            () = &mut deadline => None,
+        };
+        let timed_out = reply.is_none();
+        let duplicate = closed_as_duplicate(&conn);
+        if !duplicate && let Some(Ok(Some(profile))) = reply {
+            self.keep_link(peer, presence, profile, true, Some(sent));
+        }
+
+        let mut links = lock(&self.contacts.links);
+        let mut retry = timed_out;
+        if preferred {
+            // A redial may already have taken this closed greeting's place.
+            let Some(hello) = links
+                .preferred_hellos
+                .get(&peer)
+                .filter(|hello| hello.conn.stable_id() == conn.stable_id())
+            else {
+                return Ok(());
+            };
+            retry |= hello.deferred;
+            links.preferred_hellos.remove(&peer);
+        }
+        if links.live(peer) {
+            return Ok(());
+        }
+        if timed_out && conn.close_reason().is_none() {
+            links.draining.insert(peer, conn.clone());
+            self.redial_after_close(peer, conn);
+        }
+        // The peer hadn't seen the old link close. Don't count a duplicate
+        // as a failed dial or make it wait out a backoff (#423).
+        if duplicate {
             self.contacts.redial_soon();
             return Ok(());
         }
-        match reply? {
-            Some(profile) => {
-                self.keep_link(peer, presence, profile, true, Some(sent));
-                Ok(())
+        Err(if retry {
+            DialFailure::Retry
+        } else {
+            DialFailure::Failed
+        })
+    }
+
+    /// Dropping the session lets PeerDrop finish its transfers. A reverse
+    /// dial can still get through while we wait for the last one.
+    fn redial_after_close(self: &Arc<Self>, peer: EndpointId, conn: Connection) {
+        let inner = Arc::downgrade(self);
+        n0_future::task::spawn(async move {
+            conn.closed().await;
+            let Some(inner) = inner.upgrade() else { return };
+            let mut links = lock(&inner.contacts.links);
+            if links
+                .draining
+                .get(&peer)
+                .is_some_and(|old| old.stable_id() == conn.stable_id())
+            {
+                links.draining.remove(&peer);
+                inner.contacts.redial_soon();
             }
-            None => Err(CoreError::network("refused")),
-        }
+        });
     }
 
     /// A PeerDrop v2 session with `addr` on which both sides list
@@ -1155,7 +1327,7 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
                     lock(&this.contacts.redials).backoff.remove(&peer);
                     continue;
                 }
-                if contact.blocked {
+                if contact.blocked || lock(&this.contacts.links).draining(peer) {
                     continue;
                 }
                 let Some(generation) = lock(&this.contacts.redials).start(peer, Instant::now())
@@ -1164,8 +1336,7 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
                 };
                 let this = this.clone();
                 n0_future::task::spawn(async move {
-                    let ok = this.dial(peer).await.is_ok();
-                    lock(&this.contacts.redials).finish(peer, generation, ok, started);
+                    this.run_dial(peer, generation, started).await;
                 });
             }
         }
@@ -1182,6 +1353,7 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
 mod tests {
     use super::*;
     use crate::platform::MemoryStorage;
+    use crate::tests_network::Device;
 
     fn some_peer() -> EndpointId {
         iroh::SecretKey::generate().public()
@@ -1193,6 +1365,270 @@ mod tests {
         duplicate: false,
         preferred: true,
     };
+
+    /// A dial started while the contact was offline may get its session
+    /// after the other side's Hello. A send can already be using that link.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_dial_keeps_the_link_already_in_use() {
+        use crate::tests_network::pair;
+
+        let mut a = Device::start("Alpha").await;
+        let b = Device::start("Bravo").await;
+        pair(&mut a, &b).await;
+        let (left, right) = (&a.core.inner, &b.core.inner);
+        let (lower, higher) =
+            if left.node.endpoint.id().as_bytes() < right.node.endpoint.id().as_bytes() {
+                (left, right)
+            } else {
+                (right, left)
+            };
+        let peer = higher.node.endpoint.id();
+        let active = lower.contacts.link(peer).unwrap();
+        lower.dial(peer).await.unwrap();
+        assert_eq!(
+            lower.contacts.link(peer).unwrap().stable_id(),
+            active.stable_id()
+        );
+        assert!(active.close_reason().is_none());
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+
+    /// Let the test start the first dial on each side. Only a network
+    /// change lets the presence loop dial again.
+    async fn manual_dials(limit_streams: bool) -> (Device, Device) {
+        let mut a = Device::start("Alpha").await;
+        let mut b = Device::start("Bravo").await;
+        if a.core.inner.node.endpoint.id().as_bytes() > b.core.inner.node.endpoint.id().as_bytes() {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if limit_streams {
+            // PeerDrop's control stream takes the only slot. Hello can't
+            // open its extension stream, but a dial in reverse can.
+            let hook: net::EndpointHook = Arc::new(|builder, _| {
+                let config = iroh::endpoint::QuicTransportConfig::builder()
+                    .max_concurrent_bidi_streams(1u32.into())
+                    .build();
+                builder.transport_config(config)
+            });
+            b.core.shutdown().await;
+            b = net::ENDPOINT_HOOK.scope(hook, b.restart()).await;
+        }
+        for (side, other) in [(&a, &b), (&b, &a)] {
+            let contacts = &side.core.inner.contacts;
+            let peer = other.core.inner.node.endpoint.id();
+            lock(&contacts.redials).start(peer, Instant::now()).unwrap();
+            contacts.upsert(contact(&peer.to_string())).unwrap();
+        }
+        (a, b)
+    }
+
+    /// Stop polling just after the outgoing greeting claims its connection.
+    async fn pause_at_hello(
+        mut dial: std::pin::Pin<&mut impl Future>,
+        lower: &Inner,
+        peer: EndpointId,
+    ) -> Connection {
+        std::future::poll_fn(|cx| {
+            assert!(dial.as_mut().poll(cx).is_pending());
+            lock(&lower.contacts.links)
+                .preferred_hello(peer)
+                .cloned()
+                .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_deferred_dial_reconnects_when_the_first_hello_closes() {
+        let (a, b) = manual_dials(false).await;
+        let (lower, higher) = (&a.core.inner, &b.core.inner);
+        let peer = higher.node.endpoint.id();
+        let generation = lock(&lower.contacts.redials).dialing[&peer];
+        let mut first = std::pin::pin!(lower.run_dial(peer, generation, Instant::now()));
+        let conn = pause_at_hello(first.as_mut(), lower, peer).await;
+
+        // Let the normal presence loop finish its fresh dial while the
+        // first task is paused. It must still own the live reservation.
+        lower.contacts.wake();
+        a.until(|_| !lock(&lower.contacts.redials).dialing.contains_key(&peer))
+            .await;
+        assert!(lower.contacts.link(peer).is_none());
+        assert!(conn.close_reason().is_none());
+        conn.close(0u32.into(), b"network changed");
+        first.await;
+        timeout(
+            Duration::from_secs(5),
+            a.until(|_| lower.contacts.link(peer).is_some()),
+        )
+        .await
+        .expect("the deferred dial should run before the next presence tick");
+        assert!(higher.contacts.link(lower.node.endpoint.id()).is_some());
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_stalled_hello_releases_the_link_for_a_reverse_dial() {
+        let (a, b) = manual_dials(true).await;
+        let (lower, higher) = (&a.core.inner, &b.core.inner);
+        let peer = higher.node.endpoint.id();
+        let mut first = std::pin::pin!(lower.dial(peer));
+        pause_at_hello(first.as_mut(), lower, peer).await;
+
+        tokio::time::pause();
+        tokio::time::advance(DIAL_TIMEOUT + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        let result = timeout(Duration::from_secs(2), first)
+            .await
+            .expect("the whole greeting must have a deadline");
+        assert_eq!(result, Err(DialFailure::Retry));
+        assert!(
+            !lock(&lower.contacts.links)
+                .preferred_hellos
+                .contains_key(&peer)
+        );
+        higher.dial(lower.node.endpoint.id()).await.unwrap();
+        assert!(lower.contacts.link(peer).is_some());
+        assert!(higher.contacts.link(lower.node.endpoint.id()).is_some());
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+
+    /// Stop polling a dial as soon as it reserves its Hello. The session
+    /// can close while the task is still waiting to run again.
+    #[tokio::test]
+    async fn a_closed_hello_does_not_block_a_redial_or_lose_its_replacement() {
+        use std::task::Poll;
+
+        let (a, b) = manual_dials(false).await;
+        let (lower, higher) = (&a.core.inner, &b.core.inner);
+        let peer = higher.node.endpoint.id();
+        let pending = || {
+            lock(&lower.contacts.links)
+                .preferred_hellos
+                .get(&peer)
+                .map(|hello| hello.conn.clone())
+        };
+        let mut old = std::pin::pin!(lower.dial(peer));
+        let closed = pause_at_hello(old.as_mut(), lower, peer).await;
+        closed.close(0u32.into(), b"network changed");
+        closed.closed().await;
+
+        lower.contacts.wake();
+        lock(&lower.contacts.redials)
+            .start(peer, Instant::now())
+            .unwrap();
+        let mut fresh = std::pin::pin!(lower.dial(peer));
+        let replacement = std::future::poll_fn(|cx| {
+            if fresh.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            match pending() {
+                Some(conn) if conn.stable_id() != closed.stable_id() => Poll::Ready(Some(conn)),
+                _ => Poll::Pending,
+            }
+        })
+        .await;
+
+        // A crossing greeting arrives before the old task cleans up.
+        let (conn, session) = lower
+            .waft_session(peer.into(), true)
+            .await
+            .unwrap()
+            .unwrap();
+        lower.contacts.connected(
+            peer,
+            Presence(conn, session),
+            higher.contact_profile(),
+            false,
+        );
+        let _ = old.await;
+        if let Some(replacement) = replacement {
+            assert_eq!(pending().unwrap().stable_id(), replacement.stable_id());
+            fresh.await.unwrap();
+        }
+        assert!(
+            lower.contacts.link(peer).is_some(),
+            "both fresh greetings lost"
+        );
+        assert!(pending().is_none());
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_offer_survives_the_greeting_deadline() {
+        offer_at_deadline(false).await;
+    }
+
+    #[tokio::test]
+    async fn an_offer_survives_a_late_greeting_reply() {
+        offer_at_deadline(true).await;
+    }
+
+    async fn offer_at_deadline(late: bool) {
+        use crate::transfer::{Recipient, TransferOutcome};
+        use std::task::Poll;
+
+        let (mut sender, mut receiver) = manual_dials(false).await;
+        let higher = receiver.core.inner.clone();
+        let peer = sender.core.inner.node.endpoint.id();
+        let me = higher.node.endpoint.id();
+
+        // The sender can offer a file as soon as it gets the first Hello.
+        // Hold the receiver at the reply until its deadline passes.
+        let generation = lock(&higher.contacts.redials).dialing[&peer];
+        let mut first = std::pin::pin!(higher.run_dial(peer, generation, Instant::now()));
+        std::future::poll_fn(|cx| {
+            if sender.core.inner.contacts.link(me).is_some() {
+                return Poll::Ready(());
+            }
+            assert!(first.as_mut().poll(cx).is_pending());
+            Poll::Pending
+        })
+        .await;
+        let sent = sender
+            .core
+            .send(
+                vec![sender.file("late.txt", b"late")],
+                vec![Recipient::Contact { id: receiver.id() }],
+            )
+            .await
+            .unwrap();
+        let offer = receiver.offered().await;
+        tokio::time::pause();
+        tokio::time::advance(DIAL_TIMEOUT + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        if late {
+            HOLD_REPLY.scope((), first).await;
+            // The peer is still sending on the old session when the
+            // network changes. Even a fresh dial must leave it alone.
+            higher.contacts.wake();
+            let generation = lock(&higher.contacts.redials)
+                .start(peer, Instant::now())
+                .unwrap();
+            higher.run_dial(peer, generation, Instant::now()).await;
+            assert!(higher.contacts.link(peer).is_none());
+        } else {
+            first.await;
+            assert!(higher.contacts.link(peer).is_some());
+        }
+        receiver.core.respond_to_offer(&offer.id, true).unwrap();
+        assert_eq!(
+            receiver.finished(&offer.id).await,
+            TransferOutcome::Completed
+        );
+        assert_eq!(
+            sender.finished(&sent.transfer.unwrap()).await,
+            TransferOutcome::Completed
+        );
+        receiver
+            .until(|_| higher.contacts.link(peer).is_some())
+            .await;
+        sender.core.shutdown().await;
+        receiver.core.shutdown().await;
+    }
 
     /// Of two live links to one contact, both sides keep the one the lower
     /// device id dialed; a newer link of the same kind replaces the old one.
@@ -1240,6 +1676,17 @@ mod tests {
         assert!(!greets(Some(OLD), false), "loses to a live link");
     }
 
+    #[test]
+    fn a_stalled_dial_gets_one_prompt_retry_before_backoff() {
+        let (mut r, peer, now) = (Redials::default(), some_peer(), Instant::now());
+        let first = r.start(peer, now).unwrap();
+        assert!(r.finish(peer, first, Err(DialFailure::Retry), now));
+        let next = now + CROSSED_REDIAL;
+        let second = r.start(peer, next).unwrap();
+        assert!(!r.finish(peer, second, Err(DialFailure::Retry), next));
+        assert!(r.start(peer, next + CROSSED_REDIAL).is_none());
+    }
+
     /// A dial still out on the old network when it changes can't make the
     /// contact wait out a backoff, and doesn't hold up a fresh dial.
     #[test]
@@ -1249,13 +1696,13 @@ mod tests {
         assert_eq!(r.start(peer, now), None, "one dial at a time per network");
         r.wake();
         let fresh = r.start(peer, now).expect("the new network dials at once");
-        r.finish(peer, stale, false, now);
+        r.finish(peer, stale, Err(DialFailure::Failed), now);
         assert!(
             !r.backoff.contains_key(&peer),
             "the stale failure is ignored"
         );
         assert_eq!(r.start(peer, now), None, "the fresh dial is still out");
-        r.finish(peer, fresh, false, now);
+        r.finish(peer, fresh, Err(DialFailure::Failed), now);
         assert!(r.start(peer, now).is_none(), "a fresh failure waits");
     }
 
@@ -1265,11 +1712,11 @@ mod tests {
     fn mdns_cuts_a_wait_short_at_most_every_few_seconds() {
         let (mut r, peer, now) = (Redials::default(), some_peer(), Instant::now());
         let dial = r.start(peer, now).unwrap();
-        r.finish(peer, dial, false, now);
+        r.finish(peer, dial, Err(DialFailure::Failed), now);
         assert!(r.start(peer, now).is_none());
         assert!(r.heard(peer, now));
         let dial = r.start(peer, now).expect("heard: dials now");
-        r.finish(peer, dial, false, now);
+        r.finish(peer, dial, Err(DialFailure::Failed), now);
         let soon = now + HEARD_EVERY / 2;
         assert!(!r.heard(peer, soon), "heard again too soon");
         assert!(r.start(peer, soon).is_none(), "still waits");
