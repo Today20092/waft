@@ -989,6 +989,7 @@ impl Host for Serving {
                 let (inner, peer, kind) = (self.inner.clone(), peer.to_owned(), kind.to_owned());
                 return Box::pin(async move { inner.on_x_hold(&peer, &kind, body).await });
             }
+            waft::X_WAFT_ATTEMPT => lock(&self.told).attempt(&self.inner, peer, &body),
             kind => (lock(&self.told).hear(kind, &body)).map(|()| serde_json::Map::new()),
         };
         Box::pin(async move { answer })
@@ -1061,8 +1062,14 @@ impl Host for Serving {
         receiving.insert(offer.delivery_id.clone(), Arc::downgrade(&ended));
         drop(receiving);
         let mut told = lock(&self.told);
+        let (attempt, plain) = told
+            .attempts
+            .remove(&offer.delivery_id)
+            .map(|(attempt, plain)| (Some(attempt), plain))
+            .unwrap_or_default();
         let heard = Heard {
-            attempt: told.attempts.remove(&offer.delivery_id),
+            attempt,
+            plain,
             texts: (told.texts.remove(&offer.delivery_id)).unwrap_or_default(),
             folder: told.folders.remove(&offer.delivery_id),
             told: self.told.clone(),
@@ -1136,6 +1143,7 @@ fn is_custom_transport(conn: &Connection) -> bool {
 struct Heard {
     /// An offer with its own standby, distinct from a previous attempt.
     attempt: Option<String>,
+    plain: Option<iroh_blobs::Hash>,
     /// The words of its texts, by item id.
     texts: HashMap<String, String>,
     /// The Drop folder it comes from, by its sender's word.
@@ -1266,7 +1274,11 @@ impl Inner {
         };
         let direct = contact.as_ref().filter(|_| offer.token.is_none()).map(|c| {
             let scope = crate::transfer::held_receive::scope(c, &self.node.device_id());
-            let key = format!("same {scope} {}", offer.delivery_id);
+            let key = crate::transfer::held_receive::delivery_key(
+                &scope,
+                &offer.delivery_id,
+                heard.plain,
+            );
             (scope, self.held_receives.mark(&key))
         });
         let id = &receive.id.clone();

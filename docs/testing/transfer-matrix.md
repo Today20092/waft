@@ -177,10 +177,25 @@ unverified. In two 1 MiB browser tests we closed the receiver after the filename
 A fresh session fetched the whole file each time. After **Stop sharing**, a new receiver
 reported failure and downloaded nothing.
 
-**Follow-up.** Repeat the paired offer on a build containing #708 and #713. Check the
-first prompt, handoff and both History rows. Repeat the notification checklist with the
-phone locked and after Android kills the process. The hotspot (#250) and VPN comparisons
-remain open. These results do not identify a network cause.
+**Paired retest on 2026-12-21 ([#631](https://github.com/Today20092/waft/issues/631)).**
+Used a separate Waft Dev debug install on the Galaxy S25 Ultra with notifications and
+local network access enabled. Both sides used `eea578e` plus the #707 fix in progress,
+including #708 and #713. A temporary Mac harness ran Waft cores for the sender,
+its holder and the phone's second device. It exercised the core without the Mac UI.
+
+- Sent three distinct 256 KiB files to the two-device contact. Accepted once on
+  Android in the foreground, through a notification after going Home, and after
+  restarting Waft Dev and waiting for presence. The alert opened the right file.
+- All three SHA-256 hashes matched. The sender completed each send with an empty
+  Outbox. The other device withdrew its prompt. The phone showed one Done row per
+  file, with no Cancelled row for the same send. The holder still listed one copy
+  at the first two completions. We did not time its cleanup.
+- The first restart trial timed out with the harness's in-process address lookup
+  and disabled external relays. The repeat used normal network lookup and relays
+  with fresh pairings. It passed. This does not isolate the cause of the timeout.
+
+**Follow-up.** Repeat the notification checklist with the phone locked and after
+Android kills the process. The hotspot (#250) and VPN comparisons remain open.
 
 Separately, 79 core tests matching `interrupted`, `restart` or `notif` passed on the Mac
 at `774f2e1` (PeerDrop `867a37e7`). Those tests include loopback transfers. The phone
