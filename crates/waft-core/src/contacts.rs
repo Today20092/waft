@@ -348,12 +348,21 @@ struct PendingHello {
 #[derive(Default)]
 struct Links {
     active: HashMap<EndpointId, (Presence, bool)>,
+    /// PeerDrop finishes outstanding offers when we drop a timed-out session.
+    /// A new outgoing Hello would close it on the peer before they finish.
+    draining: HashMap<EndpointId, Connection>,
     /// The lower id has sent Hello on this session. Don't publish the
     /// crossing dial as online while this one can still displace it.
     preferred_hellos: HashMap<EndpointId, PendingHello>,
 }
 
 impl Links {
+    fn draining(&self, peer: EndpointId) -> bool {
+        self.draining
+            .get(&peer)
+            .is_some_and(|conn| conn.close_reason().is_none())
+    }
+
     fn live(&self, peer: EndpointId) -> bool {
         self.active
             .get(&peer)
@@ -733,6 +742,11 @@ fn take_profile(c: &mut Contact, profile: Profile) {
 #[derive(Clone)]
 pub(crate) struct Presence(Connection, peerdrop::v2::Persistent);
 
+#[cfg(test)]
+tokio::task_local! {
+    static HOLD_REPLY: ();
+}
+
 impl Presence {
     pub(crate) fn conn(&self) -> &Connection {
         &self.0
@@ -748,6 +762,10 @@ impl Presence {
         let body = crate::waft_profile::body(Some(profile));
         let answer = self.1.extension(crate::waft_profile::X_WAFT_PROFILE, body);
         let answer = answer.await.map_err(CoreError::network)?;
+        #[cfg(test)]
+        if HOLD_REPLY.try_with(|_| ()).is_ok() {
+            std::future::pending::<()>().await;
+        }
         Ok(answer.and_then(crate::waft_profile::profile))
     }
 }
@@ -1055,7 +1073,8 @@ impl Inner {
 
     async fn run_dial(self: &Arc<Self>, peer: EndpointId, generation: u64, started: Instant) {
         let result = self.dial(peer).await;
-        if lock(&self.contacts.redials).finish(peer, generation, result, started) {
+        let retry = lock(&self.contacts.redials).finish(peer, generation, result, started);
+        if retry && !lock(&self.contacts.links).draining(peer) {
             self.contacts.redial_soon();
         }
     }
@@ -1082,7 +1101,7 @@ impl Inner {
         let preferred = self.node.endpoint.id().as_bytes() < peer.as_bytes();
         {
             let mut links = lock(&self.contacts.links);
-            if links.live(peer) {
+            if links.live(peer) || links.draining(peer) {
                 return Ok(());
             }
             if let Some(hello) = links.preferred_hellos.get_mut(&peer)
@@ -1104,10 +1123,12 @@ impl Inner {
 
         let presence = Presence(conn.clone(), session);
         let sent = self.contact_profile();
+        // The peer can already be sending on this session when we wake.
+        // Take a ready reply even if the deadline has passed too.
         let reply = tokio::select! {
             biased;
-            () = &mut deadline => None,
             reply = presence.hello(&sent) => Some(reply),
+            () = &mut deadline => None,
         };
         let timed_out = reply.is_none();
         let duplicate = closed_as_duplicate(&conn);
@@ -1132,6 +1153,10 @@ impl Inner {
         if links.live(peer) {
             return Ok(());
         }
+        if timed_out && conn.close_reason().is_none() {
+            links.draining.insert(peer, conn.clone());
+            self.redial_after_close(peer, conn);
+        }
         // The peer hadn't seen the old link close. Don't count a duplicate
         // as a failed dial or make it wait out a backoff (#423).
         if duplicate {
@@ -1143,6 +1168,25 @@ impl Inner {
         } else {
             DialFailure::Failed
         })
+    }
+
+    /// Dropping the session lets PeerDrop finish its transfers. A reverse
+    /// dial can still get through while we wait for the last one.
+    fn redial_after_close(self: &Arc<Self>, peer: EndpointId, conn: Connection) {
+        let inner = Arc::downgrade(self);
+        n0_future::task::spawn(async move {
+            conn.closed().await;
+            let Some(inner) = inner.upgrade() else { return };
+            let mut links = lock(&inner.contacts.links);
+            if links
+                .draining
+                .get(&peer)
+                .is_some_and(|old| old.stable_id() == conn.stable_id())
+            {
+                links.draining.remove(&peer);
+                inner.contacts.redial_soon();
+            }
+        });
     }
 
     /// A PeerDrop v2 session with `addr` on which both sides list
@@ -1283,7 +1327,7 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
                     lock(&this.contacts.redials).backoff.remove(&peer);
                     continue;
                 }
-                if contact.blocked {
+                if contact.blocked || lock(&this.contacts.links).draining(peer) {
                     continue;
                 }
                 let Some(generation) = lock(&this.contacts.redials).start(peer, Instant::now())
@@ -1511,6 +1555,79 @@ mod tests {
         assert!(pending().is_none());
         a.core.shutdown().await;
         b.core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_offer_survives_the_greeting_deadline() {
+        offer_at_deadline(false).await;
+    }
+
+    #[tokio::test]
+    async fn an_offer_survives_a_late_greeting_reply() {
+        offer_at_deadline(true).await;
+    }
+
+    async fn offer_at_deadline(late: bool) {
+        use crate::transfer::{Recipient, TransferOutcome};
+        use std::task::Poll;
+
+        let (mut sender, mut receiver) = manual_dials(false).await;
+        let higher = receiver.core.inner.clone();
+        let peer = sender.core.inner.node.endpoint.id();
+        let me = higher.node.endpoint.id();
+
+        // The sender can offer a file as soon as it gets the first Hello.
+        // Hold the receiver at the reply until its deadline passes.
+        let generation = lock(&higher.contacts.redials).dialing[&peer];
+        let mut first = std::pin::pin!(higher.run_dial(peer, generation, Instant::now()));
+        std::future::poll_fn(|cx| {
+            if sender.core.inner.contacts.link(me).is_some() {
+                return Poll::Ready(());
+            }
+            assert!(first.as_mut().poll(cx).is_pending());
+            Poll::Pending
+        })
+        .await;
+        let sent = sender
+            .core
+            .send(
+                vec![sender.file("late.txt", b"late")],
+                vec![Recipient::Contact { id: receiver.id() }],
+            )
+            .await
+            .unwrap();
+        let offer = receiver.offered().await;
+        tokio::time::pause();
+        tokio::time::advance(DIAL_TIMEOUT + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        if late {
+            HOLD_REPLY.scope((), first).await;
+            // The peer is still sending on the old session when the
+            // network changes. Even a fresh dial must leave it alone.
+            higher.contacts.wake();
+            let generation = lock(&higher.contacts.redials)
+                .start(peer, Instant::now())
+                .unwrap();
+            higher.run_dial(peer, generation, Instant::now()).await;
+            assert!(higher.contacts.link(peer).is_none());
+        } else {
+            first.await;
+            assert!(higher.contacts.link(peer).is_some());
+        }
+        receiver.core.respond_to_offer(&offer.id, true).unwrap();
+        assert_eq!(
+            receiver.finished(&offer.id).await,
+            TransferOutcome::Completed
+        );
+        assert_eq!(
+            sender.finished(&sent.transfer.unwrap()).await,
+            TransferOutcome::Completed
+        );
+        receiver
+            .until(|_| higher.contacts.link(peer).is_some())
+            .await;
+        sender.core.shutdown().await;
+        receiver.core.shutdown().await;
     }
 
     /// Of two live links to one contact, both sides keep the one the lower
