@@ -119,7 +119,7 @@ impl Retiring {
     pub(crate) async fn finish(self) {
         let loose = self.take_loose();
         if !loose.is_empty() {
-            delete(&self.blobs, loose).await;
+            let _ = delete(&self.blobs, loose).await;
         }
     }
 
@@ -151,7 +151,9 @@ impl Drop for Retiring {
             return;
         }
         let blobs = self.blobs.clone();
-        n0_future::task::spawn(async move { delete(&blobs, loose).await });
+        n0_future::task::spawn(async move {
+            let _ = delete(&blobs, loose).await;
+        });
     }
 }
 
@@ -222,7 +224,7 @@ impl Drop for Lease {
         }
         let blobs = self.blobs.clone();
         n0_future::task::spawn(async move {
-            delete(&blobs, gone.iter().map(|(hash, _)| *hash).collect()).await;
+            let _ = delete(&blobs, gone.iter().map(|(hash, _)| *hash).collect()).await;
             // Descriptors close only once no entry reads them.
             drop(gone);
         });
@@ -230,13 +232,16 @@ impl Drop for Lease {
 }
 
 /// Removes entries now, whatever tags protect them.
-pub(super) async fn delete(blobs: &Blobs, hashes: Vec<Hash>) {
+pub(super) async fn delete(blobs: &Blobs, hashes: Vec<Hash>) -> Result<()> {
     let options = iroh_blobs::api::proto::BlobDeleteRequest {
         hashes,
         force: true,
     };
-    // Best effort: GC still removes whatever this misses.
-    let _ = blobs.blobs().delete_with_opts(options).await;
+    blobs
+        .blobs()
+        .delete_with_opts(options)
+        .await
+        .map_err(CoreError::storage)
 }
 
 /// A file's length and last change, if it is there.

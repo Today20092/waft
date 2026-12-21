@@ -21,9 +21,7 @@ use iroh_blobs::api::Store;
 use iroh_blobs::provider::events::EventSender;
 use iroh_blobs::store::GcConfig;
 
-#[cfg(not(target_family = "wasm"))]
-use crate::error::CoreError;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 
 mod lease;
 
@@ -197,7 +195,7 @@ impl Blobs {
     /// Reads `hashes` in the inbox back whole and lets go of those whose bytes
     /// are not what was sent: the disk may have changed what an earlier try
     /// stored, which the store takes on trust (#590). Whether all were sound.
-    pub(crate) async fn drop_damaged(&self, hashes: Vec<Hash>) -> bool {
+    pub(crate) async fn drop_damaged(&self, hashes: Vec<Hash>) -> Result<bool> {
         use iroh_blobs::protocol::ChunkRanges;
         use n0_future::StreamExt;
         let mut damaged = Vec::new();
@@ -216,9 +214,13 @@ impl Blobs {
         let sound = damaged.is_empty();
         if !sound {
             log::warn!("{} kept files were damaged; fetching again", damaged.len());
-            lease::delete(self.inbox(), damaged).await;
+            lease::delete(self.inbox(), damaged).await?;
+            // The store answers the delete inside a write transaction. It
+            // removes the files at commit. Finish that transaction before
+            // the next fetch opens the same data and outboard paths.
+            self.inbox().sync_db().await.map_err(CoreError::storage)?;
         }
-        sound
+        Ok(sound)
     }
 
     /// A download of `root` into the inbox, to keep through restarts.
@@ -336,6 +338,30 @@ mod tests {
 
     async fn add(store: &Store, body: Vec<u8>) -> TempTag {
         store.add_bytes(body).temp_tag().await.unwrap()
+    }
+
+    /// The receiver can start writing the same hash again as soon as
+    /// drop_damaged returns. Its old file must be gone by then.
+    #[tokio::test]
+    async fn a_damaged_file_is_removed_before_its_replacement_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = Blobs::open(Some(dir.path().to_owned()), None)
+            .await
+            .unwrap();
+        let bytes = vec![7; 1024 * 1024];
+        let tag = add(blobs.inbox(), bytes.clone()).await;
+        let hash = tag.hash();
+        let file = dir
+            .path()
+            .join("inbox/data")
+            .join(format!("{}.data", hash.to_hex()));
+        std::fs::write(&file, vec![0; bytes.len()]).unwrap();
+        assert!(!blobs.drop_damaged(vec![hash]).await.unwrap());
+        assert!(!file.try_exists().unwrap(), "damaged file still on disk");
+        let replacement = add(blobs.inbox(), bytes.clone()).await;
+        assert_eq!(replacement.hash(), hash);
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+        blobs.shutdown().await;
     }
 
     /// A collection of one file in `store`; the file's tag is dropped.
