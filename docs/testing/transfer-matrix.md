@@ -56,7 +56,7 @@ The Windows ↔ browser rows below stay manual: they need the Core harness or th
 
 ## Phone notifications (#685)
 
-**Not run on a phone.** Record the model, OS, build, channel settings and whether the app was visible, backgrounded or killed. Use a second device. Start with All transfers. Repeat the shared rows on iPhone within the background time iOS grants Waft. Use the regular Android package for push and APK updates because Waft Dev has neither.
+**Partial Android coverage.** See [the Mac and Android run](#mac-and-android) for the two notification taps checked on 0.16.0. The full checklist below still needs a run on the newer build. Record the model, OS, build, channel settings and whether the app was visible, backgrounded or killed. Use a second device. Start with All transfers. Repeat the shared rows on iPhone within the background time iOS grants Waft. Use the regular Android package for push and APK updates because Waft Dev has neither.
 
 | Case                           | Check on the device                                                                                                                                                                                                                                                                                                                                                                           |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -154,6 +154,37 @@ named the file and contact. It stayed Unconfirmed while the receiver was saving.
 was empty. Once the receiver reported failure, the same row offered Retry failed.
 The test harness timed out during that retry. Repeated with 64 MiB, killed after 4.5 MiB,
 then chose Retry failed. The original row changed to Sent and one file matched by SHA-256.
+
+### Mac and Android
+
+On 2026-12-21, a Galaxy S25 Ultra (Android 17) and a Mac both ran the installed Waft
+0.16.0. Android had verified the usewaft.app links and allowed notifications. We left
+network settings unchanged. We compared SHA-256 hashes for every file reported as a match.
+
+| Check                               | Result                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Open a share on Android             | One live browser link opened the expected Receive screen 30/30 times via ADB, ten each from a cold start, the background and the foreground. Each appeared within 1.5 s. A separate 64 KiB download matched. Tapping inside a messaging app remains untested.                                                                                                                                                                                        |
+| Android → Mac                       | A 64 MiB file matched with Waft in the background on Android. Tapping **Download served** opened the right share.                                                                                                                                                                                                                                                                                                                                    |
+| Mac → Android                       | Force-stopped Waft mid-receive. No final file appeared in Downloads. Reopened the link, tapped **Receive** and returned Home. The 64 MiB file finished in the background and matched. We did not measure whether the retry reused any bytes.                                                                                                                                                                                                         |
+| Folder both ways                    | Sent a folder from the Mac and picked it on Android to send back. Both files (32 KiB and 512 KiB) matched on each leg.                                                                                                                                                                                                                                                                                                                               |
+| Android → Mac browsers              | Chromium downloaded the folder as a ZIP. Both extracted files matched. Safari reported “Network problem: the sender didn't answer” on the same live link ([#695](https://github.com/Today20092/waft/issues/695)).                                                                                                                                                                                                                                    |
+| Paired send to a two-device contact | The phone appeared online. The Mac waited for acceptance, queued the 256 KiB file, then reported that the other computer was delivering it. After the prompt appeared on Android, we returned Home. Tapping the alert opened the right offer. We accepted once and found one matching file. Mac History showed Sent. Android showed Cancelled and then Done in separate rows a minute apart ([#631](https://github.com/Today20092/waft/issues/631)). |
+
+On the Mac, Chromium also fetched the same 64 KiB browser share before and after Safari
+failed. Both copies matched. A 64 MiB desktop share exceeded a 75 s Chromium test window.
+A repeat showed about 99 KB/s and the desktop logged relay throttling. Completion was
+unverified. In two 1 MiB browser tests we closed the receiver after the filename appeared.
+A fresh session fetched the whole file each time. After **Stop sharing**, a new receiver
+reported failure and downloaded nothing.
+
+**Follow-up.** Repeat the paired offer on a build containing #708 and #713. Check the
+first prompt, handoff and both History rows. Repeat the notification checklist with the
+phone locked and after Android kills the process. The hotspot (#250) and VPN comparisons
+remain open. These results do not identify a network cause.
+
+Separately, 79 core tests matching `interrupted`, `restart` or `notif` passed on the Mac
+at `774f2e1` (PeerDrop `867a37e7`). Those tests include loopback transfers. The phone
+still ran 0.16.0.
 
 ### Windows ↔ Android
 
