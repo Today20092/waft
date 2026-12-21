@@ -56,24 +56,29 @@ run() {
 # WAFT_DEVICE says otherwise, so a phone that happens to be attached is left alone.
 smoke() {
 	WAFT_DEVICE=${WAFT_DEVICE:-emulator-5554}
-	local pid now out
+	local pid start now out
 	out="$LOGS/smoke.txt"
 	install
 	adb logcat -b all -c || true
 	adb shell am force-stop "$PKG"
 	adb shell am start -W -n "$ACTIVITY"
 	pid=$(adb shell pidof "$PKG" | tr -d '\r' || true)
+	start=$pid
+	# pidof can list a second, short-lived process at launch (#719): keep only
+	# the PIDs that are still there, so one that goes away is no crash.
 	for _ in $(seq 10); do
 		sleep 3
 		now=$(adb shell pidof "$PKG" | tr -d '\r' || true)
-		if [ -z "$now" ] || [ "$now" != "$pid" ]; then break; fi
+		pid=$(for p in $pid; do case " $now " in *" $p "*) printf '%s ' "$p" ;; esac; done)
+		pid=${pid% }
+		if [ -z "$pid" ]; then break; fi
 	done
 	adb logcat -d -b main,system,crash > "$out"
 	shot "$LOGS/smoke.png" >/dev/null
 	# A restarted or dead process crashed; a panic in a background thread leaves it running.
-	if [ -z "$now" ] || [ "$now" != "$pid" ] || grep -q 'panic: panicked at' "$out"; then
+	if [ -z "$pid" ] || grep -q 'panic: panicked at' "$out"; then
 		{ grep -E 'FATAL EXCEPTION| E AndroidRuntime|panic: |Fatal signal' "$out" || true; } | tail -40 >&2
-		echo "$PKG did not stay up (pid '$pid', then '$now'). Full log: $out" >&2
+		echo "$PKG did not stay up (pid '$start', then '$now'). Full log: $out" >&2
 		exit 1
 	fi
 	echo "$PKG stayed up for 30 s (pid $pid). Screenshot: $LOGS/smoke.png"
