@@ -58,3 +58,45 @@ test('picking ends when the dialog closes, also without the cancel event', async
 		vi.restoreAllMocks()
 	}
 })
+
+test('a folder still arrives after a long Chrome upload confirmation', async () => {
+	vi.useFakeTimers()
+	try {
+		const { pickBrowserFiles } = await import('./browser-files')
+		const click = vi
+			.spyOn(HTMLInputElement.prototype, 'click')
+			.mockImplementation(() => {})
+		const picked = pickBrowserFiles(true)
+		const input = click.mock.instances[0] as HTMLInputElement
+
+		// Chrome on macOS returns focus before asking about the folder's files.
+		window.dispatchEvent(new Event('focus'))
+		await vi.advanceTimersByTimeAsync(5000)
+		const file = new File(['hello'], 'note.txt')
+		Object.defineProperty(file, 'webkitRelativePath', {
+			value: 'Trip/note.txt',
+		})
+		Object.defineProperty(input, 'files', { value: [file] })
+		input.dispatchEvent(new Event('change'))
+		await expect(picked).resolves.toMatchObject([
+			{ name: 'Trip', files: 1, size: 5 },
+		])
+	} finally {
+		vi.useRealTimers()
+		vi.restoreAllMocks()
+	}
+})
+
+test('cancelling the folder picker returns an empty selection', async () => {
+	try {
+		const { pickBrowserFiles } = await import('./browser-files')
+		vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (
+			this: HTMLInputElement
+		) {
+			this.dispatchEvent(new Event('cancel'))
+		})
+		await expect(pickBrowserFiles(true)).resolves.toEqual([])
+	} finally {
+		vi.restoreAllMocks()
+	}
+})
