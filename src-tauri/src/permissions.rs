@@ -88,10 +88,9 @@ pub async fn ask_permission(permission: Permission) -> Result<Permissions> {
     }
 }
 
-/// Notifications in macOS's own settings. Waft sends them through
-/// `tauri-plugin-notification`, which can't tell whether macOS shows them.
+/// Notifications in macOS's own settings, for those `notifications::mac` posts.
 #[cfg(target_os = "macos")]
-mod macos {
+pub(crate) mod macos {
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -109,11 +108,11 @@ mod macos {
 
     /// macOS answers at once; this only keeps a system that never does from
     /// holding up the screen.
-    const ANSWER_WAIT: Duration = Duration::from_secs(3);
+    pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
     /// Outside an app bundle (`pnpm tauri dev`) macOS keeps no such setting,
     /// and asking for the notification center crashes.
-    fn bundled() -> bool {
+    pub(crate) fn bundled() -> bool {
         let bundle = NSBundle::mainBundle();
         bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")
     }
@@ -130,7 +129,7 @@ mod macos {
         (send, rx)
     }
 
-    pub async fn notifications() -> Access {
+    pub(crate) async fn notifications() -> Access {
         if !bundled() {
             return Access::Granted;
         }
