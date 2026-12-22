@@ -194,9 +194,13 @@ impl Platform for AppPlatform {
         self.notifier.show(notification);
     }
 
-    /// The notification plugin can't take a shown one away there.
+    /// The notification plugin, which Windows and an unbundled Mac build use,
+    /// can't take a shown one away.
     fn can_close_notifications(&self) -> bool {
-        !cfg!(any(windows, target_os = "macos"))
+        #[cfg(target_os = "macos")]
+        return crate::permissions::macos::bundled();
+        #[cfg(not(target_os = "macos"))]
+        !cfg!(windows)
     }
 
     fn keep_alive(&self, active: bool) {
