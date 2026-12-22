@@ -15,6 +15,7 @@ Read this before you open a PR and when you review one. It holds the rules that 
 - Use the components in `src/components/ui` before you write one. Mark Waft's changes to them `// Waft:`, so a re-pull keeps them.
 - Sheets (`Drawer`) are bottom sheets below 768 px and centred cards about 440 px wide above, so text in them stays near 60 characters a line. Open one with `Drawer`, not a page-wide layout of your own. Keep page text to about 70 characters a line.
 - A new state of a screen goes into `src/ux-prototype/flows.tsx`, so the gallery test covers it.
+- What changes by itself (loading, progress, a result, a late notice) moves nothing around it. Hold its space from the start, keep a button's width with `SteadyLabel`, put late notices below what people tap, and use `tabular-nums` for running numbers. Mark states that replace each other `data-steady="<group>: <state>"` in the gallery, and `pnpm e2e:gallery` compares their sizes; `pnpm e2e:transfer` fails when content moves without a tap (`e2e/still.ts`).
 - An error the user sees says what happened and what to do next. An action that can fail quietly is not done.
 
 ## Lifecycle

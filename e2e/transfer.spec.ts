@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { type Browser, expect, type Page, test } from '@playwright/test'
+import { expectStill, watchMoves } from './still'
 
 // Two browser clients pair by invite link and send a file through the UI, over the public
 // relay (browsers have no LAN path). Needs the browser core: `node crates/waft-web/build.mjs --dev`.
@@ -19,6 +20,7 @@ async function client(browser: Browser): Promise<Page> {
 		delete w.showSaveFilePicker
 		delete w.showDirectoryPicker
 	})
+	await watchMoves(context)
 	const page = await context.newPage()
 	await page.goto('/contacts')
 	return page
@@ -65,6 +67,7 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 
 	// Sends `buffer` as proof.bin from the joiner; the host accepts it.
 	const send = async (buffer: Buffer) => {
+		await expectStill(joiner)
 		const chooser = joiner.waitForEvent('filechooser')
 		await joiner.getByRole('button', { name: 'Files' }).click()
 		await (await chooser).setFiles({
@@ -79,6 +82,8 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 		await joiner.getByRole('button', { name: /^Send to / }).click()
 		const offer = host.getByRole('dialog', { name: /wants to send you files/ })
 		await expect(offer).toContainText('proof.bin', { timeout: 60_000 })
+		// The picked files open above who to send to.
+		await expectStill(joiner, /^(Send to|Drop files)/)
 		await offer.getByRole('button', { name: 'Accept' }).click()
 	}
 	// The browser only asked for a download, so nobody claims it was saved.
@@ -109,6 +114,8 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 	// The sender's screen says how it ended; a failure prints what it showed instead.
 	await arrived()
 	await Promise.all(cues)
+	await expectStill(joiner)
+	await expectStill(host)
 
 	// The browser now blocks downloads nobody clicked for. Two files of one name
 	// arrive; Save again gets each one's own bytes (#586).
@@ -143,6 +150,8 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 		await host.screenshot({ path: test.info().outputPath(`row-${row}.png`) })
 		await sheet.getByRole('button', { name: 'Close' }).click()
 	}
+	await expectStill(joiner)
+	await expectStill(host)
 })
 
 test('a browser link says served, and works until sharing stops (#585)', async ({
@@ -162,6 +171,8 @@ test('a browser link says served, and works until sharing stops (#585)', async (
 		(await sender
 			.getByText(/^https:\/\/usewaft\.app\/receive#/)
 			.textContent({ timeout: 60_000 })) ?? ''
+	// The picked files open above who to send to.
+	await expectStill(sender, /^(Send to|Drop files)/)
 
 	// The same link twice: the first download doesn't end it.
 	for (const _ of [1, 2]) {
@@ -180,6 +191,9 @@ test('a browser link says served, and works until sharing stops (#585)', async (
 			timeout: 30_000,
 		})
 		await expect(sender.getByText(link)).toBeVisible()
+		// The Received screen takes the place of the progress row, above the notes.
+		await expectStill(receiver, /^Browser downloads are slower/)
+		await expectStill(sender)
 	}
 
 	await sender.getByRole('button', { name: 'Stop sharing' }).click()

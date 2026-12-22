@@ -106,8 +106,8 @@ export function VersionRow({
 					className={cn(
 						'text-muted-foreground text-xs tabular-nums',
 						(offered || IS_TAURI) && 'min-h-4',
-						// A window at its narrowest wraps some of these: room for two lines.
-						!android && offered && 'max-[30rem]:min-h-8'
+						// The narrowest phones and windows wrap some of these: room for two lines.
+						offered && (android ? 'max-[24rem]:min-h-8' : 'max-[30rem]:min-h-8')
 					)}
 				>
 					<div role="status" className="inline">

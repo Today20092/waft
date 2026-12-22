@@ -920,7 +920,7 @@ const updateStepsScreen = (android: boolean) => (
 	<ScreenShell title="Settings" nav="settings">
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
 			{updateSteps.map(([step, props]) => (
-				<div key={step} data-update-step={step}>
+				<div key={step} data-steady={`update: ${step}`}>
 					<VersionRow
 						version="0.16.1"
 						update={null}

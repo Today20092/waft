@@ -16,6 +16,27 @@ function watchConsole(page: Page) {
 	return errors
 }
 
+/** Opens the gallery and lists its flows. */
+async function openGallery(page: Page, view: string) {
+	await page.goto(`/__ux?view=${view}`)
+	const picker = page.getByLabel('Flow', { exact: true })
+	await expect(picker).toBeVisible({ timeout: 30_000 })
+	const flows = await picker
+		.locator('option')
+		.evaluateAll((os) =>
+			os.map((o) => (o as HTMLOptionElement).value).filter((v) => v !== 'all')
+		)
+	expect(flows.length, 'the gallery lists no flows').toBeGreaterThan(0)
+	return flows
+}
+
+async function openFlow(page: Page, flow: string, view: string) {
+	await page.getByLabel('Flow', { exact: true }).selectOption(flow)
+	const frames = page.locator(`section[id="${flow}"] [data-frame="${view}"]`)
+	await expect(frames.first()).toBeVisible({ timeout: 30_000 })
+	return frames
+}
+
 test('the photo crop shows the pixels that will be saved', async ({ page }) => {
 	await page.goto('/__ux?view=phone')
 	await page.getByLabel('Flow', { exact: true }).selectOption('face')
@@ -34,40 +55,55 @@ test('the photo crop shows the pixels that will be saved', async ({ page }) => {
 	await expect(dialog).toBeHidden()
 })
 
-// Each step of an update takes the last one's place: a taller row or a wider
-// button would make Settings jump under the person's finger.
+// Elements marked data-steady="<group>: <state>" take each other's place in the app, so
+// every state of a group has one size, with its buttons in one place.
 for (const [name, view, size] of [
 	['phone', 'phone', views.phone],
 	['desktop', 'desktop', views.desktop],
 	// The app's narrowest window; the gallery draws it in the phone frame.
 	['narrow desktop', 'phone', { width: 360, height: 640 }],
 ] as const) {
-	const platform = name === 'phone' ? 'phone' : 'desktop'
-	test(`an update keeps its row still (${name})`, async ({ page }) => {
+	test(`what changes keeps its size (${name})`, async ({ page }) => {
+		// It opens every flow, so its time grows with the gallery.
+		test.setTimeout(120_000)
 		await page.setViewportSize(size)
-		await page.goto(`/__ux?view=${view}`)
-		await page.getByLabel('Flow', { exact: true }).selectOption('whats-new')
-		const steps = page.locator(
-			`[id$="update-steps-${platform}"] [data-frame="${view}"] [data-update-step]`
-		)
-		await expect(steps.first()).toBeVisible({ timeout: 30_000 })
-		const sizes = await steps.evaluateAll((rows) =>
-			rows.map((row) => {
-				const button = row.querySelector('button')?.getBoundingClientRect()
-				return {
-					step: row.getAttribute('data-update-step'),
-					row: Math.round(
-						row.firstElementChild?.getBoundingClientRect().height ?? 0
-					),
-					left: Math.round(button?.left ?? 0),
-					width: Math.round(button?.width ?? 0),
-				}
-			})
-		)
-		expect(sizes.length).toBeGreaterThan(5)
-		const { step: _, ...first } = sizes[0]
-		for (const { step, ...size } of sizes)
-			expect.soft(size, `step "${step}"`).toEqual(first)
+		const states = []
+		for (const flow of await openGallery(page, view)) {
+			const frames = await openFlow(page, flow, view)
+			states.push(
+				...(await frames.locator('[data-steady]').evaluateAll((els) =>
+					els.map((el) => {
+						// Its first child: a list's divider belongs to the wrapper.
+						const box = (el.firstElementChild ?? el).getBoundingClientRect()
+						const [group, state] = (
+							(el as HTMLElement).dataset.steady ?? ''
+						).split(': ')
+						return {
+							group: `${el.closest('figure')?.id} ${group}`,
+							state,
+							size: {
+								width: Math.round(box.width),
+								height: Math.round(box.height),
+								buttons: [...el.querySelectorAll('button')].map((button) => {
+									const { left, width } = button.getBoundingClientRect()
+									return [Math.round(left - box.left), Math.round(width)]
+								}),
+							},
+						}
+					})
+				))
+			)
+		}
+		const first = new Map<string, (typeof states)[number]>()
+		for (const now of states) {
+			const other = first.get(now.group)
+			if (!other) first.set(now.group, now)
+			else
+				expect
+					.soft(now.size, `${now.group}: "${now.state}" and "${other.state}"`)
+					.toEqual(other.size)
+		}
+		expect(states.length, 'nothing to compare').toBeGreaterThan(first.size)
 	})
 }
 
@@ -78,27 +114,13 @@ for (const [view, size] of Object.entries(views)) {
 			test.setTimeout(120_000)
 			const errors = watchConsole(page)
 			await page.setViewportSize(size)
-			await page.goto(`/__ux?view=${view}`)
-			const flowPicker = page.getByLabel('Flow', { exact: true })
-			await expect(flowPicker).toBeVisible({ timeout: 30_000 })
-			const flows = await flowPicker
-				.locator('option')
-				.evaluateAll((os) =>
-					os
-						.map((o) => (o as HTMLOptionElement).value)
-						.filter((v) => v !== 'all')
-				)
-			expect(flows.length, 'the gallery lists no flows').toBeGreaterThan(0)
+			const flows = await openGallery(page, view)
 			if (theme === 'dark')
 				await page.getByRole('button', { name: 'Dark' }).click()
 
 			let shots = 0
 			for (const flow of flows) {
-				await flowPicker.selectOption(flow)
-				const frames = page.locator(
-					`section[id="${flow}"] [data-frame="${view}"]`
-				)
-				await expect(frames.first()).toBeVisible({ timeout: 30_000 })
+				const frames = await openFlow(page, flow, view)
 				for (const frame of await frames.all()) {
 					const state = await frame.evaluate((el) => el.closest('figure')?.id)
 					if (state === 'face-sizes') {
