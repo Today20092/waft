@@ -1,0 +1,54 @@
+{
+	"$schema": "https://www.raycast.com/schemas/extension.json",
+	"name": "waft",
+	"title": "Waft",
+	"description": "Send files selected in Finder, or copied text, images and files, to your phone, other computers and people you know with Waft.",
+	"icon": "icon.png",
+	"author": "today20092",
+	"platforms": [
+		"macOS"
+	],
+	"categories": [
+		"Productivity",
+		"Communication"
+	],
+	"keywords": [
+		"airdrop",
+		"share",
+		"transfer",
+		"phone",
+		"peer-to-peer"
+	],
+	"license": "MIT",
+	"commands": [
+		{
+			"name": "send-files",
+			"title": "Send Selected Files",
+			"subtitle": "Waft",
+			"description": "Send the files and folders selected in Finder to a device or person you pick.",
+			"mode": "view"
+		},
+		{
+			"name": "send-clipboard",
+			"title": "Send Clipboard",
+			"subtitle": "Waft",
+			"description": "Send the text, image or files you last copied to a device or person you pick.",
+			"mode": "view"
+		}
+	],
+	"scripts": {
+		"build": "ray build",
+		"dev": "ray develop",
+		"lint": "ray lint",
+		"publish": "npx @raycast/api@latest publish"
+	},
+	"dependencies": {
+		"@raycast/api": "^2.18.1"
+	},
+	"devDependencies": {
+		"@raycast/eslint-config": "^2.2.0",
+		"@types/node": "26.6.5",
+		"@types/react": "19.3.0",
+		"typescript": "^5.9.3"
+	}
+}
