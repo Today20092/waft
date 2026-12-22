@@ -34,6 +34,7 @@ import { ShareCode, ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { TextSheet } from '@/components/sections/TextSheet'
 import { UndoSend } from '@/components/sections/UndoSend'
+import { Waiting } from '@/components/sections/Waiting'
 import { useSenderContext } from '@/components/sender/SenderProvider'
 import { Button } from '@/components/ui/button'
 import {
@@ -88,6 +89,7 @@ import {
 	outboxRow,
 	waitingStatus,
 } from '@/lib/send-lifecycle'
+import { cn } from '@/lib/utils'
 
 const UNDO_SECONDS = 5
 
@@ -886,8 +888,8 @@ export function SendPage() {
 								{(hand.turnOn && turnOnFailed) ||
 									handHint(hand.holder, hand.names, t, hand.turnOn)}
 							</p>
-							<div className="flex gap-2 *:flex-1 *:rounded-full">
-								{next}
+							{/* Above, so Cancel stays where it was when this offer turns up. */}
+							<div className="flex flex-col gap-2 *:rounded-full">
 								<HandButton
 									holder={hand.holder}
 									sends={hand.sends}
@@ -897,6 +899,7 @@ export function SendPage() {
 									size="lg"
 									primary
 								/>
+								{next}
 							</div>
 						</div>
 					)
@@ -919,11 +922,6 @@ export function SendPage() {
 					action={t('history.sendAgain')}
 					onConfirm={() => copies && void sender.sendAgain(copies.to)}
 				/>
-				{others.length > 0 && (
-					<p role="status" className="-mt-2 text-muted-foreground text-sm">
-						{others.join(' · ')}
-					</p>
-				)}
 				<p role="status" className="sr-only">
 					{delivery.said}
 				</p>
@@ -937,6 +935,12 @@ export function SendPage() {
 						files,
 					}}
 				/>
+				{/* Below the rows: it appears just as their buttons do. */}
+				{others.length > 0 && (
+					<p role="status" className="text-muted-foreground text-sm">
+						{others.join(' · ')}
+					</p>
+				)}
 				{record && retryable.length > 1 && (
 					<Button
 						variant="secondary"
@@ -1087,7 +1091,6 @@ export function SendPage() {
 				) : (
 					<BrowserRelayNote />
 				)}
-				{!request && !hasFiles && <OpenAtLoginCard />}
 				{request && (
 					<p className="text-muted-foreground text-sm">
 						{isAppLink(request)
@@ -1115,7 +1118,7 @@ export function SendPage() {
 						onSelect={onFace}
 						onAdd={request ? undefined : () => navigate('/contacts')}
 					/>
-				) : (
+				) : allContacts || request ? (
 					<section className="flex flex-col items-center gap-3 py-6 text-center">
 						<div className="flex -space-x-3">
 							{/* The faces bob out of step, like seeds drifting: the screen feels alive while it waits. */}
@@ -1167,6 +1170,9 @@ export function SendPage() {
 							</>
 						)}
 					</section>
+				) : (
+					// Contacts still loading: hold a row of faces, not the empty state.
+					<div className="min-h-28" />
 				)}
 				<DropTarget
 					compact={hasFiles || !targets.length}
@@ -1175,6 +1181,8 @@ export function SendPage() {
 					onFolder={() => void sender.pickFolder(hasFiles)}
 					onText={() => setTextOpen(true)}
 				/>
+				{/* Last: it arrives after the screen does. */}
+				{!request && !hasFiles && <OpenAtLoginCard />}
 				<TextSheet
 					open={textOpen}
 					onOpenChange={setTextOpen}
@@ -1255,41 +1263,47 @@ export function SendPage() {
 					<DrawerPanel className="flex flex-col gap-4">
 						<DrawerTitle>{t('sendScreen.share')}</DrawerTitle>
 						<ShareTabs tab={shareTab} onChange={(tab) => void showShare(tab)} />
-						{shareTab === 'code' ? (
-							codeError ? (
-								<StatusNotice
-									tone="error"
-									title={t('sendScreen.failed')}
-									action={
-										codeFailure && (
-											<ReportThis
-												what="send"
-												error={codeFailure}
-												onOpen={() => setLinkOpen(false)}
-											/>
-										)
-									}
-								>
-									{codeError}
-								</StatusNotice>
-							) : (
-								codeTransfer?.wormholeCode && (
+						{/* As tall as the link and its QR, so loading and switching tabs keep the sheet still. */}
+						<div
+							className={cn(
+								'flex flex-col justify-center gap-4',
+								share ? 'min-h-104' : 'min-h-90'
+							)}
+						>
+							{shareTab === 'code' ? (
+								codeError ? (
+									<StatusNotice
+										tone="error"
+										title={t('sendScreen.failed')}
+										action={
+											codeFailure && (
+												<ReportThis
+													what="send"
+													error={codeFailure}
+													onOpen={() => setLinkOpen(false)}
+												/>
+											)
+										}
+									>
+										{codeError}
+									</StatusNotice>
+								) : codeTransfer?.wormholeCode ? (
 									<ShareCode
 										code={codeTransfer.wormholeCode}
 										note={t('sendScreen.codeNote')}
 									/>
+								) : (
+									<Waiting title={t('contacts.add.makingCode')} />
 								)
-							)
-						) : (
-							linkError
-						)}
-						{shareTab === 'code' ? null : linkTransfer?.outcome?.kind ===
-							'expired' ? (
-							<StatusNotice tone="info" title={t('sendScreen.linkExpired')}>
-								{t('sendScreen.linkExpiredBody')}
-							</StatusNotice>
-						) : (
-							linkTransfer?.link && (
+							) : (
+								linkError
+							)}
+							{shareTab === 'code' ? null : linkTransfer?.outcome?.kind ===
+								'expired' ? (
+								<StatusNotice tone="info" title={t('sendScreen.linkExpired')}>
+									{t('sendScreen.linkExpiredBody')}
+								</StatusNotice>
+							) : linkTransfer?.link ? (
 								<ShareLink
 									url={linkTransfer.link}
 									onShare={
@@ -1298,8 +1312,10 @@ export function SendPage() {
 									expiresAtMs={linkTransfer.linkExpiresAtMs ?? undefined}
 									note={t('sendScreen.linkNote')}
 								/>
-							)
-						)}
+							) : (
+								!linkError && <Waiting title={t('sendScreen.makingLink')} />
+							)}
+						</div>
 						<div className="flex gap-2 *:flex-1 *:rounded-full">
 							<Button
 								size="lg"

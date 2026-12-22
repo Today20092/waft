@@ -63,7 +63,7 @@ export function RunningTransfers({
 								stage,
 								status: titleOf(v),
 								// Its own line: the row is narrow, and the name would cut it off.
-								hint: hintOf(v),
+								hint: hintOf(v) ?? '',
 							},
 						]}
 					/>
@@ -108,7 +108,7 @@ export function RunningDetails({
 		<>
 			<DrawerHeader>
 				<DrawerTitle>{title}</DrawerTitle>
-				<DrawerDescription className="tabular-nums">
+				<DrawerDescription className="min-h-10 tabular-nums">
 					{[
 						t(v.direction === 'receive' ? 'history.from' : 'history.to', {
 							name: who(v.recipients).name,

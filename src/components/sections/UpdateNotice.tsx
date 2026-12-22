@@ -23,10 +23,10 @@ export async function applyUpdate(client: WaftClient, update: UpdateInfo) {
 }
 
 /** The action that applies an update: restart, update in place, or download it. */
-export const updateActionKey = (update: UpdateInfo) =>
+export const updateActionKey = (update: UpdateInfo, android = IS_ANDROID) =>
 	update.downloadUrl
 		? ('settingsScreen.updateDownload' as const)
-		: IS_ANDROID
+		: android
 			? ('settingsScreen.updateInstall' as const)
 			: ('settingsScreen.updateRestart' as const)
 

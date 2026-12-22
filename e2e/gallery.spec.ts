@@ -34,6 +34,37 @@ test('the photo crop shows the pixels that will be saved', async ({ page }) => {
 	await expect(dialog).toBeHidden()
 })
 
+// Each step of an update takes the last one's place: a taller row or a wider
+// button would make Settings jump under the person's finger.
+for (const [view, size] of Object.entries(views)) {
+	test(`an update keeps its row still (${view})`, async ({ page }) => {
+		await page.setViewportSize(size)
+		await page.goto(`/__ux?view=${view}`)
+		await page.getByLabel('Flow', { exact: true }).selectOption('whats-new')
+		const steps = page.locator(
+			`[id$="update-steps-${view}"] [data-frame="${view}"] [data-update-step]`
+		)
+		await expect(steps.first()).toBeVisible({ timeout: 30_000 })
+		const sizes = await steps.evaluateAll((rows) =>
+			rows.map((row) => {
+				const button = row.querySelector('button')?.getBoundingClientRect()
+				return {
+					step: row.getAttribute('data-update-step'),
+					row: Math.round(
+						row.firstElementChild?.getBoundingClientRect().height ?? 0
+					),
+					left: Math.round(button?.left ?? 0),
+					width: Math.round(button?.width ?? 0),
+				}
+			})
+		)
+		expect(sizes.length).toBeGreaterThan(5)
+		const { step: _, ...first } = sizes[0]
+		for (const { step, ...size } of sizes)
+			expect.soft(size, `step "${step}"`).toEqual(first)
+	})
+}
+
 for (const [view, size] of Object.entries(views)) {
 	for (const theme of ['light', 'dark']) {
 		test(`${view} ${theme}`, async ({ page }, info) => {

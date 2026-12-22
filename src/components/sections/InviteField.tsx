@@ -4,7 +4,6 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
 import { errorMessage } from '@/core'
 import { useTranslation } from '@/i18n'
 import { clipboardInvite, formatInvite, inviteKind } from '@/lib/invite'
@@ -136,16 +135,11 @@ export function InviteField({
 					<Button
 						type="submit"
 						className="min-w-24 rounded-full"
-						disabled={busy || !kind}
+						// The line below says what it's doing; the button keeps its size.
+						loading={busy}
+						disabled={!kind}
 					>
-						{busy ? (
-							<>
-								<Spinner />
-								{t('contacts.add.connecting')}
-							</>
-						) : (
-							t('contacts.add.join')
-						)}
+						{t('contacts.add.join')}
 					</Button>
 				) : (
 					<Button
@@ -159,7 +153,7 @@ export function InviteField({
 					</Button>
 				)}
 			</form>
-			<div id={noteId} aria-live="polite" className="min-h-5 px-3 text-sm">
+			<div id={noteId} aria-live="polite" className="min-h-10 px-3 text-sm">
 				<AnimatePresence mode="wait" initial={false}>
 					{busy ? (
 						<motion.div

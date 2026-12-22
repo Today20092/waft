@@ -12,6 +12,8 @@ export interface HistoryEntry {
 	when: string
 	status: string
 	tone?: 'muted' | 'success' | 'warning' | 'error'
+	/** Keep the status under the title: it was there before its actions left. */
+	below?: boolean
 	/** Stable key; falls back to title + when. */
 	id?: string
 	onClick?: () => void
@@ -49,7 +51,8 @@ export function HistoryList({
 							{g.entries.map((e, i) => {
 								// Under the title when there's an action, or several results
 								// (`outcomeText`), so the row fits a phone.
-								const below = !!e.actions?.length || e.status.includes(' · ')
+								const below =
+									e.below || !!e.actions?.length || e.status.includes(' · ')
 								const Arrow =
 									e.direction === 'in' ? ArrowDownLeftIcon : ArrowUpRightIcon
 								return (

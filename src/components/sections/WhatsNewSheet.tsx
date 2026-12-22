@@ -89,7 +89,8 @@ function Notes() {
 	)
 
 	return (
-		<DrawerPanel>
+		// Tall from the start, so the sheet doesn't leap up when the notes arrive.
+		<DrawerPanel className="min-h-[50dvh]">
 			{load === 'loading' ? (
 				<div
 					role="status"

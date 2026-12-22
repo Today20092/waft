@@ -11,15 +11,10 @@ import {
 	needsAttention,
 	PermissionList,
 } from '@/components/sections/SetupSheet'
-import {
-	applyUpdate,
-	installsByItself,
-	updateActionKey,
-} from '@/components/sections/UpdateNotice'
+import { applyUpdate } from '@/components/sections/UpdateNotice'
 import { UsageSheet } from '@/components/sections/UsageCount'
+import { type UpdateCheck, VersionRow } from '@/components/sections/VersionRow'
 import { useWhatsNew } from '@/components/sections/WhatsNewSheet'
-import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -28,7 +23,6 @@ import {
 	errorMessage,
 	type SettingsPatch,
 	type Theme,
-	type UpdateInfo,
 	useClient,
 	useHolding,
 	usePermissions,
@@ -39,13 +33,7 @@ import { useOpenAtLogin } from '@/hooks/useOpenAtLogin'
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
 import { folderLabel } from '@/lib/format'
-import {
-	IS_ANDROID,
-	IS_MOBILE,
-	IS_TAURI,
-	IS_WEB,
-	openInBrowser,
-} from '@/lib/platform'
+import { IS_ANDROID, IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
 
@@ -96,130 +84,6 @@ const THEME_LABELS = {
 	light: 'settingsScreen.themeLight',
 	dark: 'settingsScreen.themeDark',
 } as const
-
-/**
- * A newer version, once the feed has one: installed in place on desktop,
- * by itself when Waft is idle if `automatic`, and on Android outside Play
- * through Android's installer, with the release page offered once that fails. The check fails quietly: offline, or before the first stable release
- * has published a feed.
- */
-function UpdateRow({
-	update,
-	automatic,
-}: {
-	update: UpdateInfo | null
-	automatic: boolean
-}) {
-	const { t } = useTranslation()
-	const client = useClient()
-	const [installing, setInstalling] = useState(false)
-
-	if (!update?.available) return null
-	const { version, state } = update
-	if (state?.kind === 'failed') {
-		return (
-			<div className={`${ROW} flex-wrap`}>
-				{/* basis-56: on a phone the buttons wrap below the reason instead of squeezing it. */}
-				<span role="status" className="min-w-0 grow basis-56">
-					<span className="block font-medium text-sm">
-						{t('settingsScreen.updateCouldNot', { version })}
-					</span>
-					<span className="block text-muted-foreground text-xs">
-						{state.reason}
-					</span>
-				</span>
-				<div className="ml-auto flex flex-wrap justify-end gap-2">
-					{update.downloadUrl && (
-						<Button
-							size="sm"
-							variant="ghost"
-							className="rounded-full"
-							onClick={() => void openInBrowser(update.downloadUrl ?? '')}
-						>
-							{t('settingsScreen.updateFromGithub')}
-						</Button>
-					)}
-					<Button
-						size="sm"
-						variant="outline"
-						className="rounded-full"
-						onClick={() => void client.installUpdate().catch(() => {})}
-					>
-						{t('settingsScreen.updateTryAgain')}
-					</Button>
-				</div>
-			</div>
-		)
-	}
-	if (installsByItself(update, automatic) && state) {
-		return (
-			<div className={ROW}>
-				<span role="status" className="font-medium text-sm">
-					{state.kind === 'ready'
-						? t('settingsScreen.updateReady', { version })
-						: t('settingsScreen.updateDownloading', { version })}
-				</span>
-				{state.kind === 'ready' && (
-					<Button
-						size="sm"
-						variant="ghost"
-						className="rounded-full"
-						disabled={installing}
-						onClick={() => {
-							setInstalling(true)
-							client.installUpdate().catch((e) => {
-								setInstalling(false)
-								toastManager.add({
-									title: t('settingsScreen.updateFailed'),
-									description: errorMessage(e),
-									type: 'error',
-								})
-							})
-						}}
-					>
-						{installing
-							? t('settingsScreen.updating')
-							: t('settingsScreen.updateRestartNow')}
-					</Button>
-				)}
-			</div>
-		)
-	}
-	// Android: busy only while downloading. Once Android's installer has the
-	// APK, a tap starts again, in case its confirm screen was left unanswered.
-	const busy = IS_ANDROID ? state?.kind === 'downloading' : installing
-	const install = () => {
-		// A download only opens the browser, so the button stays usable.
-		if (!update.downloadUrl) setInstalling(true)
-		applyUpdate(client, update).catch((e) => {
-			setInstalling(false)
-			toastManager.add({
-				title: t('settingsScreen.updateFailed'),
-				description: errorMessage(e),
-				type: 'error',
-			})
-		})
-	}
-	return (
-		<div className={ROW}>
-			<span role="status" className="font-medium text-sm">
-				{t('settingsScreen.updateAvailable', { version: update.version })}
-			</span>
-			<Button
-				size="sm"
-				className="rounded-full"
-				disabled={busy}
-				onClick={install}
-			>
-				{state?.kind === 'downloading' && typeof state.percent === 'number'
-					? t('settingsScreen.updatePercent', { percent: state.percent })
-					: busy
-						? t('settingsScreen.updating')
-						: t(updateActionKey(update))}
-			</Button>
-		</div>
-	)
-}
 
 /** Open at login as a switch; nothing where there is no such switch. */
 function useOpenAtLoginSetting(): Setting | null {
@@ -285,77 +149,6 @@ const ACCENT_LABELS = {
 	violet: 'settingsScreen.accentViolet',
 } as const satisfies Record<Accent, string>
 
-/**
- * This version, whether it is the newest, and "Check now". The answer shows
- * on the line under "Version", where the person is looking; a newer version
- * shows in the update row below it.
- */
-function VersionRow({
-	update,
-	checkNow,
-}: {
-	update: UpdateInfo | null
-	checkNow: () => Promise<UpdateInfo | null>
-}) {
-	const { t } = useTranslation()
-	const [check, setCheck] = useState<'idle' | 'checking' | 'done' | 'failed'>(
-		'idle'
-	)
-	// Desktop always; a phone only once its first check answered (a Play install never does).
-	const offered = IS_TAURI && (!IS_MOBILE || update !== null)
-	const run = () => {
-		setCheck('checking')
-		checkNow().then(
-			() => setCheck('done'),
-			() => setCheck('failed')
-		)
-	}
-	const status =
-		check === 'failed'
-			? t('settingsScreen.checkFailed')
-			: update && !update.available
-				? t(
-						check === 'done'
-							? 'settingsScreen.upToDateNow'
-							: 'settingsScreen.upToDate'
-					)
-				: null
-	return (
-		<div className={ROW}>
-			<span className="min-w-0 flex-1">
-				<span className="block font-medium text-sm">
-					{t('settingsScreen.version')}
-				</span>
-				<span
-					role="status"
-					className="block text-muted-foreground text-xs tabular-nums"
-				>
-					{version}
-					{status && ` · ${status}`}
-				</span>
-			</span>
-			{offered && !update?.available && (
-				<Button
-					size="sm"
-					variant="outline"
-					className="rounded-full"
-					disabled={check === 'checking'}
-					onClick={run}
-				>
-					{check === 'checking' ? (
-						<>
-							<Spinner />
-							{t('settingsScreen.checking')}
-						</>
-					) : (
-						t('settingsScreen.checkNow')
-					)}
-				</Button>
-			)}
-		</div>
-	)
-}
-
 /** Version, updates and project links. */
 function About({
 	automatic,
@@ -368,13 +161,51 @@ function About({
 	const { t } = useTranslation()
 	const [update, checkNow] = useUpdate()
 	const openWhatsNew = useWhatsNew()
+	const client = useClient()
+	const [check, setCheck] = useState<UpdateCheck>('idle')
+	const [installing, setInstalling] = useState(false)
+	const lookNow = () => {
+		setCheck('checking')
+		checkNow().then(
+			() => setCheck('done'),
+			() => setCheck('failed')
+		)
+	}
+	const apply = () => {
+		if (!update) return
+		// Trying again reports in the row, not in a toast.
+		if (update.state?.kind === 'failed') {
+			setInstalling(false)
+			void client.installUpdate().catch(() => {})
+			return
+		}
+		// A download only opens the browser, so the button stays usable.
+		if (!update.downloadUrl) setInstalling(true)
+		applyUpdate(client, update).catch((e) => {
+			setInstalling(false)
+			toastManager.add({
+				title: t('settingsScreen.updateFailed'),
+				description: errorMessage(e),
+				type: 'error',
+			})
+		})
+	}
 	// Desktop only: phones and the browser update another way.
 	const desktop = IS_TAURI && !IS_MOBILE && automatic !== undefined
 	const manualOnly = update?.manualOnly ?? null
 	return (
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
-			<VersionRow update={update} checkNow={checkNow} />
-			<UpdateRow update={update} automatic={automatic ?? false} />
+			<VersionRow
+				version={version}
+				update={update}
+				automatic={automatic ?? false}
+				check={check}
+				installing={installing}
+				// Desktop always; a phone only once its first check answered (a Play install never does).
+				offered={IS_TAURI && (!IS_MOBILE || update !== null)}
+				onCheck={lookNow}
+				onApply={apply}
+			/>
 			<button
 				type="button"
 				className={cn(
@@ -678,14 +509,18 @@ export function SettingsPage() {
 				/>
 			</Group>
 			<Group label={t('settingsScreen.app')}>
-				{openAtLogin && <SettingsList rows={[openAtLogin]} />}
-				<Button
-					variant="ghost"
-					className="self-start rounded-full text-destructive-foreground"
-					onClick={() => setConfirmClear(true)}
-				>
-					{t('settingsScreen.clearHistory')}
-				</Button>
+				<SettingsList
+					rows={[
+						...(openAtLogin ? [openAtLogin] : []),
+						{
+							kind: 'value',
+							label: t('settingsScreen.clearHistory'),
+							value: '',
+							destructive: true,
+							onClick: () => setConfirmClear(true),
+						},
+					]}
+				/>
 				<ConfirmSheet
 					open={confirmClear}
 					onOpenChange={setConfirmClear}

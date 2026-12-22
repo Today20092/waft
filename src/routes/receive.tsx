@@ -476,8 +476,13 @@ export function ReceivePage() {
 								{t('receiveScreen.saveAgain')}
 							</Button>
 						)}
-						{!IS_WEB && savedTo && (
-							<Button size="lg" onClick={() => void open(savedTo)}>
+						{/* The record can land after the outcome: hold its place, so Done keeps its size. */}
+						{!IS_WEB && (savedTo || (!stopped && !record)) && (
+							<Button
+								size="lg"
+								disabled={!savedTo}
+								onClick={() => savedTo && void open(savedTo)}
+							>
 								{/* Android has no "reveal": it opens the file or its folder. */}
 								{t(
 									IS_ANDROID

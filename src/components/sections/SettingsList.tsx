@@ -2,6 +2,7 @@ import { CaretRightIcon } from '@phosphor-icons/react'
 import { useId } from 'react'
 import { Radio, RadioGroup } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
+import { cn } from '@/lib/utils'
 
 export type Setting =
 	| {
@@ -17,6 +18,8 @@ export type Setting =
 			label: string
 			description?: string
 			value: string
+			/** Loses something: its label says so in red. */
+			destructive?: boolean
 			onClick?: () => void
 	  }
 	| {
@@ -51,7 +54,16 @@ export function SettingsList({
 						) : (
 							<Row onClick={r.kind === 'value' ? r.onClick : undefined}>
 								<span className="min-w-0 flex-1">
-									<span className="block font-medium text-sm">{r.label}</span>
+									<span
+										className={cn(
+											'block font-medium text-sm',
+											r.kind === 'value' &&
+												r.destructive &&
+												'text-destructive-foreground'
+										)}
+									>
+										{r.label}
+									</span>
 									{r.description && (
 										<span className="block text-muted-foreground text-xs">
 											{r.description}

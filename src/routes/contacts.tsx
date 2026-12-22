@@ -346,7 +346,8 @@ export function ContactDetailPage({
 			<div className="flex flex-col items-center gap-1 py-2">
 				<ContactFace contact={toFace(device)} size={88} showLabel={false} />
 				<div className="font-semibold text-lg">{name_}</div>
-				<div className="text-muted-foreground text-xs">
+				{/* Empty while online: it keeps its line, so going online moves nothing. */}
+				<div className="min-h-4 text-muted-foreground text-xs">
 					{device.blocked
 						? t('contacts.blockedStatus')
 						: presenceLabel(device, t)}

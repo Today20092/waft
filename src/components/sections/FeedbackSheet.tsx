@@ -427,7 +427,8 @@ function TurnstileWidget({
 
 	return (
 		<div>
-			<div ref={box} />
+			{/* The widget's own height, held while it loads. */}
+			<div ref={box} className={broken ? undefined : 'min-h-[65px]'} />
 			{broken && (
 				<p className="text-destructive-foreground text-sm">
 					{t('feedback.checkFailed')}
