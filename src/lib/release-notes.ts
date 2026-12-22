@@ -32,6 +32,28 @@ function bullets(body: string, heading: RegExp): string[] {
 export const parseNotes = (body: string) => bullets(body, /^What.s new\b/i)
 export const parseFixes = (body: string) => bullets(body, /^Fixes\b/i)
 
+export interface NotePart {
+	text: string
+	kind?: 'bold' | 'code' | 'link'
+	href?: string
+}
+
+/** A bullet's **bold**, `code` and [links](https://…); any other Markdown stays as written. */
+export function noteParts(line: string): NotePart[] {
+	const marks = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g
+	const parts: NotePart[] = []
+	let end = 0
+	for (const m of line.matchAll(marks)) {
+		if (m.index > end) parts.push({ text: line.slice(end, m.index) })
+		if (m[1]) parts.push({ text: m[1], kind: 'bold' })
+		else if (m[2]) parts.push({ text: m[2], kind: 'code' })
+		else parts.push({ text: m[3], kind: 'link', href: m[4] })
+		end = m.index + m[0].length
+	}
+	if (end < line.length) parts.push({ text: line.slice(end) })
+	return parts
+}
+
 /**
  * The releases worth showing someone on `current`, newest first: previews only
  * to someone already on one, and only releases that say what changed.

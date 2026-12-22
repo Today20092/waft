@@ -1,0 +1,16 @@
+---
+import { noteParts } from '@/data/releases'
+
+interface Props {
+	/** One release-note bullet, as written on GitHub. */
+	line: string
+}
+
+const { line } = Astro.props
+---
+
+{
+	noteParts(line).map(({ text, kind, href }) =>
+		kind === 'bold' ? <strong>{text}</strong> : kind === 'code' ? <code>{text}</code> : kind === 'link' ? <a href={href}>{text}</a> : text
+	)
+}

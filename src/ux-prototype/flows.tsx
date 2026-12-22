@@ -804,7 +804,7 @@ const releaseNotes: ReleaseNotes[] = [
 		notes: [
 			"Send a file to someone with a link before you've paired, and pick your name the first time you open Waft.",
 			'On Android, a live notification shows a send’s progress after you leave the app.',
-			'“Check now” in Settings → About looks for an update straight away.',
+			'Tap **Check now** in Settings → About, or run `winget upgrade`. See [every release](https://usewaft.app/whats-new).',
 			'The About and privacy links open in your browser, and a held send that was delivered now leaves the Outbox.',
 		],
 		fixes: [
