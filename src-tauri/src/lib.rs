@@ -763,6 +763,16 @@ pub fn run() {
     // `pnpm bench start` times a release build's cold start: it reports once the
     // page has loaded, then quits.
     let bench_start = std::env::var_os("WAFT_BENCH_START").is_some();
+    // First thing, so a login launch doesn't flash an icon in the Dock.
+    // `LSUIElement` would do it too, but then macOS never gives Waft the focus.
+    // A relaunch after an update can repeat the argument; setup puts that right.
+    #[cfg(target_os = "macos")]
+    #[expect(clippy::disallowed_methods)]
+    let login_launch = autostart::started_hidden(&std::env::args().collect::<Vec<_>>());
+    #[cfg(target_os = "macos")]
+    if login_launch {
+        tray::leave_dock_early();
+    }
     // Dev (and bench) only: a second instance with its own state and device key,
     // for testing two devices on one PC. It also skips the single-instance guard.
     let separate_dir = std::env::var_os("WAFT_DATA_DIR")
@@ -855,6 +865,7 @@ pub fn run() {
                 );
                 let args = updates.launch_args();
                 show_window = !updates.start_hidden(autostart::started_hidden(&args));
+                tray::in_dock(app.handle(), show_window);
                 if let Ok(cwd) = std::env::current_dir() {
                     external::open_paths(app.handle(), external::paths_from_args(args, &cwd));
                 }
@@ -991,7 +1002,6 @@ pub fn run() {
             {
                 external::core_started(app.handle(), started);
                 if show_window && let Some(window) = app.get_webview_window("main") {
-                    tray::in_dock(app.handle(), true);
                     let _ = window.show();
                 }
             }
@@ -999,10 +1009,11 @@ pub fn run() {
         })
         .build(context)
         .expect("error while building Waft");
-    // Out of the Dock until the window shows (`tray::in_dock`), like
-    // `LSUIElement` in Info.plist: a login launch must not flash an icon.
+    // Tauri would put it back in the Dock as the app finishes launching.
     #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    if login_launch {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
     app.run(|_app, event| {
         // Quitting installs a ready update, without a relaunch (not the
         // restart an install itself asks for).

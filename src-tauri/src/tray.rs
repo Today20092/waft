@@ -199,11 +199,35 @@ pub fn in_dock(app: &AppHandle, shown: bool) {
     let _ = (app, shown);
 }
 
+/// Like `in_dock(app, false)`, before there is an app.
+#[cfg(target_os = "macos")]
+pub fn leave_dock_early() {
+    #[repr(C)]
+    struct ProcessSerialNumber {
+        high: u32,
+        low: u32,
+    }
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn TransformProcessType(process: *const ProcessSerialNumber, to: u32) -> i32;
+    }
+    const CURRENT_PROCESS: ProcessSerialNumber = ProcessSerialNumber { high: 0, low: 2 };
+    const TO_UI_ELEMENT: u32 = 4;
+    // SAFETY: the signature and constants of Processes.h; it only reads the struct.
+    let status = unsafe { TransformProcessType(&CURRENT_PROCESS, TO_UI_ELEMENT) };
+    if status != 0 {
+        eprintln!("waft: couldn't start outside the Dock: {status}");
+    }
+}
+
 pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         in_dock(app, true);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        // Joining the Dock drops the focus macOS just gave: ask again after it.
+        #[cfg(target_os = "macos")]
+        tauri::async_runtime::spawn(async move { window.set_focus() });
     }
 }
