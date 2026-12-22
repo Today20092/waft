@@ -65,7 +65,7 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   of devices; the value is the median of `BENCH_RUNS` (default 3).
 - `net.big_send` and `net.many_files` are also split into three parts, which add up to the
   total: `.import.ms` (before the offer: the sender lists the files, and reads and hashes them
-  only where a holder may get a copy), `.wire.ms` (the offer, the answer
+  only for a link, a code or LocalSend), `.wire.ms` (the offer, the answer
   and the bytes, until the receiver has them all) and `.save.ms` (the receiver moves the files
   into its folder and finishes). A slow `.import` or `.save` is the disk or antivirus; a slow
   `.wire` is the protocol.
@@ -121,10 +121,13 @@ each of 256 MiB and 1,000 files. Medians:
 | `net.discovery.ms`         | 184    | 90    |
 | `net.big_send.mib_per_s`   | 68     | 82    |
 
-The `.import` gain is Waft's: a send that no holder may get is offered unread. The pairing,
+The `.import` gain is Waft's: a first send to a contact is offered unread. The pairing,
 tiny send and discovery gains came with the PeerDrop pin `13484177`. A big send is still
 mostly `.wire`: PeerDrop's `windows` benchmark, with no files or protocol, reached about
 107 MiB/s over loopback on this PC, so little is left to win there on Windows.
+
+With a holder that takes sends right away, a 256 MiB offer reached the recipient after 358 ms
+before #758 and 54 ms after it (medians of 12, in tests that look every 50 ms).
 
 ## Numbers on 2026-12-07
 

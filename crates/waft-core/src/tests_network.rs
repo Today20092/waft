@@ -1296,32 +1296,22 @@ async fn sending_to_a_backed_off_contact_looks_for_it_at_once() {
 }
 
 /// The first offer to a Contact doesn't wait until the files are read to their
-/// end, unless a holder may get a copy too, which only the hash tells apart.
+/// end, even where a holder may get a copy.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_first_send_is_read_ahead_only_where_a_holder_may_get_it() {
+async fn a_first_send_to_a_contact_is_not_read_ahead() {
     let (a, h) = paired().await;
-    let items = [h.file("plan.txt", b"plan")];
-    let to = [Recipient::Contact { id: a.id() }];
-    let read = async || {
-        h.core
-            .inner
-            .first_content(&items, &to)
-            .await
-            .unwrap()
-            .read()
-    };
-    assert!(!read().await, "nobody else could bring it");
-    let to_link = [Recipient::Link];
-    let link = h.core.inner.first_content(&items, &to_link).await.unwrap();
-    assert!(link.read(), "a link serves from the store");
-
-    // Another contact's desktop that holds for anyone may get a copy.
-    let friend = Contact {
+    let holder = Contact {
         holds_for_contacts: true,
         ..Contact::new(ContactId("friend".into()), "Friend", DeviceKind::Computer)
     };
-    h.core.inner.contacts.upsert(friend).unwrap();
-    assert!(read().await, "the holder's copy has to be told apart");
+    h.core.inner.contacts.upsert(holder).unwrap();
+    let items = [h.file("plan.txt", b"plan")];
+    let read = async |to| {
+        let content = h.core.inner.first_content(&items, &[to]).await.unwrap();
+        content.read()
+    };
+    assert!(!read(Recipient::Contact { id: a.id() }).await);
+    assert!(read(Recipient::Link).await, "a link serves from the store");
     a.core.shutdown().await;
     h.core.shutdown().await;
 }
@@ -6895,6 +6885,43 @@ async fn holder_copy_after_direct_save_and_restart_is_not_offered_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_after_failed_record_survives_a_crash() {
     saved_before_restart(true).await;
+}
+
+/// The sender's app goes to the background partway, and its holder delivers the
+/// copy meanwhile: back again, the send ends without a second one (#758).
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
+    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+    let big = a.big_file("big.bin", 64);
+    let to = vec![Recipient::Contact { id: r.id() }];
+    let sent = a.core.send(vec![big.clone()], to).await.unwrap();
+    let transfer = sent.transfer.unwrap();
+    let offer = r.asked().await;
+    held_alongside(&a, &transfer).await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    r.progress(&offer.id).await;
+    a.core.set_backgrounded(true);
+    assert_ne!(r.finished(&offer.id).await, TransferOutcome::Completed);
+
+    let store = &h.core.inner.held;
+    let copy = &store.list()[0].id;
+    assert!(store.set_standby(copy, &r.id().0, &a.id().0, false));
+    store.wake.notify_one();
+    let held = r.asked().await;
+    r.core.respond_to_offer(&held.id, true).unwrap();
+    assert_eq!(r.finished(&held.id).await, TransferOutcome::Completed);
+
+    a.core.set_backgrounded(false);
+    assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);
+    assert!(r.core.questions().offers.is_empty(), "asked again");
+    // The part that the pause cut off stays hidden beside it for a while.
+    let mut saved = saved_names(&r);
+    saved.retain(|name| !name.starts_with('.'));
+    assert_eq!(saved, ["big.bin"]);
+    assert!(r.downloaded_matches("big.bin", &big));
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
 }
 
 async fn saved_before_restart(fail: bool) {

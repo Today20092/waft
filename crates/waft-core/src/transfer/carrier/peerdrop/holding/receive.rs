@@ -83,7 +83,6 @@ impl Inner {
             ledger.declined(&scope, &attempt)
                 || (shared_here && ledger.declined_before_sync(&sender.to_string(), &attempt))
         };
-        let elsewhere = || ledger.elsewhere(id, target, same.as_deref());
         let decline = || self.sync_decline(&scope, &attempt);
         if declined() {
             if let Err(e) = decline().await {
@@ -96,6 +95,11 @@ impl Inner {
             .delivery
             .as_ref()
             .map(|d| format!("same {scope} {d}"));
+        // One taken direct is known by its delivery alone when it went out unread.
+        let elsewhere = || {
+            ledger.elsewhere(id, target, same.as_deref())
+                || ledger.elsewhere(id, target, legacy.as_deref())
+        };
         let copy = match same
             .as_deref()
             .map(|key| {

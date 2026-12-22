@@ -22,6 +22,8 @@ use crate::text::{display_name, safe_relative_path};
 /// Imported items, kept in the store while this lives.
 pub(crate) struct Content {
     pub(crate) root: Hash,
+    /// The root of one sent unread, once [`Inner::late_root`] worked it out.
+    late_root: tokio::sync::OnceCell<Hash>,
     pub(crate) items: Vec<ItemSummary>,
     /// The names among `items` that are folders.
     pub(crate) folders: HashSet<String>,
@@ -107,6 +109,17 @@ impl Content {
             .iter()
             .find(|f| stamp(&f.path) != f.stamp)
             .map(|f| f.name.as_str())
+    }
+}
+
+/// Whether a send to `to` needs its files read into the store first.
+fn sends_from_store(to: &super::Recipient) -> bool {
+    use super::Recipient;
+    match to {
+        Recipient::Contact { .. } => false,
+        Recipient::Nearby { device_id } => super::is_localsend(device_id),
+        Recipient::Link | Recipient::Wormhole => true,
+        Recipient::Request { .. } => !super::is_peerdrop(to),
     }
 }
 
@@ -259,14 +272,13 @@ impl Inner {
 
     /// [`Self::content_for`] a delivery's first try. Its offer goes out at once:
     /// reading a big file to its end first held it up for as long as that took.
-    /// The hash only tells a holder's copy from the direct send, so it is
-    /// needed here only where a holder may get one.
+    /// A receiver knows a holder's copy of it by its delivery alone.
     pub(crate) async fn first_content(
         &self,
         items: &[SendItem],
         to: &[super::Recipient],
     ) -> Result<Content> {
-        if !to.iter().any(|to| self.sends_from_store(to)) {
+        if !to.iter().any(sends_from_store) {
             let content = self.unread(items).await?;
             // A cloud provider's pipe says its size only once it is read.
             let sized = |files: &Vec<SourceFile>| files.iter().all(|f| f.size.is_some());
@@ -277,15 +289,19 @@ impl Inner {
         self.content_for(items, to).await
     }
 
-    /// Whether a send to `to` needs its files read into the store first.
-    fn sends_from_store(&self, to: &super::Recipient) -> bool {
-        use super::Recipient;
-        match to {
-            Recipient::Contact { id } => self.may_be_held(id),
-            Recipient::Nearby { device_id } => super::is_localsend(device_id),
-            Recipient::Link | Recipient::Wormhole => true,
-            Recipient::Request { .. } => !super::is_peerdrop(to),
+    /// Which bytes `content` is, reading it now if it went out unread.
+    pub(crate) async fn late_root(&self, content: &Content) -> Result<Hash> {
+        if content.read() {
+            return Ok(content.root);
         }
+        let read = async {
+            let root = self.import(&content.sources).await?.root;
+            match content.changed() {
+                None => Ok(root),
+                Some(_) => Err(CoreError::FilesChanged),
+            }
+        };
+        content.late_root.get_or_try_init(|| read).await.copied()
     }
 
     /// `items` as a [`Content`] nothing was read into, for a send that only
@@ -305,6 +321,7 @@ impl Inner {
         }
         Ok(Content {
             root: Hash::EMPTY,
+            late_root: Default::default(),
             items: summaries,
             folders: folder_names(files.iter().map(|f| f.name.as_str())),
             total,
@@ -375,6 +392,7 @@ impl Inner {
         let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
         Ok(Content {
             root,
+            late_root: Default::default(),
             items: summaries,
             folders,
             total,
@@ -434,6 +452,7 @@ impl Inner {
         )?;
         Ok(Content {
             root,
+            late_root: Default::default(),
             items: content.items.clone(),
             folders: content.folders.clone(),
             total,
