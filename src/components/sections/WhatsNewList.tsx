@@ -1,5 +1,5 @@
 import { useTranslation } from '@/i18n'
-import type { ReleaseNotes } from '@/lib/release-notes'
+import { noteParts, type ReleaseNotes } from '@/lib/release-notes'
 import { cn } from '@/lib/utils'
 
 /**
@@ -66,6 +66,38 @@ export function WhatsNewList({
 	)
 }
 
+function Note({ line }: { line: string }) {
+	return noteParts(line).map(({ text, kind, href }, i) => {
+		// biome-ignore-start lint/suspicious/noArrayIndexKey: a line's parts never reorder.
+		if (kind === 'bold')
+			return (
+				<strong key={i} className="font-semibold">
+					{text}
+				</strong>
+			)
+		if (kind === 'code')
+			return (
+				<code key={i} className="font-mono">
+					{text}
+				</code>
+			)
+		if (kind === 'link')
+			return (
+				<a
+					key={i}
+					href={href}
+					target="_blank"
+					rel="noopener noreferrer"
+					className="underline underline-offset-4 hover:text-foreground"
+				>
+					{text}
+				</a>
+			)
+		return text
+		// biome-ignore-end lint/suspicious/noArrayIndexKey: a line's parts never reorder.
+	})
+}
+
 function Bullets({ lines, muted }: { lines: string[]; muted: boolean }) {
 	return (
 		<ul
@@ -76,7 +108,9 @@ function Bullets({ lines, muted }: { lines: string[]; muted: boolean }) {
 		>
 			{lines.map((n, i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: a release may repeat a line, and the list never reorders.
-				<li key={i}>{n}</li>
+				<li key={i} className="wrap-anywhere">
+					<Note line={n} />
+				</li>
 			))}
 		</ul>
 	)

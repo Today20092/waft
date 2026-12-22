@@ -55,6 +55,21 @@ describe('What’s new sheet', () => {
 		expect(screen.getByText('You have this')).not.toBeNull()
 	})
 
+	it('shows bold, code and links instead of their Markdown', async () => {
+		const body =
+			"## What's new\n\n- Tap **Send now**.\n\n## Fixes\n\n- Run `waft`, or see [the site](https://usewaft.app)."
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => Response.json([{ ...releases[0], body }]))
+		)
+		openSheet()
+		expect((await screen.findByText('Send now')).tagName).toBe('STRONG')
+		expect(screen.getByText('waft').tagName).toBe('CODE')
+		expect(
+			screen.getByRole('link', { name: 'the site' }).getAttribute('href')
+		).toBe('https://usewaft.app')
+	})
+
 	it('says so when this version has no notes yet', async () => {
 		vi.stubGlobal(
 			'fetch',

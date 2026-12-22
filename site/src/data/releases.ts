@@ -3,11 +3,15 @@
 // before the next deploy. A release's user-facing notes are the "- " bullets under its
 // "## What's new" and "## Fixes" headings; the rest is for developers. No astro: imports here,
 // so `node --test` and client scripts can use this file too.
-import { parseFixes, parseNotes } from '../../../src/lib/release-notes.ts'
+import {
+	noteParts,
+	parseFixes,
+	parseNotes,
+} from '../../../src/lib/release-notes.ts'
 import { site } from './site.ts'
 
 // The app's What's new sheet reads release notes with the same parser.
-export { parseFixes, parseNotes }
+export { noteParts, parseFixes, parseNotes }
 
 export type Platform = 'windows' | 'macos' | 'linux' | 'android'
 
