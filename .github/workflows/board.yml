@@ -24,8 +24,10 @@ permissions:
   issues: read
   contents: read
 
+# A comment's run cancels only runs for the same issue's comments: most are skipped below,
+# and in a shared group a skipped run still cancelled the one sending new labels.
 concurrency:
-  group: board-data
+  group: board-data-${{ github.event_name == 'issue_comment' && github.event.issue.number || 'all' }}
   cancel-in-progress: true
 
 jobs:
