@@ -7,6 +7,8 @@ mod autostart;
 mod background;
 mod crash;
 mod external;
+#[cfg(target_os = "macos")]
+mod finder;
 mod firewall;
 mod hotspot;
 #[cfg(target_os = "ios")]
@@ -858,6 +860,8 @@ pub fn run() {
                 }
                 app.manage(updates);
             }
+            #[cfg(target_os = "macos")]
+            finder::init(app.handle());
             #[cfg(mobile)]
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);

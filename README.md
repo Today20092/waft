@@ -43,7 +43,7 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 
 - **Whole folders, long videos, many files at once,** or a piece of text or a link that's ready to copy when it arrives. An interrupted file picks up where it stopped.
 - **Drop folders.** Files you save in a folder on your computer go to one person or device by themselves.
-- **Your choice of where files land,** with a folder for each contact or device if you like. On Windows, right-click a file and choose **Send with Waft**.
+- **Your choice of where files land,** with a folder for each contact or device if you like. On Windows and Mac, right-click a file and choose **Send with Waft**.
 
 ### Private, and open to other apps
 
