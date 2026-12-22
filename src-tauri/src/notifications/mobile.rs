@@ -1,25 +1,26 @@
 //! The tag stays with the alert. The tap follows the newest transfer in it.
-//! Both phone shells carry the full action on the notification itself, so
-//! even after process death no lookup in an old action table is needed.
+//! Both phone shells and the Mac carry the full action on the notification
+//! itself, so even after process death no lookup in an old action table is
+//! needed.
 use super::{Notification, buttons, notification_text};
 
 #[derive(serde::Serialize)]
 pub(crate) struct Notice {
-    tag: String,
-    clear: bool,
-    remove: bool,
-    question: bool,
-    ongoing: bool,
-    title: String,
-    body: String,
-    tap: String,
-    actions: Vec<Button>,
+    pub(super) tag: String,
+    pub(super) clear: bool,
+    pub(super) remove: bool,
+    pub(super) question: bool,
+    pub(super) ongoing: bool,
+    pub(super) title: String,
+    pub(super) body: String,
+    pub(super) tap: String,
+    pub(super) actions: Vec<Button>,
 }
 
 #[derive(serde::Serialize)]
-struct Button {
-    id: String,
-    title: String,
+pub(crate) struct Button {
+    pub(super) id: String,
+    pub(super) title: String,
 }
 
 pub(super) fn notice(note: &Notification) -> Notice {
