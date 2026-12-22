@@ -61,65 +61,73 @@ async fn act(
     action: PanelAction,
 ) -> Result<Option<String>> {
     use tauri::Manager;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
     use crate::{clipboard, external, notification_text, tray};
 
-    match action {
-        PanelAction::Resize { height } => {
-            on_main(&app, move |app| mac::resize(app, height.into())).await?
-        }
-        PanelAction::Close => on_main(&app, mac::close).await?,
-        PanelAction::Open { link } => {
-            on_main(&app, move |app| {
-                mac::hide(app);
-                tray::show_window(app);
-                if let Some(link) = link {
-                    external::offer_link(Some(app), link);
-                }
-            })
-            .await?;
-        }
-        PanelAction::SendPicked { to } => {
-            let (picked, paths) = tokio::sync::oneshot::channel();
-            on_main(&app, move |app| {
-                mac::hide(app);
-                mac::pick(picked);
-            })
-            .await?;
-            // Dropped unsent when the picker is cancelled.
-            let Ok(paths) = paths.await else {
-                return Ok(None);
-            };
-            // The panel is gone by now, so a failure gets a dialog.
-            let sent = async {
+    let sends = !matches!(
+        action,
+        PanelAction::Resize { .. } | PanelAction::Close | PanelAction::Open { .. }
+    );
+    let done = async {
+        match action {
+            PanelAction::Resize { height } => {
+                on_main(&app, move |app| mac::resize(app, height.into())).await?
+            }
+            PanelAction::Close => on_main(&app, mac::close).await?,
+            PanelAction::Open { link } => {
+                on_main(&app, move |app| {
+                    mac::hide(app);
+                    tray::show_window(app);
+                    if let Some(link) = link {
+                        external::offer_link(Some(app), link);
+                    }
+                })
+                .await?;
+            }
+            PanelAction::SendPicked { to } => {
+                let (picked, paths) = tokio::sync::oneshot::channel();
+                on_main(&app, move |app| {
+                    mac::hide(app);
+                    mac::pick(picked);
+                })
+                .await?;
+                // Dropped unsent when the picker is cancelled.
+                let Ok(paths) = paths.await else {
+                    return Ok(None);
+                };
                 let items = core.describe_paths(paths).await?;
-                core.send_announced(items, to, false).await
-            };
-            if let Err(err) = sent.await {
-                use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-                app.dialog()
-                    .message(notification_text::error_text(&err))
-                    .title(notification_text::cannot_send())
-                    .kind(MessageDialogKind::Warning)
-                    .show(|_| {});
+                core.send_announced(items, to, false).await?;
+            }
+            PanelAction::SendPaths { to, paths } => {
+                on_main(&app, mac::focus).await?;
+                let items = core.describe_paths(paths).await?;
+                core.send_announced(items, to, false).await?;
+            }
+            PanelAction::SendClipboard { to } => {
+                let copied = match on_main(&app, |_| clipboard::read()).await? {
+                    Ok(copied) => copied,
+                    Err(why) => return Ok(Some(notification_text::clipboard_refusal(why))),
+                };
+                let dir = app.state::<clipboard::CopiedImages>().0.clone();
+                let items = clipboard::items(&core, copied, &dir).await?;
+                core.send_announced(items, to, false).await?;
             }
         }
-        PanelAction::SendPaths { to, paths } => {
-            on_main(&app, mac::focus).await?;
-            let items = core.describe_paths(paths).await?;
-            core.send_announced(items, to, false).await?;
+        Ok(None)
+    };
+    match done.await {
+        // The panel can't say it: it was closed while the files were read.
+        Err(err) if sends && !on_main(&app, |app| mac::visible(app).is_some()).await? => {
+            app.dialog()
+                .message(notification_text::error_text(&err))
+                .title(notification_text::cannot_send())
+                .kind(MessageDialogKind::Warning)
+                .show(|_| {});
+            Ok(None)
         }
-        PanelAction::SendClipboard { to } => {
-            let copied = match on_main(&app, |_| clipboard::read()).await? {
-                Ok(copied) => copied,
-                Err(why) => return Ok(Some(notification_text::clipboard_refusal(why))),
-            };
-            let dir = app.state::<clipboard::CopiedImages>().0.clone();
-            let items = clipboard::items(&core, copied, &dir).await?;
-            core.send_announced(items, to, false).await?;
-        }
+        done => done,
     }
-    Ok(None)
 }
 
 /// Runs `act` on the main thread, where AppKit has to be used.

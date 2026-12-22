@@ -18,6 +18,7 @@ pub use summary::{ContentKind, ContentSummary, TransferPeer};
 use crate::Inner;
 use crate::event::CoreEvent;
 use crate::history::HistoryEntry;
+use crate::outbox::OutboxState;
 use crate::platform::{Notification, SendAction, Storage, load_json, lock, save_json};
 use crate::transfer::{
     Delivery, Direction, IncomingOffer, QuestionId, Recipient, RecipientResult, RecipientState,
@@ -266,6 +267,8 @@ pub(crate) async fn run_notifications(
     let mut senders: HashMap<TransferId, TransferPeer> = HashMap::new();
     // Running sends whose start was notified.
     let mut announced: HashSet<TransferId> = HashSet::new();
+    // Outbox entries notified as waiting, by their id.
+    let mut waiting: HashSet<TransferId> = HashSet::new();
     let mut alerts = Alerts::default();
     let mut batches = Batches::default();
     while let Some(batch) = rx.next().await {
@@ -315,7 +318,7 @@ pub(crate) async fn run_notifications(
                 id,
                 change: TransferChange::Finished { .. },
             }) = &event
-                && announced.remove(id)
+                && (announced.remove(id) || waiting.remove(id))
             {
                 this.platform
                     .notify(Notification::OfferClosed { id: id.clone() });
@@ -332,6 +335,7 @@ pub(crate) async fn run_notifications(
                 }
                 Input::AnnouncedQueued(id, content, to, by_app) => {
                     say(&id, peer_of(&this, &[to]), content, true, by_app);
+                    waiting.insert(id);
                     None
                 }
                 // The moment it asks, before a quick answer could take it away.
@@ -455,6 +459,20 @@ pub(crate) async fn run_notifications(
                 }
                 notify(grouped(&mut batches, contact.as_ref(), note));
             }
+        }
+        // On its way now, under a Transfer's own id, or cancelled.
+        if !waiting.is_empty() {
+            let entries = this.outbox.list();
+            waiting.retain(|id| {
+                let waits = entries.iter().any(|entry| {
+                    entry.id.0 == id.0 && !matches!(entry.state, OutboxState::Delivering { .. })
+                });
+                if !waits {
+                    let id = id.clone();
+                    this.platform.notify(Notification::OfferClosed { id });
+                }
+                waits
+            });
         }
         #[cfg(test)]
         for done in batch.waiters {
@@ -841,9 +859,45 @@ mod tests {
                 sending("stop", two_documents(), false),
                 closed("stop"),
                 sending("later", two_documents(), true),
+                // The Outbox has no such entry (any more).
+                closed("later"),
             ],
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn an_announced_send_that_waits_is_said_until_it_stops_waiting() {
+        let phone = "a".repeat(64);
+        let storage = MemoryStorage::default();
+        let contacts = serde_json::json!([{
+            "id": phone, "name": "Phone", "kind": "myDevice", "blocked": false,
+            "pairedAtMs": 1, "online": false,
+        }]);
+        storage.save("contacts", &contacts.to_string()).unwrap();
+        let platform = Arc::new(Recorder::default());
+        let core = Core::start(platform.clone(), Arc::new(storage))
+            .await
+            .unwrap();
+        let items = vec![crate::SendItem {
+            name: "Text.txt".into(),
+            size: 2,
+            files: None,
+            source: crate::ItemSource::Text { text: "hi".into() },
+        }];
+        let sent = core
+            .send_announced(items, crate::ContactId(phone), false)
+            .await
+            .unwrap();
+        settled(&core, &platform, 1).await;
+        core.cancel_outbox(&sent.queued[0].id).unwrap();
+        settled(&core, &platform, 2).await;
+        let shown = platform.0.lock().unwrap();
+        assert!(matches!(
+            shown[0],
+            Notification::Sending { queued: true, .. }
+        ));
+        assert_eq!(shown[1], closed(&sent.queued[0].id.0));
     }
 
     #[tokio::test]

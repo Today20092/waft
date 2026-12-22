@@ -230,7 +230,7 @@ pub fn focus(app: &AppHandle) {
     }
 }
 
-fn visible(app: &AppHandle) -> Option<WebviewWindow> {
+pub fn visible(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
         .filter(|window| window.is_visible().unwrap_or(false))
 }

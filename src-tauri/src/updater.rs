@@ -1110,12 +1110,12 @@ mod desktop {
         }
     }
 
-    /// The window is out of the way: closed to the tray or minimized. A
+    /// Every window is out of the way: closed to the tray or minimized. A
     /// window left open on screen keeps the update waiting, so a relaunch
     /// never hides or raises a window someone can see.
     fn away(app: &AppHandle) -> bool {
-        app.get_webview_window("main")
-            .is_none_or(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
+        (app.webview_windows().values())
+            .all(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
     }
 
     /// Checks at launch and every [`CHECK_EVERY`], and installs a ready

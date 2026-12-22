@@ -3,6 +3,7 @@
 import {
 	type Contact,
 	type OutboxEntry,
+	type RecipientState,
 	recipientKey,
 	type Transfers,
 	type TransferView,
@@ -26,8 +27,17 @@ export interface PanelPerson {
 	activity: PanelActivity | null
 }
 
+/** The states that end a send for one recipient. */
+const ENDS: RecipientState['kind'][] = [
+	'done',
+	'declined',
+	'partial',
+	'failed',
+	'queued',
+]
+
 /**
- * @param since When the panel opened: how an earlier transfer ended is no news.
+ * @param since When the panel opened: a transfer that ended before is no news.
  */
 export function panelPeople({
 	contacts,
@@ -78,22 +88,45 @@ function activityWith(
 		.filter((key) => view.recipients.some((to) => recipientKey(to) === key))
 	if (!keys.length) return null
 	const states = keys.map((key) => view.states[key]?.kind)
+	const receiving = view.direction === 'receive'
 	if (view.outcome) {
-		if (view.startedAtMs < since || view.outcome.kind === 'cancelled')
+		if ((view.endedAtMs ?? 0) < since || view.outcome.kind === 'cancelled')
 			return null
-		if (states.includes('done') || view.outcome.kind === 'completed')
-			return { kind: 'done', view }
-		return { kind: states.includes('declined') ? 'declined' : 'failed', view }
+		// Turned down here, so no news.
+		if (receiving && view.outcome.kind === 'declined') return null
+	}
+	// A send to several people can be over for one of them before it ends.
+	const over = states.length > 0 && states.every((s) => s && ENDS.includes(s))
+	if (view.outcome || over) {
+		if (states.includes('done')) return { kind: 'done', view }
+		if (states.includes('declined')) return { kind: 'declined', view }
+		// The Outbox has it now.
+		if (states.includes('queued')) return null
+		return {
+			kind: view.outcome?.kind === 'completed' ? 'done' : 'failed',
+			view,
+		}
 	}
 	// Their other devices stop asking once one accepts: follow that one.
 	const moving = keys.find((key) => view.progress[key]?.done)
 	const { done, total } = (moving && view.progress[moving]) || view
-	if (view.direction === 'receive' && !moving) return { kind: 'offered', view }
-	return moving || states.includes('transferring')
-		? {
-				kind: 'moving',
-				view,
-				percent: total ? Math.min(100, Math.floor((done / total) * 100)) : 0,
-			}
+	if (moving || states.includes('transferring'))
+		return {
+			kind: 'moving',
+			view,
+			percent: total ? Math.min(100, Math.floor((done / total) * 100)) : 0,
+		}
+	return receiving
+		? { kind: 'offered', view }
 		: { kind: 'asking', view, percent: 0 }
+}
+
+/** Whether stopping this person's transfer stops nobody else's. */
+export function canStop({ activity, devices }: PanelPerson): boolean {
+	if (activity?.kind === 'waiting') return true
+	if (activity?.kind !== 'moving' && activity?.kind !== 'asking') return false
+	const theirs = devices.map((d) => recipientKey({ kind: 'contact', id: d.id }))
+	return activity.view.recipients.every((to) =>
+		theirs.includes(recipientKey(to))
+	)
 }

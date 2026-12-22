@@ -66,6 +66,11 @@ pub fn files_on(board: &NSPasteboard) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Held by each test that uses a pasteboard: AppKit's crash when two threads
+/// do. The app uses them on the main thread only.
+#[cfg(test)]
+pub static ONE_PASTEBOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use objc2::runtime::ProtocolObject;
@@ -76,6 +81,7 @@ mod tests {
 
     #[test]
     fn a_selection_becomes_its_paths_in_order() {
+        let _alone = ONE_PASTEBOARD.lock();
         let board = NSPasteboard::pasteboardWithUniqueName();
         let dir = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
         let paths = [
