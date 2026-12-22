@@ -117,6 +117,28 @@ pub fn tray_actions() -> (String, String) {
     (t("tray.open"), t("tray.quit"))
 }
 
+/// The title of the dialog that says why nothing was sent.
+#[cfg(target_os = "macos")]
+pub fn cannot_send() -> String {
+    t("tray.cannotSend")
+}
+
+/// Why the clipboard can't be sent.
+#[cfg(target_os = "macos")]
+pub fn clipboard_refusal(why: crate::clipboard::Refusal) -> String {
+    use crate::clipboard::Refusal;
+    t(match why {
+        Refusal::Empty => "tray.clipboard.empty",
+        Refusal::Secret => "tray.clipboard.secret",
+        Refusal::Blocked => "tray.clipboard.blocked",
+    })
+}
+
+/// The label of the button that stops a send.
+pub fn cancel() -> String {
+    t("notify.cancel")
+}
+
 /// What Quit asks while something is running.
 #[cfg_attr(mobile, allow(dead_code))]
 pub struct QuitBusy {
@@ -302,6 +324,36 @@ fn outcome_parts(results: &[RecipientResult]) -> Vec<String> {
         .collect()
 }
 
+/// The same sentence as the app's toasts (`describeError`).
+pub fn error_text(error: &CoreError) -> String {
+    let none = (None, "");
+    let (key, (var, value)) = match error {
+        CoreError::NotFound { what } => ("notFound", (Some("{what}"), what.as_str())),
+        CoreError::InvalidInput { reason } => ("invalidInput", (Some("{reason}"), reason.as_str())),
+        CoreError::Unimplemented { feature } => {
+            ("unimplemented", (Some("{feature}"), feature.as_str()))
+        }
+        CoreError::Storage { reason } => ("storage", (Some("{reason}"), reason.as_str())),
+        CoreError::Network { reason } => ("network", (Some("{reason}"), reason.as_str())),
+        CoreError::Platform { reason } => ("platform", (Some("{reason}"), reason.as_str())),
+        CoreError::NotPairable => ("notPairable", none),
+        CoreError::PinRequired => ("pinRequired", none),
+        CoreError::Busy => ("busy", none),
+        CoreError::WrongCode => ("wrongCode", none),
+        CoreError::FilesGone => ("filesGone", none),
+        CoreError::FilesChanged => ("filesChanged", none),
+        CoreError::LinkExpired => ("linkExpired", none),
+        CoreError::Unconfirmed => ("unconfirmed", none),
+        CoreError::Cancelled => ("cancelled", none),
+    };
+    let body = t(&format!("error.{key}"));
+    let body = match var {
+        Some(var) => body.replace(var, value),
+        None => body,
+    };
+    capitalize(&body)
+}
+
 /// The title and body to show. File names and a stranger's name are only ever
 /// in the body: a locked Android screen shows the title alone.
 pub fn text(note: &Notification) -> (String, String) {
@@ -425,6 +477,20 @@ pub fn text(note: &Notification) -> (String, String) {
             };
             (title, details(from.as_ref(), content))
         }
+        Notification::Sending {
+            to,
+            content,
+            queued,
+            ..
+        } => {
+            let what = what("aKind", content);
+            let title = match to {
+                Some(to) => what_who(&t("notify.sendingWhatTo"), &what, &who(to, "inside")),
+                None => t("notify.sendingWhat").replace("{what}", &what),
+            };
+            let queued = queued.then(|| t("notify.queued"));
+            (title, joined([queued, Some(details(to.as_ref(), content))]))
+        }
         Notification::Sent { to, content, .. } => {
             let what = what("kind", content);
             let title = match to {
@@ -456,7 +522,6 @@ pub fn text(note: &Notification) -> (String, String) {
             sending,
             ..
         } => {
-            let none = (None, "");
             let title = match peer {
                 Some(peer) => t(if *sending {
                     "notify.transferFailed.to"
@@ -470,36 +535,9 @@ pub fn text(note: &Notification) -> (String, String) {
             let Some(error) = error else {
                 return (title, t("notify.private.failed"));
             };
-            let (key, (var, value)) = match error {
-                CoreError::NotFound { what } => ("notFound", (Some("{what}"), what.as_str())),
-                CoreError::InvalidInput { reason } => {
-                    ("invalidInput", (Some("{reason}"), reason.as_str()))
-                }
-                CoreError::Unimplemented { feature } => {
-                    ("unimplemented", (Some("{feature}"), feature.as_str()))
-                }
-                CoreError::Storage { reason } => ("storage", (Some("{reason}"), reason.as_str())),
-                CoreError::Network { reason } => ("network", (Some("{reason}"), reason.as_str())),
-                CoreError::Platform { reason } => ("platform", (Some("{reason}"), reason.as_str())),
-                CoreError::NotPairable => ("notPairable", none),
-                CoreError::PinRequired => ("pinRequired", none),
-                CoreError::Busy => ("busy", none),
-                CoreError::WrongCode => ("wrongCode", none),
-                CoreError::FilesGone => ("filesGone", none),
-                CoreError::FilesChanged => ("filesChanged", none),
-                CoreError::LinkExpired => ("linkExpired", none),
-                CoreError::Unconfirmed => ("unconfirmed", none),
-                CoreError::Cancelled => ("cancelled", none),
-            };
-            // The same sentence as the app's toasts (`describeError`).
-            let body = t(&format!("error.{key}"));
-            let body = match var {
-                Some(var) => body.replace(var, value),
-                None => body,
-            };
             (
                 title,
-                joined([label(peer.as_ref()), Some(capitalize(&body))]),
+                joined([label(peer.as_ref()), Some(error_text(error))]),
             )
         }
     }

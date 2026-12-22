@@ -1,6 +1,7 @@
 //! Desktop tray icon. Closing the window hides it to the tray, so the device
 //! stays reachable for Contacts until the user picks Quit. While this desktop
 //! holds sends for others (ADR 0013), the tray says so, and that line opens History.
+//! A click opens the window; on a Mac, the panel that sends without it (`panel`).
 //! Without a tray to come back from (a GNOME desktop with no tray extension, or
 //! a tray that failed to build), closing the window quits instead.
 
@@ -117,16 +118,29 @@ fn build(app: &App, core: Arc<Core>) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_window(tray.app_handle());
+            let app = tray.app_handle();
+            match event {
+                #[cfg(target_os = "macos")]
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state,
+                    ..
+                } => match button_state {
+                    MouseButtonState::Down => crate::panel::mac::pressed(app),
+                    MouseButtonState::Up => crate::panel::mac::clicked(app),
+                },
+                #[cfg(not(target_os = "macos"))]
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => show_window(app),
+                _ => {}
             }
         })
         .build(app)?;
+    #[cfg(target_os = "macos")]
+    crate::panel::mac::take_drags(app.handle());
     Ok(())
 }
 

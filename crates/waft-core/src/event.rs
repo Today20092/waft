@@ -109,6 +109,14 @@ impl EventBus {
         }
     }
 
+    /// In the same queue as transfer ends, so a send that already ended
+    /// isn't announced after its end.
+    pub(crate) fn announce(&self, input: crate::notify::Input) {
+        if let Some(tx) = &self.notifications {
+            tx.announce(input);
+        }
+    }
+
     pub(crate) fn emit(&self, event: CoreEvent) {
         self.emit_with_folders(event, &Default::default());
     }

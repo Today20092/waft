@@ -389,6 +389,29 @@ impl Core {
         self.inner.send_or_queue(items, to, None, None).await
     }
 
+    /// [`Core::send`] to one contact, asked for away from Waft's screens: a
+    /// notification says so and can cancel it ([`Core::cancel_announced`]).
+    pub async fn send_announced(&self, items: Vec<SendItem>, to: ContactId) -> Result<Sent> {
+        let to = Recipient::Contact { id: to };
+        let content = notify::summary_of(&items);
+        let sent = self.send(items, vec![to.clone()]).await?;
+        let events = &self.inner.events;
+        if let Some(id) = &sent.transfer {
+            events.announce(notify::Input::Announced(id.clone()));
+        }
+        if let Some(entry) = sent.queued.first() {
+            let id = TransferId(entry.id.0.clone());
+            events.announce(notify::Input::AnnouncedQueued(id, content, to));
+        }
+        Ok(sent)
+    }
+
+    /// Cancels the send a `Notification::Sending` was about, by its `id`.
+    pub fn cancel_announced(&self, id: &TransferId) -> Result<()> {
+        self.cancel_transfer(id)
+            .or_else(|_| self.cancel_outbox(&OutboxId(id.0.clone())))
+    }
+
     /// One Recipient that is reachable now: the Transfer's id.
     #[cfg(test)]
     pub(crate) async fn send_one(&self, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {

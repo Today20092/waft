@@ -1,5 +1,6 @@
 import { MapTrifoldIcon } from '@phosphor-icons/react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import type { NavKey } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
@@ -79,6 +80,12 @@ export function ContactsPage({
 	// Back (Android's swipe) leaves a contact's page for the list, like its back arrow.
 	const closeDetail = useRef({ close: () => setOpenId(null) })
 	const [adding, setAdding] = useState<null | 'contact' | 'device'>(null)
+	// The menu bar panel's "Add a device or person" opens the sheet at once.
+	const { state } = useLocation()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once per link; going back makes a new `state` of the same one
+	useEffect(() => {
+		if (state?.add) setAdding('contact')
+	}, [state?.externalLink])
 
 	const sorted = sortContacts(contacts ?? [])
 	const mine = sorted.filter((d) => d.kind === 'myDevice')

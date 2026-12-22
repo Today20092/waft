@@ -113,6 +113,8 @@ export const commands = {
 	 *  the settings page, the UI checks again when it comes back.
 	 */
 	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
+	/**  Returns why there was nothing to send, for the panel to say. */
+	panel: (action: PanelAction_Deserialize, options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("panel", { action }, options)),
 	/**  Starts this phone's offline network, or returns the one already running. */
 	startHotspot: (options?: InvokeOptions) => typedError<Hotspot_Serialize, CoreError>(__TAURI_INVOKE("start_hotspot", undefined, options)),
 	/**  Stops this phone's offline network, if it runs. */
@@ -1262,6 +1264,15 @@ saved: boolean; from?: TransferPeer_Deserialize | null; content: ContentSummary;
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } |
 /**
+ *  A send started away from Waft's screens (`Core::send_announced`), which
+ *  its notification can cancel. Its end replaces it, or `OfferClosed`.
+ */
+{ key: "sending";
+/**  The transfer's id, or its Outbox entry's when `queued`. */
+id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary;
+/**  The contact is offline: it goes once they are online. */
+queued: boolean } |
+/**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.
  */
@@ -1326,6 +1337,15 @@ dropFolder: string | null } |
 saved: boolean; from: TransferPeer_Serialize | null; content: ContentSummary;
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } |
+/**
+ *  A send started away from Waft's screens (`Core::send_announced`), which
+ *  its notification can cancel. Its end replaces it, or `OfferClosed`.
+ */
+{ key: "sending";
+/**  The transfer's id, or its Outbox entry's when `queued`. */
+id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary;
+/**  The contact is offline: it goes once they are online. */
+queued: boolean } |
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.
@@ -1563,6 +1583,31 @@ export type PairWaiting = {
 	deviceId: string,
 	code: string,
 };
+
+/**  One thing the panel asks for. */
+export type PanelAction = PanelAction_Serialize | PanelAction_Deserialize;
+
+/**  One thing the panel asks for. */
+export type PanelAction_Deserialize =
+/**  The page is this tall now. */
+{ kind: "resize"; height: number } | { kind: "close" } |
+/**  Opens Waft itself, at the screen `link` names. */
+{ kind: "open"; link?: string | null } |
+/**  Asks for files and folders, and sends them. */
+{ kind: "sendPicked"; to: ContactId } |
+/**  Sends files dropped on someone. */
+{ kind: "sendPaths"; to: ContactId; paths: string[] } | { kind: "sendClipboard"; to: ContactId };
+
+/**  One thing the panel asks for. */
+export type PanelAction_Serialize =
+/**  The page is this tall now. */
+{ kind: "resize"; height: number } | { kind: "close" } |
+/**  Opens Waft itself, at the screen `link` names. */
+{ kind: "open"; link: string | null } |
+/**  Asks for files and folders, and sends them. */
+{ kind: "sendPicked"; to: ContactId } |
+/**  Sends files dropped on someone. */
+{ kind: "sendPaths"; to: ContactId; paths: string[] } | { kind: "sendClipboard"; to: ContactId };
 
 /**  A new file a Drop folder sends once its unsend delay ends, unless unsent. */
 export type PendingDropFile = {

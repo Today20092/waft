@@ -5,6 +5,8 @@
 mod android;
 mod autostart;
 mod background;
+#[cfg(target_os = "macos")]
+mod clipboard;
 mod crash;
 mod external;
 #[cfg(target_os = "macos")]
@@ -15,6 +17,7 @@ mod hotspot;
 mod ios;
 mod notification_text;
 mod notifications;
+mod panel;
 mod permissions;
 mod platform;
 mod secrets;
@@ -647,6 +650,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::open_firewall_settings,
             permissions::permissions,
             permissions::ask_permission,
+            panel::panel,
             hotspot::start_hotspot,
             hotspot::stop_hotspot,
             updater::check_for_update,
@@ -877,6 +881,8 @@ pub fn run() {
             #[cfg(mobile)]
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
+            #[cfg(target_os = "macos")]
+            app.manage(clipboard::CopiedImages(data_dir.join("clipboard")));
             let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
             // Before the core starts, so its first notifications keep their buttons.
             #[cfg(desktop)]
@@ -910,6 +916,8 @@ pub fn run() {
                 Err(err) => return Err(err.into()),
             };
             platform.set_presence(core.wants_presence());
+            #[cfg(target_os = "macos")]
+            clipboard::tidy_up(&core, &app.state::<clipboard::CopiedImages>().0);
             #[cfg(target_os = "android")]
             {
                 let settings = core.settings();

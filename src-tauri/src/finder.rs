@@ -50,7 +50,7 @@ pub fn init(app: &AppHandle) {
 }
 
 /// The files and folders on a pasteboard, in order.
-fn files_on(board: &NSPasteboard) -> Vec<PathBuf> {
+pub fn files_on(board: &NSPasteboard) -> Vec<PathBuf> {
     let Some(items) = board.pasteboardItems() else {
         return Vec::new();
     };

@@ -32,7 +32,7 @@ fn destination(note: &Notification) -> (String, String) {
         Received { alert, id, .. } | Sent { alert, id, .. } => {
             (format!("transfer:{}", alert.0), format!("details:{}", id.0))
         }
-        TransferFailed { id, .. } | SendEnded { id, .. } => {
+        Sending { id, .. } | TransferFailed { id, .. } | SendEnded { id, .. } => {
             (format!("transfer:{}", id.0), format!("details:{}", id.0))
         }
         IncomingOffer { id, .. } | OfferClosed { id } | OfferDeclined { id, .. } => (
@@ -109,6 +109,8 @@ enum Tap {
     Answer(TransferId, QuestionId, QuestionAnswer),
     /// Does what a send's notification offered: retry, check or send again.
     Resend(TransferId),
+    /// Stops a send.
+    Cancel(TransferId),
     /// Opens what a receive saved, or its folder.
     Show(TransferId),
     /// Opens the transfer's History row.
@@ -193,6 +195,13 @@ fn dispatch(handle: &AppHandle, core: Option<&Arc<Core>>, tap: Option<Tap>) {
                 }
             });
         }
+        (Some(Tap::Cancel(id)), Some(core)) => {
+            // Already sent: its History row says so.
+            if let Err(err) = core.cancel_announced(&id) {
+                log::info!("an old notification cancelled nothing: {err}");
+                show_details(handle, &id);
+            }
+        }
         (Some(Tap::Show(id)), Some(core)) => {
             let row = core.history().into_iter().find(|row| row.id == id);
             let handle = handle.clone();
@@ -209,7 +218,7 @@ fn dispatch(handle: &AppHandle, core: Option<&Arc<Core>>, tap: Option<Tap>) {
                 }
             });
         }
-        (Some(Tap::Details(id) | Tap::Resend(id) | Tap::Show(id)), _) => {
+        (Some(Tap::Details(id) | Tap::Resend(id) | Tap::Show(id) | Tap::Cancel(id)), _) => {
             show_details(handle, &id);
         }
         // A plain tap, or a button from before the core started: the window has the answer.
@@ -273,6 +282,10 @@ fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
                 actions.insert(0, show.build());
             }
             (alert, actions)
+        }
+        Notification::Sending { id, .. } => {
+            let cancel = button("cancel", id, notification_text::cancel());
+            (id, vec![cancel.build()])
         }
         Notification::TransferFailed { id, action, .. }
         | Notification::SendEnded { id, action, .. } => {
@@ -392,6 +405,7 @@ fn tap_of(action_id: &str) -> Option<Tap> {
     let answer = match action {
         "prompt" => return Some(Tap::Prompt(rest.into())),
         "resend" => return Some(Tap::Resend(id())),
+        "cancel" => return Some(Tap::Cancel(id())),
         "show" => return Some(Tap::Show(id())),
         "details" => return Some(Tap::Details(id())),
         "accept" => QuestionAnswer::Accept,
@@ -512,6 +526,7 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         Notification::IncomingOffer { id, .. }
         | Notification::OfferDeclined { id, .. }
         | Notification::Received { alert: id, .. }
+        | Notification::Sending { id, .. }
         | Notification::Sent { alert: id, .. }
         | Notification::SendEnded { id, .. }
         | Notification::TransferFailed { id, .. } => {

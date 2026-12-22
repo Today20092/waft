@@ -166,9 +166,9 @@ pub(super) fn private(mut note: Notification) -> Notification {
             (None, None)
         }
         Notification::Received { from, content, .. } => (from.as_mut(), Some(content)),
-        Notification::Sent { to, content, .. } | Notification::SendEnded { to, content, .. } => {
-            (to.as_mut(), Some(content))
-        }
+        Notification::Sending { to, content, .. }
+        | Notification::Sent { to, content, .. }
+        | Notification::SendEnded { to, content, .. } => (to.as_mut(), Some(content)),
         Notification::TransferFailed { error, peer, .. } => {
             *error = None;
             (peer.as_mut(), None)
@@ -359,6 +359,12 @@ mod tests {
                 from: Some(contact()),
                 content: files(1),
                 already_here: false,
+            },
+            Notification::Sending {
+                id: t.clone(),
+                to: Some(contact()),
+                content: files(1),
+                queued: false,
             },
             Notification::Sent {
                 id: t.clone(),

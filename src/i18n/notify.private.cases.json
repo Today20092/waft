@@ -166,5 +166,24 @@
 		},
 		"Transfer to a contact failed",
 		"Open Waft to see why."
+	],
+	[
+		{
+			"key": "sending",
+			"id": "t",
+			"to": {
+				"kind": "myDevice",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			},
+			"queued": false
+		},
+		"Sending 2 photos to one of your devices",
+		"2.0 KB"
 	]
 ]

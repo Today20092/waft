@@ -40,6 +40,7 @@ import {
 	DeclinedOffer,
 	IncomingRequestDetails,
 } from '@/components/sections/IncomingRequestSheet'
+import { MenuPanel } from '@/components/sections/MenuPanel'
 import { NearbyFallback } from '@/components/sections/NearbyFallback'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
@@ -66,11 +67,13 @@ import {
 	type Recipient,
 	type TransferStatus,
 	TransfersProvider,
+	type TransferView,
 	type WaftClient,
 } from '@/core'
 import type { CoreEvent, UpdateInfo } from '@/core/types'
 import { animals } from '@/lib/animals'
 import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
+import { panelPeople } from '@/lib/panel'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { ContactDetailPage } from '@/routes/contacts'
 import { DevicesPage } from '@/routes/devices'
@@ -1039,6 +1042,69 @@ const whatsNewFlow: Flow = {
 	],
 }
 
+/** The Mac menu bar panel, as its own small window under the icon (#747). */
+const panelContacts = [
+	device('Pixel 8', { kind: 'myDevice', photo: face('fox') }),
+	device('Office PC', { kind: 'myDevice', deviceKind: 'computer' }),
+	device('Sara', { photo: face('red-panda') }),
+	device('Omar', { photo: face('otter') }),
+	device('Mum', {
+		deviceKind: 'tablet',
+		online: false,
+		photo: face('koala'),
+	}),
+]
+const panelSend = (
+	id: string,
+	to: string,
+	more: Partial<TransferView>
+): TransferView => ({
+	...linkReceive({ id }),
+	direction: 'send',
+	recipients: [{ kind: 'contact', id: to }],
+	startedAtMs: 1,
+	bytesPerSecond: 0,
+	samples: [],
+	...more,
+})
+const panelScreen = (
+	more: Partial<Parameters<typeof MenuPanel>[0]> = {},
+	{
+		contacts = panelContacts,
+		transfers = [],
+		outbox = [],
+	}: {
+		contacts?: CoreContact[]
+		transfers?: TransferView[]
+		outbox?: OutboxEntry[]
+	} = {}
+) => (
+	<div className="h-full bg-(image:--brand-gradient) pt-3">
+		<div className="mx-auto w-80 overflow-hidden rounded-2xl border shadow-2xl">
+			<MenuPanel
+				people={panelPeople({
+					contacts,
+					transfers: Object.fromEntries(transfers.map((v) => [v.id, v])),
+					outbox,
+					query: more.query ?? '',
+					since: 0,
+				})}
+				query=""
+				anyone={contacts.length > 0}
+				onQuery={() => {}}
+				onFiles={() => {}}
+				onAnswer={() => {}}
+				onClipboard={() => {}}
+				onStop={() => {}}
+				onSettings={() => {}}
+				onAdd={() => {}}
+				onOpen={() => {}}
+				{...more}
+			/>
+		</div>
+	</div>
+)
+
 export const flows: Flow[] = [
 	{
 		id: 'send',
@@ -1551,6 +1617,86 @@ export const flows: Flow[] = [
 						<DropTarget compact />
 					</ScreenShell>
 				),
+			},
+		],
+	},
+	{
+		id: 'menu-panel',
+		title: 'Mac menu bar panel',
+		quote: 'Put this on my phone without opening Waft',
+		decisions: [
+			[
+				'Who I can send to, and who is online now.',
+				'Click a person to pick files, or send the clipboard',
+				'The X stops a send. A person who is offline gets it later.',
+			],
+			[
+				'Where a dragged file will go: the person lights up.',
+				'Drop it',
+				'Drop it outside, and nothing is sent.',
+			],
+		],
+		counts: {
+			today: 'Open Waft, pick the device, pick the files, Send.',
+			proposed: 'Two clicks, or one drop.',
+		},
+		gaps: [],
+		states: [
+			{ id: 'people', label: 'Everyone', screen: panelScreen() },
+			{
+				id: 'busy',
+				label: 'Sending, asking, sent and waiting',
+				screen: panelScreen(
+					{},
+					{
+						transfers: [
+							panelSend('p1', 'Pixel 8', {
+								progress: {
+									'contact:Pixel 8': { done: 126 * MB, total: 200 * MB },
+								},
+							}),
+							panelSend('p2', 'Sara', {
+								states: { 'contact:Sara': { kind: 'waiting' } },
+							}),
+							panelSend('p4', 'Office PC', { direction: 'receive' }),
+							panelSend('p3', 'Omar', {
+								items: [{ name: 'Report.pdf', size: MB }],
+								outcome: { kind: 'completed' },
+							}),
+						],
+						outbox: [waitingSend('trip', 'Mum', { kind: 'queued' })],
+					}
+				),
+			},
+			{
+				id: 'drop',
+				label: 'Files dragged onto the icon',
+				screen: panelScreen({ dropping: { to: 'Sara' } }),
+			},
+			{
+				id: 'preparing',
+				label: 'Reading a big file',
+				screen: panelScreen({ preparing: 'Office PC' }),
+			},
+			{
+				id: 'secret',
+				label: 'The clipboard holds a password',
+				screen: panelScreen({
+					problem: {
+						to: 'Pixel 8',
+						text: "What you copied is marked as secret, as password managers do, so Waft won't send it.",
+					},
+				}),
+			},
+			{
+				id: 'search',
+				label: 'Search finds nobody',
+				screen: panelScreen({ query: 'Lina' }),
+			},
+			{
+				id: 'nobody',
+				label: 'No contacts yet',
+				screen: panelScreen({}, { contacts: [] }),
 			},
 		],
 	},
