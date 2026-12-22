@@ -6,6 +6,7 @@
 //! Without a tray to come back from (a GNOME desktop with no tray extension, or
 //! a tray that failed to build), closing the window quits instead.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -206,18 +207,25 @@ async fn shown(core: &Core) -> Shown {
 }
 
 /// Rewords the tray when what it says changes.
-// shortcut: a change while the menu is open closes it, worth fixing (by
-// changing the items in place) if anyone notices.
 fn follow(app: AppHandle, core: Arc<Core>) {
     use tokio::sync::broadcast::error::RecvError;
     let mut events = core.subscribe();
     tauri::async_runtime::spawn(async move {
         let mut last = None;
+        // A Mac closes an open menu once nothing holds it, so the last few
+        // stay: a change shows the next time the menu opens.
+        let mut menus = VecDeque::new();
         loop {
             let now = shown(&core).await;
             if last.as_ref() != Some(&now) {
                 if let Some(tray) = app.tray_by_id("main") {
-                    let _ = menu(&app, &now).map(|m| tray.set_menu(Some(m)));
+                    if let Ok(menu) = menu(&app, &now) {
+                        menus.push_back(menu.clone());
+                        let _ = tray.set_menu(Some(menu));
+                    }
+                    if menus.len() > 8 {
+                        menus.pop_front();
+                    }
                     let _ = tray.set_tooltip(Some(tooltip(now.held.as_deref())));
                 }
                 last = Some(now);
