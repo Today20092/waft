@@ -3,6 +3,27 @@
 <!-- Tauri merges this into the macOS and iOS apps' Info.plist (iOS adds Info.ios.plist). -->
 <plist version="1.0">
 <dict>
+	<!-- "Send with Waft" in Finder's right-click menu (src/finder.rs). `NSPortName` is the app's name. -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Send with Waft</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>sendWithWaft</string>
+			<key>NSPortName</key>
+			<string>Waft</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict/>
+		</dict>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Waft uses the local network to find nearby devices and send files straight to them.</string>
 	<!-- The mDNS services Nearby announces: `net::mdns::SERVICE` and `peerdrop::nearby::SERVICE`. -->
