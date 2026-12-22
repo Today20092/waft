@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { parseFixes, parseNotes, pickReleases } from './release-notes'
+import {
+	noteParts,
+	parseFixes,
+	parseNotes,
+	pickReleases,
+} from './release-notes'
 
 const release = (tag: string, prerelease: boolean, notes = ['A thing.']) => ({
 	tag_name: tag,
@@ -27,6 +32,29 @@ describe('parseNotes', () => {
 			"## What's new\n\n- Faces.\n\n## Fixes\n\n- Saves stay safe.\n\n## Signing\n- Unsigned."
 		expect(parseNotes(body)).toEqual(['Faces.'])
 		expect(parseFixes(body)).toEqual(['Saves stay safe.'])
+	})
+})
+
+describe('noteParts', () => {
+	it('splits out bold, code and links', () => {
+		expect(
+			noteParts(
+				'Tap **Send now**, run `waft`, or see [the site](https://x.y/z).'
+			)
+		).toEqual([
+			{ text: 'Tap ' },
+			{ text: 'Send now', kind: 'bold' },
+			{ text: ', run ' },
+			{ text: 'waft', kind: 'code' },
+			{ text: ', or see ' },
+			{ text: 'the site', kind: 'link', href: 'https://x.y/z' },
+			{ text: '.' },
+		])
+	})
+
+	it('leaves plain text, stray marks and links that are not https alone', () => {
+		for (const line of ['Plain.', '2 ** 3 and a `', '[x](javascript:alert)'])
+			expect(noteParts(line)).toEqual([{ text: line }])
 	})
 })
 

@@ -685,6 +685,9 @@ export const en = {
 	'openAtLogin.askTitle': 'Open Waft when you sign in?',
 	'openAtLogin.why':
 		'People can send to you without you opening Waft first. It waits in the background.',
+	'openAtLogin.blockedTitle': 'Your system keeps Waft from opening at login',
+	'openAtLogin.blocked':
+		'Turn Waft on in the system settings page that just opened.',
 	'setup.later': 'Not now',
 	'setup.wakeByPush':
 		'Contacts can reach you while Waft is closed: Google delivers an empty signal that wakes it, with no names or files. Turn off Wake by push in Settings.',

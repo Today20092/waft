@@ -133,7 +133,11 @@ export const commands = {
 	installUpdate: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("install_update", undefined, options)),
 	/**  Whether Waft opens when the user signs in. Always false on phones. */
 	openAtLogin: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("open_at_login", undefined, options)),
-	/**  Turns opening at login on or off, and returns the state the OS now reports. */
+	/**
+	 *  Turns opening at login on or off, and returns the state the OS now reports.
+	 *  On macOS only the user can undo a "no" in System Settings, so turning it on
+	 *  then returns `false` and opens the page where they can.
+	 */
 	setOpenAtLogin: (on: boolean, options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("set_open_at_login", { on }, options)),
 	/**
 	 *  The crash note from the last run, exactly as it would be sent; `None` if

@@ -1,5 +1,6 @@
 ---
 import Icon from '@/components/ui/Icon.astro'
+import Note from '@/components/ui/Note.astro'
 import { getReleases, releaseDate } from '@/data/releaseCollection'
 
 // The timeline, with a jump list and whatever the page puts in the `aside` slot beside it.
@@ -27,13 +28,13 @@ const anchor = (version: string) => `v${version}`
 							</time>
 						</header>
 						<ul class="notes">
-							{r.notes.length > 0 ? r.notes.map((note) => <li>{note}</li>) : r.fixes.length === 0 && <li>Fixes and improvements.</li>}
+							{r.notes.length > 0 ? r.notes.map((note) => <li><Note line={note} /></li>) : r.fixes.length === 0 && <li>Fixes and improvements.</li>}
 						</ul>
 						{r.fixes.length > 0 && (
 							<>
 								<h3 class="fixes">Fixes</h3>
 								<ul class="notes">
-									{r.fixes.map((fix) => <li>{fix}</li>)}
+									{r.fixes.map((fix) => <li><Note line={fix} /></li>)}
 								</ul>
 							</>
 						)}

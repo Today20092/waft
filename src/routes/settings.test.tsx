@@ -74,7 +74,8 @@ async function openSettings(
 	installUpdate = vi.fn(async () => null),
 	setOpenAtLogin = vi.fn(async (on: boolean) => on),
 	installUpdatesAutomatically?: boolean,
-	notify: Partial<Settings> = {}
+	notify: Partial<Settings> = {},
+	openAtLogin = vi.fn(async () => false)
 ) {
 	const checkForUpdate = vi.fn(async () => update)
 	const patchSettings = vi.fn(async () => ({}))
@@ -115,7 +116,7 @@ async function openSettings(
 		}),
 		checkForUpdate,
 		installUpdate,
-		openAtLogin: async () => false,
+		openAtLogin,
 		holding: async () => holdingNow,
 		setOpenAtLogin,
 	} as unknown as WaftClient
@@ -453,6 +454,32 @@ describe('Open at login', () => {
 		await settle()
 		expect(toggle().getAttribute('aria-checked')).toBe('false')
 		expect(screen.getByText("That didn't work")).not.toBeNull()
+	})
+
+	it('stays off and says where to allow it when the system has it off', async () => {
+		await openSettings(
+			null,
+			undefined,
+			vi.fn(async () => false)
+		)
+
+		fireEvent.click(toggle())
+		await settle()
+		expect(toggle().getAttribute('aria-checked')).toBe('false')
+		expect(
+			screen.getByText('Your system keeps Waft from opening at login')
+		).not.toBeNull()
+	})
+
+	it('reads it again when the window comes back from system settings', async () => {
+		const openAtLogin = vi.fn(async () => true)
+		await openSettings(null, undefined, undefined, undefined, {}, openAtLogin)
+		expect(toggle().getAttribute('aria-checked')).toBe('true')
+
+		openAtLogin.mockResolvedValue(false)
+		fireEvent.focus(window)
+		await settle()
+		expect(toggle().getAttribute('aria-checked')).toBe('false')
 	})
 
 	it('is not offered in a browser tab', async () => {
