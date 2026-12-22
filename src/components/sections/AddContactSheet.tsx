@@ -24,6 +24,7 @@ import { useTranslation } from '@/i18n'
 import { deviceLabel, nearbyAppName, toFace } from '@/lib/format'
 import { inviteKind } from '@/lib/invite'
 import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
+import { cn } from '@/lib/utils'
 import { ContactFace } from './ContactFace'
 import { ContactList } from './ContactList'
 import { CopyButton } from './CopyButton'
@@ -168,7 +169,15 @@ export function AddContactSheet({
 					{inviteError}
 				</StatusNotice>
 			) : (
-				<Waiting title={t('contacts.add.makingCode')} />
+				// As tall as the code that replaces it, so the sheet opens at its size.
+				<div
+					className={cn(
+						'flex flex-col justify-center',
+						IS_NEARBY_CAPABLE ? 'min-h-108' : 'min-h-76'
+					)}
+				>
+					<Waiting title={t('contacts.add.makingCode')} />
+				</div>
 			)}
 			<InviteField
 				onPair={pairWith}
@@ -211,7 +220,11 @@ export function AddContactSheet({
 								key={tab}
 								initial={{ opacity: 0, y: 8 }}
 								animate={{ opacity: 1, y: 0 }}
-								className="flex flex-col gap-4"
+								// One height for every tab, so the tabs stay under the finger.
+								className={cn(
+									'flex flex-col gap-4',
+									IS_NEARBY_CAPABLE ? 'min-h-134' : 'min-h-101'
+								)}
 							>
 								{tab === 'qr' && qr}
 								{tab === 'nearby' && (

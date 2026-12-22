@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
+import { SteadyLabel } from '@/components/ui/steady-label'
 import { errorMessage, type FirewallBlock, useClient } from '@/core'
 import { useTranslation } from '@/i18n'
 import { RELAY_LABEL_AFTER_MS } from '@/lib/format'
@@ -65,12 +66,13 @@ export function RelayHint() {
 			title={t(fixable ? 'relayHint.blockedTitle' : 'relayHint.publicTitle')}
 		>
 			<p>{t(fixable ? 'relayHint.blockedBody' : 'relayHint.publicBody')}</p>
-			{problem && <p className="text-foreground">{problem}</p>}
 			<div className="flex flex-wrap gap-2">
 				{fixable && (
 					// Not `loading`: a disabled button loses keyboard focus.
 					<Button aria-disabled={busy} onClick={() => void fix()}>
-						{t(busy ? 'relayHint.fixing' : 'relayHint.fix')}
+						<SteadyLabel reserve={[t('relayHint.fix'), t('relayHint.fixing')]}>
+							{t(busy ? 'relayHint.fixing' : 'relayHint.fix')}
+						</SteadyLabel>
 					</Button>
 				)}
 				<Button
@@ -84,6 +86,7 @@ export function RelayHint() {
 					{t('relayHint.settings')}
 				</Button>
 			</div>
+			{problem && <p className="text-foreground">{problem}</p>}
 		</StatusNotice>
 	)
 }

@@ -1321,6 +1321,23 @@ describe('a link share', () => {
 		expect(screen.getByRole('button', { name: 'Send more' })).toBeTruthy()
 	})
 
+	it('says why no link could be made, and offers another try', async () => {
+		const { publish, sent } = await sharing()
+		publish({ link: null })
+		expect(screen.getByText('Making your link…')).toBeTruthy()
+		publish({
+			link: null,
+			outcome: {
+				kind: 'failed',
+				error: { kind: 'other', message: 'No relay' },
+			} as unknown as TransferStatus['outcome'],
+		})
+		expect(screen.queryByText('Making your link…')).toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: 'Create new link' }))
+		await act(async () => {})
+		expect(sent()).toBe(2)
+	})
+
 	it('offers a new link when nobody used it in time', async () => {
 		const { publish, sent } = await sharing()
 		publish({

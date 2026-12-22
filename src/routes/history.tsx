@@ -446,6 +446,7 @@ export function HistoryPage() {
 			// Sent again: the new attempt shows in progress. Until it ends, this
 			// row offers no second one.
 			// A live transfer decides that; a queued-only send ends when it leaves the Outbox.
+			entry.below = true
 			entry.tone = 'muted'
 			entry.status = again.missing
 				? t('sendScreen.someFilesGone', { count: again.missing })

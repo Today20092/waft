@@ -11,7 +11,7 @@ import {
 	QrCodeIcon,
 	WifiHighIcon,
 } from '@phosphor-icons/react'
-import { type ReactNode, useState } from 'react'
+import { type ComponentProps, type ReactNode, useState } from 'react'
 import { NavCounts } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
@@ -48,6 +48,7 @@ import { ShareLink } from '@/components/sections/ShareLink'
 import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { UndoSend } from '@/components/sections/UndoSend'
+import { VersionRow } from '@/components/sections/VersionRow'
 import { Waiting } from '@/components/sections/Waiting'
 import { WaitingToSend } from '@/components/sections/WaitingToSend'
 import { WhatsNewList } from '@/components/sections/WhatsNewList'
@@ -67,7 +68,7 @@ import {
 	TransfersProvider,
 	type WaftClient,
 } from '@/core'
-import type { CoreEvent } from '@/core/types'
+import type { CoreEvent, UpdateInfo } from '@/core/types'
 import { animals } from '@/lib/animals'
 import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
@@ -854,17 +855,16 @@ const aboutGroup = (
 			About
 		</h2>
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
-			<div className="flex items-center justify-between gap-3 px-4 py-3.5">
-				<span className="min-w-0 flex-1">
-					<span className="block font-medium text-sm">Version</span>
-					<span className="block text-muted-foreground text-xs tabular-nums">
-						0.10.0-rc.4 · Up to date
-					</span>
-				</span>
-				<Button size="sm" variant="outline" className="rounded-full">
-					Check now
-				</Button>
-			</div>
+			<VersionRow
+				version="0.10.0-rc.4"
+				update={{ version: '0.10.0-rc.4', available: false } as UpdateInfo}
+				automatic
+				check="idle"
+				installing={false}
+				offered
+				onCheck={() => {}}
+				onApply={() => {}}
+			/>
 			<button
 				type="button"
 				className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
@@ -890,6 +890,53 @@ const aboutGroup = (
 			</div>
 		</div>
 	</section>
+)
+const newer = (state: UpdateInfo['state']) => ({
+	update: {
+		version: '0.17.0',
+		available: true,
+		state,
+		downloadUrl: null,
+		manualOnly: null,
+	} as UpdateInfo,
+})
+const updateSteps: [string, Partial<ComponentProps<typeof VersionRow>>][] = [
+	['idle', {}],
+	['checking', { check: 'checking' }],
+	[
+		'up to date',
+		{
+			check: 'done',
+			update: { version: '0.16.1', available: false } as UpdateInfo,
+		},
+	],
+	['no answer', { check: 'failed' }],
+	['available', newer(null)],
+	['downloading', newer({ kind: 'downloading', percent: 7 })],
+	['almost there', newer({ kind: 'downloading', percent: 100 })],
+	['ready', newer({ kind: 'ready' })],
+]
+const updateStepsScreen = (android: boolean) => (
+	<ScreenShell title="Settings" nav="settings">
+		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
+			{updateSteps.map(([step, props]) => (
+				<div key={step} data-update-step={step}>
+					<VersionRow
+						version="0.16.1"
+						update={null}
+						automatic={!android}
+						check="idle"
+						installing={false}
+						offered
+						android={android}
+						onCheck={() => {}}
+						onApply={() => {}}
+						{...props}
+					/>
+				</div>
+			))}
+		</div>
+	</ScreenShell>
 )
 const whatsNewFlow: Flow = {
 	id: 'whats-new',
@@ -947,6 +994,16 @@ const whatsNewFlow: Flow = {
 					{aboutGroup}
 				</ScreenShell>
 			),
+		},
+		{
+			id: 'update-steps-phone',
+			label: 'An update on Android, step by step: every row is one size',
+			screen: updateStepsScreen(true),
+		},
+		{
+			id: 'update-steps-desktop',
+			label: 'An update on a computer, step by step: every row is one size',
+			screen: updateStepsScreen(false),
 		},
 		{
 			id: 'loading',
@@ -1245,9 +1302,9 @@ export const flows: Flow[] = [
 									You can close Waft. Office PC delivers to Omar and Sara when
 									they’re online.
 								</p>
-								<div className="flex gap-2 *:flex-1 *:rounded-full">
-									{S('Cancel', 'ghost')}
+								<div className="flex flex-col gap-2 *:rounded-full">
 									{P('Hand to Office PC')}
+									{S('Cancel', 'ghost')}
 								</div>
 							</div>
 						}

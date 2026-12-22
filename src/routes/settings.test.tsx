@@ -307,7 +307,7 @@ describe('Settings updates', () => {
 			true
 		)
 
-		expect(screen.getByText('Downloading Waft 9.9.0…')).not.toBeNull()
+		expect(screen.getByText('Downloading 9.9.0…')).not.toBeNull()
 		expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
 	})
 
@@ -391,7 +391,9 @@ describe('Settings updates', () => {
 			newer('9.9.0', null, { state: { kind: 'downloading', percent: 42 } })
 		)
 
-		const button = screen.getByRole('button', { name: 'Downloading 42%' })
+		expect(screen.getByText('Downloading 9.9.0…')).not.toBeNull()
+		expect(screen.getByText('42%')).not.toBeNull()
+		const button = screen.getByRole('button', { name: /Update/ })
 		expect(button.hasAttribute('disabled')).toBe(true)
 	})
 

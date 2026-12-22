@@ -146,7 +146,8 @@ export function RecipientProgress({
 								initial={{ opacity: 0, y: 4 }}
 								animate={{ opacity: 1, y: 0 }}
 								className={cn(
-									source ? 'line-clamp-2' : 'truncate',
+									// Room for both lines, so a speed that wraps moves nothing.
+									source ? 'line-clamp-2 min-h-8' : 'truncate',
 									// Fixed-width digits, so a ticking speed doesn't nudge the line.
 									'text-xs tabular-nums',
 									toneText[r.tone ?? 'default']
@@ -158,8 +159,14 @@ export function RecipientProgress({
 									r.status
 								)}
 							</motion.div>
-							{r.hint && (
-								<p className="wrap-break-word text-muted-foreground text-xs">
+							{r.hint != null && (
+								<p
+									className={cn(
+										'wrap-break-word text-muted-foreground text-xs tabular-nums',
+										// Without a source the hint is the live line.
+										!source && 'min-h-8 @3xl:min-h-4'
+									)}
+								>
 									{r.hint}
 								</p>
 							)}
@@ -178,7 +185,8 @@ export function RecipientProgress({
 								r.stage !== 'declined' && (
 									<span
 										className={cn(
-											'flex items-baseline font-semibold text-lg tabular-nums',
+											// As wide as 100%, so the words beside it keep their width.
+											'flex min-w-12 shrink-0 items-baseline justify-end font-semibold text-lg tabular-nums',
 											r.stage === 'done' && 'text-muted-foreground'
 										)}
 									>

@@ -195,6 +195,64 @@ export function WaitingToSend({
 					{t('outboxScreen.waitsHere', { count: here.length })}
 				</p>
 			)}
+			<ul className="flex flex-col gap-3">
+				{sends.map((send) => {
+					const row = rowOf(send)
+					const d = deviceOf(send)
+					const contact = d
+						? faceOf(d, row)
+						: { name: t('sender.unfinished.noDevice') }
+					const action = actionOf(send, row)
+					return (
+						<li
+							key={send.id}
+							className="flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-2"
+						>
+							{/* The card opens its sheet; its action sits beside it, never inside. */}
+							<button
+								type="button"
+								onClick={() => setOpenId(send.id)}
+								className="flex min-w-0 grow basis-56 items-center gap-3 rounded-2xl p-1 text-left transition-colors hover:bg-muted active:bg-muted"
+							>
+								<ContactFace
+									contact={contact}
+									size={44}
+									showLabel={false}
+									progress={row.progress}
+								/>
+								<span className="min-w-0 flex-1">
+									<span className="block truncate font-medium text-sm">
+										{what(send)}
+									</span>
+									<span className="block truncate text-muted-foreground text-xs">
+										{contact.name}
+										{contact.device && ` · ${contact.device}`}
+									</span>
+									<span
+										className={cn(
+											'mt-0.5 block text-xs tabular-nums',
+											toneText[row.tone]
+										)}
+									>
+										{row.shimmer ? (
+											<TextShimmer as="span">{row.status}</TextShimmer>
+										) : (
+											row.status
+										)}
+									</span>
+									{row.custody && (
+										<span className="block text-muted-foreground text-xs">
+											{row.custody}
+										</span>
+									)}
+								</span>
+							</button>
+							{action && <div className="ms-auto shrink-0 pe-1">{action}</div>}
+						</li>
+					)
+				})}
+			</ul>
+			{/* Below the sends: these come and go with other devices, and must not push a row. */}
 			{suggest && (
 				<StatusNotice tone="info" title={t('outboxScreen.suggestTitle')}>
 					<div className="flex flex-col gap-2">
@@ -233,60 +291,6 @@ export function WaitingToSend({
 					/>
 				</div>
 			)}
-			<ul className="flex flex-col gap-3">
-				{sends.map((send) => {
-					const row = rowOf(send)
-					const d = deviceOf(send)
-					const contact = d
-						? faceOf(d, row)
-						: { name: t('sender.unfinished.noDevice') }
-					const action = actionOf(send, row)
-					return (
-						<li
-							key={send.id}
-							className="flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-2"
-						>
-							{/* The card opens its sheet; its action sits beside it, never inside. */}
-							<button
-								type="button"
-								onClick={() => setOpenId(send.id)}
-								className="flex min-w-0 grow basis-56 items-center gap-3 rounded-2xl p-1 text-left transition-colors hover:bg-muted active:bg-muted"
-							>
-								<ContactFace
-									contact={contact}
-									size={44}
-									showLabel={false}
-									progress={row.progress}
-								/>
-								<span className="min-w-0 flex-1">
-									<span className="block truncate font-medium text-sm">
-										{what(send)}
-									</span>
-									<span className="block truncate text-muted-foreground text-xs">
-										{contact.name}
-										{contact.device && ` · ${contact.device}`}
-									</span>
-									<span
-										className={cn('mt-0.5 block text-xs', toneText[row.tone])}
-									>
-										{row.shimmer ? (
-											<TextShimmer as="span">{row.status}</TextShimmer>
-										) : (
-											row.status
-										)}
-									</span>
-									{row.custody && (
-										<span className="block text-muted-foreground text-xs">
-											{row.custody}
-										</span>
-									)}
-								</span>
-							</button>
-							{action && <div className="ms-auto shrink-0 pe-1">{action}</div>}
-						</li>
-					)
-				})}
-			</ul>
 
 			<Drawer open={!!open} onOpenChange={(o) => !o && close()}>
 				<DrawerPopup showBar>
