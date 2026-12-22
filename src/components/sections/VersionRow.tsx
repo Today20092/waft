@@ -105,29 +105,29 @@ export function VersionRow({
 				<div
 					className={cn(
 						'text-muted-foreground text-xs tabular-nums',
-						(offered || IS_TAURI) && 'min-h-4'
+						(offered || IS_TAURI) && 'min-h-4',
+						// A window at its narrowest wraps some of these: room for two lines.
+						!android && offered && 'max-[30rem]:min-h-8'
 					)}
 				>
-					<span role="status">{status}</span>
+					<div role="status" className="inline">
+						{status}
+						{failed && <span className="block">{failed.reason}</span>}
+					</div>
 					{/* Outside the status, so a screen reader isn't told every percent. */}
 					{typeof downloading?.percent === 'number' && (
 						<span> {downloading.percent}%</span>
 					)}
 				</div>
-				{failed && (
-					<div className="text-muted-foreground text-xs">
-						{failed.reason}
-						{next?.downloadUrl && (
-							<Button
-								size="xs"
-								variant="link"
-								className="-ms-2 flex"
-								onClick={() => void openInBrowser(next.downloadUrl ?? '')}
-							>
-								{t('settingsScreen.updateFromGithub')}
-							</Button>
-						)}
-					</div>
+				{failed && next?.downloadUrl && (
+					<Button
+						size="xs"
+						variant="link"
+						className="-ms-2 text-muted-foreground"
+						onClick={() => void openInBrowser(next.downloadUrl ?? '')}
+					>
+						{t('settingsScreen.updateFromGithub')}
+					</Button>
 				)}
 			</div>
 			{(offered || next) && (

@@ -409,19 +409,27 @@ export function SendPage() {
 	const faces = targets.map((d) => d.face)
 
 	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
-	const linkError = link?.error && (
+	// Refused at once, or failed later, such as with no relay to make a link through.
+	const linkFailure =
+		link?.error ??
+		(linkTransfer?.outcome?.kind === 'failed'
+			? linkTransfer.outcome.error
+			: undefined)
+	const linkError = linkFailure && (
 		<StatusNotice
 			tone="error"
 			title={t('sendScreen.failed')}
 			action={
 				<ReportThis
 					what="send"
-					error={link.error}
+					error={linkFailure}
 					onOpen={() => setLinkOpen(false)}
 				/>
 			}
 		>
-			{link.error}
+			{typeof linkFailure === 'string'
+				? linkFailure
+				: describeError(linkFailure)}
 		</StatusNotice>
 	)
 	const codeTransfer = code?.transfer ? transfers[code.transfer] : undefined
@@ -1303,7 +1311,7 @@ export function SendPage() {
 								<StatusNotice tone="info" title={t('sendScreen.linkExpired')}>
 									{t('sendScreen.linkExpiredBody')}
 								</StatusNotice>
-							) : linkTransfer?.link ? (
+							) : linkError ? null : linkTransfer?.link ? (
 								<ShareLink
 									url={linkTransfer.link}
 									onShare={
@@ -1313,7 +1321,7 @@ export function SendPage() {
 									note={t('sendScreen.linkNote')}
 								/>
 							) : (
-								!linkError && <Waiting title={t('sendScreen.makingLink')} />
+								<Waiting title={t('sendScreen.makingLink')} />
 							)}
 						</div>
 						<div className="flex gap-2 *:flex-1 *:rounded-full">
@@ -1328,7 +1336,7 @@ export function SendPage() {
 								{t('sendScreen.stop')}
 							</Button>
 							{shareTab === 'link' &&
-								linkTransfer?.outcome?.kind === 'expired' && (
+								(linkError || linkTransfer?.outcome?.kind === 'expired') && (
 									<Button size="lg" onClick={() => void sender.shareLink()}>
 										{t('sendScreen.newLink')}
 									</Button>

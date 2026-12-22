@@ -26,7 +26,11 @@ export function useOpenAtLogin() {
 				last.set(client, value)
 				if (current) setOn(value)
 			},
-			() => {}
+			() => {
+				// Not known any more: no switch, rather than an old answer.
+				last.delete(client)
+				if (current) setOn(null)
+			}
 		)
 		return () => {
 			current = false

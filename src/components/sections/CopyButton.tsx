@@ -22,7 +22,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
 	const text_ = {
 		idle,
 		copied: t('contacts.add.copied'),
-		failed: t('shareLink.copyFailed'),
+		failed: t('shareLink.notCopied'),
 	}[state]
 	return (
 		<Button
@@ -37,7 +37,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
 		>
 			{/* The em and en space stand for the icon and its gap. */}
 			<SteadyLabel
-				reserve={[idle, t('contacts.add.copied')].map(
+				reserve={[idle, t('contacts.add.copied'), t('shareLink.notCopied')].map(
 					(text) => `\u2003\u2002${text}`
 				)}
 			>

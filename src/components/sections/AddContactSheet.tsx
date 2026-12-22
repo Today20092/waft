@@ -223,9 +223,7 @@ export function AddContactSheet({
 								// One height for every tab, so the tabs stay under the finger.
 								className={cn(
 									'flex flex-col gap-4',
-									IS_NEARBY_CAPABLE
-										? 'min-h-[min(33rem,65dvh)]'
-										: 'min-h-[min(25rem,65dvh)]'
+									IS_NEARBY_CAPABLE ? 'min-h-134' : 'min-h-101'
 								)}
 							>
 								{tab === 'qr' && qr}

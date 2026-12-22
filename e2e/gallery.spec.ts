@@ -36,13 +36,19 @@ test('the photo crop shows the pixels that will be saved', async ({ page }) => {
 
 // Each step of an update takes the last one's place: a taller row or a wider
 // button would make Settings jump under the person's finger.
-for (const [view, size] of Object.entries(views)) {
-	test(`an update keeps its row still (${view})`, async ({ page }) => {
+for (const [name, view, size] of [
+	['phone', 'phone', views.phone],
+	['desktop', 'desktop', views.desktop],
+	// The app's narrowest window; the gallery draws it in the phone frame.
+	['narrow desktop', 'phone', { width: 360, height: 640 }],
+] as const) {
+	const platform = name === 'phone' ? 'phone' : 'desktop'
+	test(`an update keeps its row still (${name})`, async ({ page }) => {
 		await page.setViewportSize(size)
 		await page.goto(`/__ux?view=${view}`)
 		await page.getByLabel('Flow', { exact: true }).selectOption('whats-new')
 		const steps = page.locator(
-			`[id$="update-steps-${view}"] [data-frame="${view}"] [data-update-step]`
+			`[id$="update-steps-${platform}"] [data-frame="${view}"] [data-update-step]`
 		)
 		await expect(steps.first()).toBeVisible({ timeout: 30_000 })
 		const sizes = await steps.evaluateAll((rows) =>

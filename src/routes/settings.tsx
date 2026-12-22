@@ -174,21 +174,20 @@ function About({
 	const apply = () => {
 		if (!update) return
 		// Trying again reports in the row, not in a toast.
-		if (update.state?.kind === 'failed') {
-			setInstalling(false)
-			void client.installUpdate().catch(() => {})
-			return
-		}
+		if (update.state?.kind === 'failed')
+			return void client.installUpdate().catch(() => {})
 		// A download only opens the browser, so the button stays usable.
 		if (!update.downloadUrl) setInstalling(true)
-		applyUpdate(client, update).catch((e) => {
-			setInstalling(false)
-			toastManager.add({
-				title: t('settingsScreen.updateFailed'),
-				description: errorMessage(e),
-				type: 'error',
-			})
-		})
+		applyUpdate(client, update)
+			.catch((e) =>
+				toastManager.add({
+					title: t('settingsScreen.updateFailed'),
+					description: errorMessage(e),
+					type: 'error',
+				})
+			)
+			// Still here, so it didn't restart: offer it again.
+			.finally(() => setInstalling(false))
 	}
 	// Desktop only: phones and the browser update another way.
 	const desktop = IS_TAURI && !IS_MOBILE && automatic !== undefined

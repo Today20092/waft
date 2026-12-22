@@ -72,6 +72,7 @@ export const en = {
 	'shareLink.copy': 'Copy',
 	'shareLink.share': 'Share link',
 	'shareLink.copyFailed': "Couldn't copy",
+	'shareLink.notCopied': 'Not copied',
 	'browserRelay.title': 'Browser transfers use a relay',
 	'browserRelay.body':
 		'In a browser, transfers always go through a relay, which only sees encrypted data. They may be slower than in the Waft app.',
