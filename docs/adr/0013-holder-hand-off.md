@@ -163,4 +163,5 @@ A busy recipient could save 500 more sends before a second holder came back. A s
 
 - The recipient now keeps an answer for the lifetime of the copies, with the allowances for older holders and clock differences in [x-hold](../protocol/x-hold.md). This replaces the last-500 rule. New holders pass on the original deadline.
 - My devices shares fingerprints of saves and declines (ADR 0017). A save identifies the delivery, a decline identifies the attempt, and a send addressed to individual devices includes the target in each key. Only the device that received the file can sign for it.
+- A first send to a contact goes out before its files are read, so it carries no `plain` (#758). The recipient, and their other devices, then know a held copy of it by its delivery alone. A send that goes on after a pause reads the files first and names `plain`, as a holder may have delivered its copy meanwhile.
 - An answer can arrive while another device is asking. It closes that question. If the devices cannot reach each other, they can still ask independently until they sync.
