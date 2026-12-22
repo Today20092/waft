@@ -280,6 +280,9 @@ fn menu<R: Runtime, M: Manager<R>>(app: &M, shown: &Shown) -> tauri::Result<Menu
 mod mac {
     use std::path::Path;
 
+    use block2::RcBlock;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     use waft_core::{Result, SendItem};
 
@@ -292,20 +295,10 @@ mod mac {
         match id.split_once(':') {
             Some(("files", to)) => {
                 let to = ContactId(to.into());
-                // A menu bar app isn't in front, and its picker would open
-                // behind the app that is.
-                if let Some(mtm) = objc2::MainThreadMarker::new() {
-                    #[expect(deprecated)] // `activate` alone asks, and is often refused.
-                    objc2_app_kit::NSApplication::sharedApplication(mtm)
-                        .activateIgnoringOtherApps(true);
-                }
-                app.dialog().file().pick_files(move |picked| {
-                    let Some(picked) = picked else { return };
-                    let paths = (picked.into_iter())
-                        .filter_map(|p| Some(p.into_path().ok()?.display().to_string()))
-                        .collect();
-                    start(app, to, core.clone(), async move {
-                        core.describe_paths(paths).await
+                pick(move |paths| {
+                    start(app.clone(), to.clone(), core.clone(), {
+                        let core = core.clone();
+                        async move { core.describe_paths(paths).await }
                     });
                 });
             }
@@ -320,6 +313,30 @@ mod mac {
             },
             _ => {}
         }
+    }
+
+    /// Asks for files and folders. Not the dialog plugin's picker: that one
+    /// opens as part of Waft's window, and brings the window with it.
+    fn pick(picked: impl Fn(Vec<String>) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return log::warn!("no file picker: not on the main thread");
+        };
+        // A menu bar app isn't in front, and its picker would open behind the
+        // app that is.
+        #[expect(deprecated)] // `activate` only asks, and is often refused.
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseDirectories(true);
+        panel.setAllowsMultipleSelection(true);
+        let from = panel.clone();
+        let done = RcBlock::new(move |answer| {
+            if answer == NSModalResponseOK {
+                let urls = from.URLs();
+                let paths = urls.iter().filter_map(|url| url.path());
+                picked(paths.map(|path| path.to_string()).collect());
+            }
+        });
+        panel.beginWithCompletionHandler(&done);
     }
 
     fn start(
