@@ -117,22 +117,6 @@ pub fn tray_actions() -> (String, String) {
     (t("tray.open"), t("tray.quit"))
 }
 
-/// What the Mac's menu calls each contact and the two ways to send to it.
-#[cfg(target_os = "macos")]
-pub fn tray_contact(name: &str, online: bool) -> String {
-    if online {
-        name.to_owned()
-    } else {
-        t("tray.offline").replace("{name}", name)
-    }
-}
-
-/// "Send files…" and "Send clipboard".
-#[cfg(target_os = "macos")]
-pub fn tray_sends() -> (String, String) {
-    (t("tray.sendFiles"), t("tray.sendClipboard"))
-}
-
 /// The title of the dialog that says why nothing was sent.
 #[cfg(target_os = "macos")]
 pub fn cannot_send() -> String {

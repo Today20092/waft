@@ -51,6 +51,7 @@ export const browserShell = {
 	revealInFolder: () => unavailable('showing files in a folder'),
 	// The page shares through the Web Share API itself (ShareLink).
 	shareText: () => unavailable('sharing from here'),
+	panel: () => unavailable('the menu bar panel'),
 	takeExternalItems: async () => [],
 	// A share, pairing or request link opens the page itself (usewaft.app/receive#<ticket>,
 	// usewaft.app/pair#<invite>, usewaft.app/request#<device>.<token>). `link-capture`

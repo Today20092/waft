@@ -1,4 +1,4 @@
-//! What is on the Mac's clipboard, for "Send clipboard" in the menu bar menu.
+//! What is on the Mac's clipboard, for "Send clipboard" in the menu bar panel.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -24,6 +24,9 @@ const SECRET: [&str; 2] = [
 
 /// How long a copied image is kept once nothing in Waft needs it.
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The folder for copied images that are sent, managed by the app.
+pub struct CopiedImages(pub PathBuf);
 
 #[derive(Debug, PartialEq)]
 pub enum Copied {

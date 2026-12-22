@@ -17,6 +17,7 @@ mod hotspot;
 mod ios;
 mod notification_text;
 mod notifications;
+mod panel;
 mod permissions;
 mod platform;
 mod secrets;
@@ -650,6 +651,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::open_firewall_settings,
             permissions::permissions,
             permissions::ask_permission,
+            panel::panel,
             hotspot::start_hotspot,
             hotspot::stop_hotspot,
             updater::check_for_update,
@@ -880,8 +882,8 @@ pub fn run() {
             #[cfg(mobile)]
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
-            #[cfg(desktop)]
-            let copied_images = data_dir.join("clipboard");
+            #[cfg(target_os = "macos")]
+            app.manage(clipboard::CopiedImages(data_dir.join("clipboard")));
             let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
             // Before the core starts, so its first notifications keep their buttons.
             #[cfg(desktop)]
@@ -964,7 +966,7 @@ pub fn run() {
             });
             #[cfg(desktop)]
             {
-                tray::init(app, core.clone(), !show_window, copied_images);
+                tray::init(app, core.clone(), !show_window);
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
                     let core = core.clone();
