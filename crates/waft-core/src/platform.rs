@@ -58,7 +58,7 @@ pub trait Platform: Send + Sync {
     fn notify(&self, notification: Notification);
 
     /// Whether a notification shown can be taken away again. Where it can't
-    /// (Windows, macOS), each question is shown once, not again each time the
+    /// (Windows), each question is shown once, not again each time the
     /// user leaves the app.
     fn can_close_notifications(&self) -> bool {
         true
