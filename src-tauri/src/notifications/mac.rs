@@ -147,6 +147,8 @@ pub fn show(note: Notice) {
             Some("decline") => UNNotificationActionOptions::Destructive,
             // Writes over files, so not from a locked screen.
             Some("replace") => UNNotificationActionOptions::AuthenticationRequired,
+            // Opens Waft, and only macOS can give it the keyboard focus.
+            Some("details") => UNNotificationActionOptions::Foreground,
             _ => UNNotificationActionOptions::empty(),
         };
         actions.push(UNNotificationAction::actionWithIdentifier_title_options(
