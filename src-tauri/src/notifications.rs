@@ -8,7 +8,9 @@ use tauri_plugin_notification::Action;
 #[cfg(desktop)]
 use tauri_plugin_notification::{ActionType, NotificationExt};
 
-#[cfg(any(mobile, test))]
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(any(mobile, target_os = "macos", test))]
 pub(crate) mod mobile;
 use waft_core::{Core, Notification, QuestionAnswer, QuestionId, TransferId};
 
@@ -120,6 +122,10 @@ enum Tap {
 /// which fills `core`: desktop shows buttons only once something listens for them.
 #[cfg(desktop)]
 pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>) {
+    #[cfg(target_os = "macos")]
+    if crate::permissions::macos::bundled() {
+        return mac::listen(app.clone(), core);
+    }
     let handle = app.clone();
     let result = app.notification().on_action(move |done| {
         if done.action_id() == "dismiss" {
@@ -462,6 +468,10 @@ fn run_jobs(_app: AppHandle, jobs: impl Iterator<Item = Notification>) {
 
 #[cfg(desktop)]
 fn run_jobs(app: AppHandle, jobs: impl Iterator<Item = Notification>) {
+    #[cfg(target_os = "macos")]
+    if crate::permissions::macos::bundled() {
+        return jobs.for_each(|note| mac::show(mobile::notice(&note)));
+    }
     let mut slots = ActionSlots::default();
     for note in jobs {
         show(&app, &mut slots, note);
