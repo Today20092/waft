@@ -294,6 +294,32 @@ it('keeps a later notification grant when an old refusal arrives last', async ()
 	unmount()
 })
 
+it('checks permissions again when the window gets the focus back', async () => {
+	const { client } = fakeClient()
+	const allowed = {
+		notifications: 'granted',
+		localNetwork: null,
+		pushWake: false,
+	} as const
+	const blocked = { ...allowed, notifications: 'blocked' } as const
+	Object.assign(client, {
+		permissions: vi
+			.fn()
+			.mockResolvedValueOnce(allowed)
+			.mockResolvedValue(blocked),
+	})
+	const wrapper = ({ children }: { children: ReactNode }) => (
+		<CoreProvider client={client}>{children}</CoreProvider>
+	)
+	const { result, unmount } = renderHook(usePermissions, { wrapper })
+	await waitFor(() => expect(result.current.permissions).toEqual(allowed))
+	await act(async () => {
+		window.dispatchEvent(new Event('focus'))
+	})
+	expect(result.current.permissions).toEqual(blocked)
+	unmount()
+})
+
 describe('useSettings', () => {
 	it('loads once, then follows settings events', async () => {
 		const { client, emit } = fakeClient()
