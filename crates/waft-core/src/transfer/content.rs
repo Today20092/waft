@@ -49,6 +49,24 @@ struct Referenced {
     stamp: Option<(u64, std::time::SystemTime)>,
 }
 
+impl Referenced {
+    /// `file` as the walk found it; `None` for one that isn't sent by its path.
+    fn of(file: &SourceFile) -> Option<Self> {
+        #[cfg(target_family = "wasm")]
+        let stamp: Option<(u64, Option<std::time::SystemTime>)> = None;
+        #[cfg(not(target_family = "wasm"))]
+        let stamp = file.stamp;
+        let (ItemSource::Path { path }, Some((len, modified))) = (&file.source, stamp) else {
+            return None;
+        };
+        Some(Self {
+            name: file.name.clone(),
+            path: path.into(),
+            stamp: modified.map(|at| (len, at)),
+        })
+    }
+}
+
 /// A file's length and last change, if it can still be read.
 fn stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
     stamp_of(&std::fs::metadata(path).ok()?)
@@ -78,7 +96,7 @@ const IMPORTS: usize = 16;
 
 impl Content {
     /// Whether the store has it, and `root` says which bytes it is.
-    pub(super) fn read(&self) -> bool {
+    pub(crate) fn read(&self) -> bool {
         self.root != Hash::EMPTY
     }
 
@@ -239,6 +257,37 @@ impl Inner {
         }
     }
 
+    /// [`Self::content_for`] a delivery's first try. Its offer goes out at once:
+    /// reading a big file to its end first held it up for as long as that took.
+    /// The hash only tells a holder's copy from the direct send, so it is
+    /// needed here only where a holder may get one.
+    pub(crate) async fn first_content(
+        &self,
+        items: &[SendItem],
+        to: &[super::Recipient],
+    ) -> Result<Content> {
+        if !to.iter().any(|to| self.sends_from_store(to)) {
+            let content = self.unread(items).await?;
+            // A cloud provider's pipe says its size only once it is read.
+            let sized = |files: &Vec<SourceFile>| files.iter().all(|f| f.size.is_some());
+            if content.files.as_ref().is_some_and(sized) {
+                return Ok(content);
+            }
+        }
+        self.content_for(items, to).await
+    }
+
+    /// Whether a send to `to` needs its files read into the store first.
+    fn sends_from_store(&self, to: &super::Recipient) -> bool {
+        use super::Recipient;
+        match to {
+            Recipient::Contact { id } => self.may_be_held(id),
+            Recipient::Nearby { device_id } => super::is_localsend(device_id),
+            Recipient::Link | Recipient::Wormhole => true,
+            Recipient::Request { .. } => !super::is_peerdrop(to),
+        }
+    }
+
     /// `items` as a [`Content`] nothing was read into, for a send that only
     /// streams them from where they are: a browser's store is its memory.
     async fn unread(&self, items: &[SendItem]) -> Result<Content> {
@@ -260,9 +309,9 @@ impl Inner {
             folders: folder_names(files.iter().map(|f| f.name.as_str())),
             total,
             sources: items.to_vec(),
+            referenced: files.iter().filter_map(Referenced::of).collect(),
             files: Some(files),
             _lease: self.node.blobs.send_lease(),
-            referenced: Vec::new(),
             sealed: None,
             drop_folder: None,
             delivery: None,

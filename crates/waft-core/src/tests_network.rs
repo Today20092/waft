@@ -1268,6 +1268,64 @@ async fn mdns_brings_back_a_backed_off_contact_at_once() {
     b.core.shutdown().await;
 }
 
+/// Sending to a Contact who looks offline dials them at once, not when the
+/// wait after the last failed dial ends, up to 10 minutes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_to_a_backed_off_contact_looks_for_it_at_once() {
+    let (a, mut b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    b.accept_from(&a_id);
+    // Bravo refuses Alpha, then takes it again without calling it: each side
+    // now waits out a failed dial, as after an outage neither device noticed.
+    b.core.set_contact_blocked(&a_id, true).unwrap();
+    let b_peer = crate::net::parse_id(&b_id.0).unwrap();
+    a.until(|core| core.inner.contacts.backed_off(b_peer)).await;
+    a.core.inner.contacts.stop_looking_for(&b_id);
+    b.core.inner.contacts.stop_looking_for(&a_id);
+    let _ = b.core.inner.contacts.update(&a_id, |c| c.blocked = false);
+
+    let to = Recipient::Contact { id: b_id };
+    let sent = a.core.send(vec![a.file("now.txt", b"now")], vec![to]).await;
+    assert_eq!(sent.unwrap().queued.len(), 1, "it looked offline");
+    let got = tokio::time::timeout(Duration::from_secs(10), b.incoming())
+        .await
+        .expect("offered well before the wait of an hour ends");
+    assert_eq!(b.finished(&got).await, TransferOutcome::Completed);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// The first offer to a Contact doesn't wait until the files are read to their
+/// end, unless a holder may get a copy too, which only the hash tells apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_send_is_read_ahead_only_where_a_holder_may_get_it() {
+    let (a, h) = paired().await;
+    let items = [h.file("plan.txt", b"plan")];
+    let to = [Recipient::Contact { id: a.id() }];
+    let read = async || {
+        h.core
+            .inner
+            .first_content(&items, &to)
+            .await
+            .unwrap()
+            .read()
+    };
+    assert!(!read().await, "nobody else could bring it");
+    let to_link = [Recipient::Link];
+    let link = h.core.inner.first_content(&items, &to_link).await.unwrap();
+    assert!(link.read(), "a link serves from the store");
+
+    // Another contact's desktop that holds for anyone may get a copy.
+    let friend = Contact {
+        holds_for_contacts: true,
+        ..Contact::new(ContactId("friend".into()), "Friend", DeviceKind::Computer)
+    };
+    h.core.inner.contacts.upsert(friend).unwrap();
+    assert!(read().await, "the holder's copy has to be told apart");
+    a.core.shutdown().await;
+    h.core.shutdown().await;
+}
+
 /// `contactsOnly` and `everyone` both advertise: switching between them keeps
 /// mDNS running instead of rebuilding its sockets.
 #[tokio::test(flavor = "multi_thread")]
@@ -7230,9 +7288,17 @@ async fn holder_copy_confirmation_matches_each_retry_and_its_contents() {
     let (mut a, mut r) = paired().await;
     let item = a.file("edit.txt", b"old");
     let to = vec![Recipient::Contact { id: r.id() }];
-    let delivery = a
+    // With a delivery named, the send carries its hash, as one a holder may get does.
+    let delivery = TransferId::random();
+    let first = a
         .core
-        .send(vec![item.clone()], to.clone())
+        .inner
+        .send_or_queue(
+            vec![item.clone()],
+            to.clone(),
+            None,
+            Some(delivery.0.clone()),
+        )
         .await
         .unwrap()
         .transfer
@@ -7240,7 +7306,7 @@ async fn holder_copy_confirmation_matches_each_retry_and_its_contents() {
     let q = r.asked().await;
     r.core.respond_to_offer(&q.id, true).unwrap();
     assert_eq!(r.finished(&q.id).await, TransferOutcome::Completed);
-    assert_eq!(a.finished(&delivery).await, TransferOutcome::Completed);
+    assert_eq!(a.finished(&first).await, TransferOutcome::Completed);
 
     let peer = net::parse_id(&r.id().0).unwrap();
     let presence = a.core.inner.contacts.presence(peer).unwrap();

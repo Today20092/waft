@@ -89,9 +89,9 @@ impl Inner {
     }
 }
 
-/// Seconds before each ask: the link settles first, then their device may
-/// still be saving, or the link drop once more.
-const CHECK_WAITS: [u64; 4] = [1, 10, 60, 300];
+/// Seconds before each ask: at once, then once the link has settled, then their
+/// device may still be saving, or the link drop once more.
+const CHECK_WAITS: [u64; 5] = [0, 1, 10, 60, 300];
 
 /// Asks how each unconfirmed send ended, when its Contact comes online and
 /// when one has just ended so (#590). It only asks: nothing is sent again.
@@ -145,6 +145,8 @@ pub(crate) async fn run_checks(inner: Weak<Inner>) {
                     let Some(this) = inner.upgrade() else { return };
                     match this.check_delivery(&id, &to).await {
                         Ok(DeliveryCheck::Saving) => {}
+                        // Too soon to take that for its last word.
+                        Ok(DeliveryCheck::Unknown) if wait == 0 => {}
                         Ok(_) => return,
                         Err(e) => log::debug!("couldn't check a delivery: {e}"),
                     }
