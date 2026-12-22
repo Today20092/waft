@@ -6,7 +6,6 @@
 //! one from before a restart still works.
 
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::Duration;
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -25,7 +24,8 @@ use waft_core::Core;
 
 use super::mobile::Notice;
 use super::{dispatch, tap_of};
-use crate::permissions::{Access, macos::notifications as access};
+use crate::permissions::Access;
+use crate::permissions::macos::{ANSWER_WAIT, notifications as access};
 
 /// Marks a notification that asks something, which can't outlive its question.
 const QUESTION: &str = "question";
@@ -165,18 +165,25 @@ pub fn show(note: Notice) {
     }
     let request =
         UNNotificationRequest::requestWithIdentifier_content_trigger(&tag, &content, None);
+    let (tx, rx) = mpsc::channel();
     let post = move || {
-        let block = RcBlock::new(|err: *mut NSError| {
+        let tx = tx.clone();
+        let block = RcBlock::new(move |err: *mut NSError| {
             // SAFETY: macOS passes a live error, or none.
             if let Some(err) = unsafe { err.as_ref() } {
                 log::warn!("notification: {}", err.localizedDescription());
             }
+            let _ = tx.send(());
         });
         UNUserNotificationCenter::currentNotificationCenter()
             .addNotificationRequest_withCompletionHandler(&request, Some(&block));
     };
     if tauri::async_runtime::block_on(access()) != Access::Ask {
-        return post();
+        post();
+        // macOS takes a moment, and drops a second change to the same
+        // notification that comes before it is done.
+        let _ = rx.recv_timeout(ANSWER_WAIT);
+        return;
     }
     // Never asked: macOS asks now, and this waits for the answer.
     let block = RcBlock::new(move |_: Bool, _: *mut NSError| post());
@@ -214,7 +221,7 @@ fn category(
         },
     );
     center.getNotificationCategoriesWithCompletionHandler(&block);
-    if rx.recv_timeout(Duration::from_secs(3)).is_err() {
+    if rx.recv_timeout(ANSWER_WAIT).is_err() {
         log::warn!("macOS didn't take a notification's buttons");
     }
     id

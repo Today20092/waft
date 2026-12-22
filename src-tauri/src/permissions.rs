@@ -108,7 +108,7 @@ pub(crate) mod macos {
 
     /// macOS answers at once; this only keeps a system that never does from
     /// holding up the screen.
-    const ANSWER_WAIT: Duration = Duration::from_secs(3);
+    pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
     /// Outside an app bundle (`pnpm tauri dev`) macOS keeps no such setting,
     /// and asking for the notification center crashes.
