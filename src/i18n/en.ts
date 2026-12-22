@@ -781,6 +781,10 @@ export const en = {
 	'appAccess.removeTitle': 'Remove access for {name}?',
 	'appAccess.removeBody':
 		'Its link stops working, and so does a transfer it has running. Files it already sent stay.',
+	'appAccess.sendOutTitle': 'Sending from this Mac',
+	'appAccess.sendOut': 'Let other apps send with Waft',
+	'appAccess.sendOutHint':
+		'Apps and scripts on this Mac, such as Raycast, can see your devices and contacts, and send them files as you. You get a notification, and each send is in History.',
 	'holding.title': 'Hold sends',
 	'holding.myDevices': 'My devices',
 	'holding.myDevicesHint': 'Keep sends for your phone while it’s off',

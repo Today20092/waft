@@ -481,6 +481,7 @@ pub fn text(note: &Notification) -> (String, String) {
             to,
             content,
             queued,
+            by_app,
             ..
         } => {
             let what = what("aKind", content);
@@ -489,7 +490,14 @@ pub fn text(note: &Notification) -> (String, String) {
                 None => t("notify.sendingWhat").replace("{what}", &what),
             };
             let queued = queued.then(|| t("notify.queued"));
-            (title, joined([queued, Some(details(to.as_ref(), content))]))
+            (
+                title,
+                joined([
+                    by_app.then(|| t("notify.byApp")),
+                    queued,
+                    Some(details(to.as_ref(), content)),
+                ]),
+            )
         }
         Notification::Sent { to, content, .. } => {
             let what = what("kind", content);

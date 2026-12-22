@@ -199,9 +199,10 @@ describe('notificationText', () => {
 				to: { kind: 'myDevice', name: 'Pixel 8' },
 				content: videos,
 				queued: true,
+				byApp: true,
 			},
 			'Sending 3 videos to Pixel 8',
-			'Waits until that device is online · a.mp4, b.mp4 and 1 more · 1.2 GB',
+			'Asked for by another app · Waits until that device is online · a.mp4, b.mp4 and 1 more · 1.2 GB',
 		],
 		[
 			failed({ kind: 'notFound', what: 'why' }),

@@ -1271,7 +1271,9 @@ alreadyHere: boolean } |
 /**  The transfer's id, or its Outbox entry's when `queued`. */
 id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary;
 /**  The contact is offline: it goes once they are online. */
-queued: boolean } |
+queued: boolean;
+/**  Another program asked for it, not the user in Waft. */
+byApp: boolean } |
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.
@@ -1345,7 +1347,9 @@ alreadyHere: boolean } |
 /**  The transfer's id, or its Outbox entry's when `queued`. */
 id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary;
 /**  The contact is offline: it goes once they are online. */
-queued: boolean } |
+queued: boolean;
+/**  Another program asked for it, not the user in Waft. */
+byApp: boolean } |
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.
@@ -1925,6 +1929,7 @@ export type SettingsPatch_Deserialize = {
 	holdKeepDays?: number | null,
 	installUpdatesAutomatically?: boolean | null,
 	wakeByPush?: boolean | null,
+	appsMaySend?: boolean | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -1956,6 +1961,7 @@ export type SettingsPatch_Serialize = {
 	holdKeepDays: number | null,
 	installUpdatesAutomatically: boolean | null,
 	wakeByPush: boolean | null,
+	appsMaySend: boolean | null,
 };
 
 export type Settings_Deserialize = {
@@ -2030,6 +2036,11 @@ export type Settings_Deserialize = {
 	 *  Google's push service when Waft is closed (ADR 0016).
 	 */
 	wakeByPush?: boolean,
+	/**
+	 *  Macs only: other programs of this user may list the contacts and send
+	 *  to them through the command-line tool (ADR 0023).
+	 */
+	appsMaySend?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -2104,6 +2115,11 @@ export type Settings_Serialize = {
 	 *  Google's push service when Waft is closed (ADR 0016).
 	 */
 	wakeByPush: boolean,
+	/**
+	 *  Macs only: other programs of this user may list the contacts and send
+	 *  to them through the command-line tool (ADR 0023).
+	 */
+	appsMaySend: boolean,
 };
 
 /**  One device in a contact's My devices, as they shared it. */

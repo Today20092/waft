@@ -302,7 +302,7 @@ pub(crate) async fn run_notifications(
                 this.platform.notify(note);
             };
             // Nobody asked for it on Waft's screens, so they don't show it either.
-            let say = |id: &TransferId, to, content, queued| {
+            let say = |id: &TransferId, to, content, queued, by_app| {
                 if settings.notifications {
                     let id = id.clone();
                     notify(Notification::Sending {
@@ -310,6 +310,7 @@ pub(crate) async fn run_notifications(
                         to,
                         content,
                         queued,
+                        by_app,
                     });
                 }
             };
@@ -324,16 +325,16 @@ pub(crate) async fn run_notifications(
             }
             let mut contact = None;
             let ended = match event {
-                Input::Announced(id) => {
+                Input::Announced(id, by_app) => {
                     // Gone from here once it ended, which is said instead.
                     if let Some((_, content, to)) = running.get(&id) {
-                        say(&id, to.clone(), content.clone(), false);
+                        say(&id, to.clone(), content.clone(), false, by_app);
                         announced.insert(id);
                     }
                     None
                 }
-                Input::AnnouncedQueued(id, content, to) => {
-                    say(&id, peer_of(&this, &[to]), content, true);
+                Input::AnnouncedQueued(id, content, to, by_app) => {
+                    say(&id, peer_of(&this, &[to]), content, true, by_app);
                     waiting.insert(id);
                     None
                 }
@@ -822,13 +823,14 @@ mod tests {
         let (platform, core) = start().await;
         let announce = |id: &str| {
             let id = TransferId(id.into());
-            core.inner.events.announce(Input::Announced(id));
+            core.inner.events.announce(Input::Announced(id, false));
         };
         let sending = |id: &str, content, queued| Notification::Sending {
             id: TransferId(id.into()),
             to: None,
             content,
             queued,
+            by_app: queued,
         };
         let emit = |event: CoreEvent| {
             if let CoreEvent::Transfer(event) = &event {
@@ -848,6 +850,7 @@ mod tests {
             TransferId("later".into()),
             two_documents(),
             Recipient::Link,
+            true,
         ));
         assert_shown(
             &core,
@@ -883,7 +886,7 @@ mod tests {
             source: crate::ItemSource::Text { text: "hi".into() },
         }];
         let sent = core
-            .send_announced(items, crate::ContactId(phone))
+            .send_announced(items, crate::ContactId(phone), false)
             .await
             .unwrap();
         settled(&core, &platform, 1).await;

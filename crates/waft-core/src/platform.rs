@@ -318,6 +318,9 @@ pub enum Notification {
         content: ContentSummary,
         /// The contact is offline: it goes once they are online.
         queued: bool,
+        /// Another program asked for it, not the user in Waft.
+        #[serde(rename = "byApp")]
+        by_app: bool,
     },
     /// `to` is `None` for a link or code, and for a send to several. Every
     /// recipient's device confirmed it saved it all. `alert` as in `Received`.

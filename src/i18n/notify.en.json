@@ -102,6 +102,7 @@
 	"notify.sendingWhat": "Sending {what}",
 	"notify.sendingWhatTo": "Sending {what} to {who}",
 	"notify.queued": "Waits until that device is online",
+	"notify.byApp": "Asked for by another app",
 	"notify.cancel": "Cancel",
 	"notify.receiving": "Receiving",
 	"notify.receivingWhat": "Receiving {what}",

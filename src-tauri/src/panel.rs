@@ -97,12 +97,12 @@ async fn act(
                     return Ok(None);
                 };
                 let items = core.describe_paths(paths).await?;
-                core.send_announced(items, to).await?;
+                core.send_announced(items, to, false).await?;
             }
             PanelAction::SendPaths { to, paths } => {
                 on_main(&app, mac::focus).await?;
                 let items = core.describe_paths(paths).await?;
-                core.send_announced(items, to).await?;
+                core.send_announced(items, to, false).await?;
             }
             PanelAction::SendClipboard { to } => {
                 let copied = match on_main(&app, |_| clipboard::read()).await? {
@@ -111,7 +111,7 @@ async fn act(
                 };
                 let dir = app.state::<clipboard::CopiedImages>().0.clone();
                 let items = clipboard::items(&core, copied, &dir).await?;
-                core.send_announced(items, to).await?;
+                core.send_announced(items, to, false).await?;
             }
         }
         Ok(None)

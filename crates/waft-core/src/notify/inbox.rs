@@ -12,10 +12,10 @@ pub(crate) enum Input {
     Offer(TransferId, crate::ContactId, Option<String>),
     Started(TransferId, Direction, ContentSummary, Option<Recipient>),
     Transfer(TransferEvent),
-    /// `Core::send_announced` started this transfer.
-    Announced(TransferId),
+    /// `Core::send_announced` started this transfer, perhaps for another program.
+    Announced(TransferId, bool),
     /// `Core::send_announced` left this one waiting in the Outbox.
-    AnnouncedQueued(TransferId, ContentSummary, Recipient),
+    AnnouncedQueued(TransferId, ContentSummary, Recipient, bool),
 }
 
 #[derive(Debug, Default)]

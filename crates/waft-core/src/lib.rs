@@ -391,17 +391,23 @@ impl Core {
 
     /// [`Core::send`] to one contact, asked for away from Waft's screens: a
     /// notification says so and can cancel it ([`Core::cancel_announced`]).
-    pub async fn send_announced(&self, items: Vec<SendItem>, to: ContactId) -> Result<Sent> {
+    /// `by_app`: another program asked, which the notification says too.
+    pub async fn send_announced(
+        &self,
+        items: Vec<SendItem>,
+        to: ContactId,
+        by_app: bool,
+    ) -> Result<Sent> {
         let to = Recipient::Contact { id: to };
         let content = notify::summary_of(&items);
         let sent = self.send(items, vec![to.clone()]).await?;
         let events = &self.inner.events;
         if let Some(id) = &sent.transfer {
-            events.announce(notify::Input::Announced(id.clone()));
+            events.announce(notify::Input::Announced(id.clone(), by_app));
         }
         if let Some(entry) = sent.queued.first() {
             let id = TransferId(entry.id.0.clone());
-            events.announce(notify::Input::AnnouncedQueued(id, content, to));
+            events.announce(notify::Input::AnnouncedQueued(id, content, to, by_app));
         }
         Ok(sent)
     }

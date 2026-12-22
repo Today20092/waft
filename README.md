@@ -50,6 +50,7 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 
 - Encrypted end to end. No account, no tracking, no ads. Anonymous daily counts only if you allow them ([what's counted](https://usewaft.app/how-it-works)).
 - Lets a script, app or AI agent send into one folder you choose, until you remove its access (Settings > App access).
+- On a Mac, lets your scripts and launchers send to your devices with a [command](docs/command-line.md), once you turn that on (Settings > App access).
 - Sends and receives with [LocalSend](https://localsend.org) devices nearby, and with [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
 
 ## Download

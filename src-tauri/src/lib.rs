@@ -6,6 +6,8 @@ mod android;
 mod autostart;
 mod background;
 #[cfg(target_os = "macos")]
+mod cli;
+#[cfg(target_os = "macos")]
 mod clipboard;
 mod crash;
 mod external;
@@ -761,10 +763,6 @@ pub fn run() {
     #[cfg(mobile)]
     let taps = notifications::listen();
 
-    // Desktop only: on Android the relative path is read-only and the export panics.
-    #[cfg(all(debug_assertions, desktop))]
-    export_bindings("../src/core/bindings.ts");
-
     // `pnpm bench start` times a release build's cold start: it reports once the
     // page has loaded, then quits.
     let bench_start = std::env::var_os("WAFT_BENCH_START").is_some();
@@ -790,8 +788,17 @@ pub fn run() {
         .clone()
         .or_else(|| Some(dirs::data_dir()?.join(&context.config().identifier)))
     {
+        // `waft send …`: a command for the running Waft, not a launch.
+        #[cfg(target_os = "macos")]
+        #[expect(clippy::disallowed_methods)]
+        if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>(), &dir) {
+            std::process::exit(code);
+        }
         crash::set_dir(&dir);
     }
+    // Desktop only: on Android the relative path is read-only and the export panics.
+    #[cfg(all(debug_assertions, desktop))]
+    export_bindings("../src/core/bindings.ts");
     // Its own WebView2 profile too: two instances can't share one folder.
     #[cfg(windows)]
     if let Some(dir) = &separate_dir
@@ -883,6 +890,8 @@ pub fn run() {
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
             #[cfg(target_os = "macos")]
             app.manage(clipboard::CopiedImages(data_dir.join("clipboard")));
+            #[cfg(target_os = "macos")]
+            let apps_dir = data_dir.clone();
             let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
             // Before the core starts, so its first notifications keep their buttons.
             #[cfg(desktop)]
@@ -967,6 +976,8 @@ pub fn run() {
             });
             #[cfg(desktop)]
             {
+                #[cfg(target_os = "macos")]
+                cli::serve(app.handle().clone(), core.clone(), &apps_dir);
                 tray::init(app, core.clone(), !show_window);
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();

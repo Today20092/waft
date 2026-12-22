@@ -181,7 +181,8 @@
 				"size": 2048,
 				"names": []
 			},
-			"queued": false
+			"queued": false,
+			"byApp": false
 		},
 		"Sending 2 photos to one of your devices",
 		"2.0 KB"

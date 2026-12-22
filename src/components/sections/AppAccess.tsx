@@ -16,10 +16,11 @@ import {
 	errorMessage,
 	type NewAppToken,
 	useClient,
+	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { folderLabel } from '@/lib/format'
-import { IS_IOS, IS_MOBILE, openInBrowser } from '@/lib/platform'
+import { IS_IOS, IS_MAC, IS_MOBILE, openInBrowser } from '@/lib/platform'
 import { ConfirmSheet } from './ConfirmSheet'
 import { type Setting, SettingsList } from './SettingsList'
 import { ShareLink } from './ShareLink'
@@ -290,6 +291,49 @@ export function AppLink({ link, legacyLink, name }: MadeLink) {
 	)
 }
 
+/**
+ * Whether programs on this Mac may send as the user (ADR 0023). The other way
+ * round from the links above it, which let one program send files here.
+ */
+export function AppsMaySend({
+	on,
+	onChange,
+}: {
+	on: boolean
+	onChange: (on: boolean) => void
+}) {
+	const { t } = useTranslation()
+	return (
+		<SettingsList
+			label={t('appAccess.sendOutTitle')}
+			rows={[
+				{
+					kind: 'toggle',
+					label: t('appAccess.sendOut'),
+					description: t('appAccess.sendOutHint'),
+					on,
+					onChange,
+				},
+			]}
+		/>
+	)
+}
+
+function SendOut({ onError }: { onError: (error: unknown) => void }) {
+	const client = useClient()
+	const settings = useSettings().data
+	return (
+		settings && (
+			<AppsMaySend
+				on={settings.appsMaySend}
+				onChange={(on) =>
+					void client.patchSettings({ appsMaySend: on }).catch(onError)
+				}
+			/>
+		)
+	)
+}
+
 /** What programs that aren't Waft may do with this device: list, allow, remove. */
 export function AppAccessSettings() {
 	const { t } = useTranslation()
@@ -353,6 +397,7 @@ export function AppAccessSettings() {
 				<PlugsConnectedIcon aria-hidden />
 				{t('appAccess.allow')}
 			</Button>
+			{IS_MAC && <SendOut onError={fail} />}
 			<Drawer open={allowing} onOpenChange={(open) => !open && close()}>
 				<DrawerPopup showBar>
 					<DrawerHeader>

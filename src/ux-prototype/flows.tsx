@@ -19,6 +19,7 @@ import {
 	AllowAppForm,
 	AppAccessSettings,
 	AppLink,
+	AppsMaySend,
 } from '@/components/sections/AppAccess'
 import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { CodeCompare } from '@/components/sections/CodeCompare'
@@ -3693,6 +3694,15 @@ export const flows: Flow[] = [
 							<AppAccessSettings />
 						</ScreenShell>
 					</CoreProvider>
+				),
+			},
+			{
+				id: 'send-out',
+				label: 'Other apps send with Waft (Mac)',
+				screen: (
+					<ScreenShell title="App access" back nav="settings">
+						<AppsMaySend on onChange={() => {}} />
+					</ScreenShell>
 				),
 			},
 			{
