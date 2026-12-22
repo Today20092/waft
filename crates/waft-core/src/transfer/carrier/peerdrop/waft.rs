@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use ::iroh::EndpointId;
 use ::iroh::endpoint::Connection;
+use iroh_blobs::Hash;
 use n0_future::time::timeout;
 use peerdrop::wire::DeclineReason::DeliveryConflict;
 use peerdrop::{Canceller, Event, Events, SendEnd, SendOptions, SendReport, v2};
@@ -176,8 +177,12 @@ impl Told {
             && let Some(contact) = inner.waft_contact(peer)
         {
             let sender = scope(&contact, &inner.node.device_id());
-            let key = delivery_key(&sender, delivery, Some(root));
-            if inner.held_receives.confirmed(&key) {
+            // Or it all came with a first try, which goes out without its root.
+            let arrived = |root| {
+                let key = delivery_key(&sender, delivery, root);
+                inner.held_receives.confirmed(&key)
+            };
+            if arrived(Some(root)) || arrived(None) {
                 return Some(Map::from_iter([("saved".into(), true.into())]));
             }
         }
@@ -219,19 +224,18 @@ impl Told {
     }
 }
 
-/// Names this attempt at `delivery` to the receiver. True when `contact`
-/// already has it.
+/// Names this attempt at `delivery` to the receiver, and to a Contact which
+/// bytes it brings (`root`). True when they already have it.
 async fn tell_attempt(
     link: &Link,
     id: &TransferId,
-    content: &Content,
     delivery: &str,
-    contact: bool,
+    root: Option<Hash>,
 ) -> Ended<bool> {
     let mut body = delivery_body(delivery);
     body.insert("attempt".into(), id.0.clone().into());
-    if contact {
-        body.insert("plain".into(), content.root.to_string().into());
+    if let Some(root) = root {
+        body.insert("plain".into(), root.to_string().into());
     }
     // The reply belongs to this request, even on a busy shared session.
     // Older receivers acknowledge with an empty object.
@@ -240,7 +244,7 @@ async fn tell_attempt(
             "the device missed the attempt id",
         )));
     };
-    Ok(contact && reply.get("saved").and_then(Value::as_bool) == Some(true))
+    Ok(root.is_some() && reply.get("saved").and_then(Value::as_bool) == Some(true))
 }
 
 fn delivery_body(delivery: &str) -> Map<String, Value> {
@@ -349,13 +353,15 @@ impl Inner {
         // Its attempts share it, so a receiver never saves one twice.
         let mut delivery = (content.delivery.clone()).unwrap_or_else(|| id.0.clone());
         let mut again = content.delivery.is_some();
+        let to_contact = matches!(recipient, Recipient::Contact { .. });
+        let mut root = (to_contact && content.read()).then_some(content.root);
         loop {
             if race.is_none_or(|r| r.winner().is_none()) {
                 report.report(Step::Waiting);
             }
-            let contact = matches!(recipient, Recipient::Contact { .. }) && content.read();
-            if (delivery != id.0 || contact) && link.session.negotiated().has(X_WAFT_ATTEMPT) {
-                let saved = match tell_attempt(&link, id, content, &delivery, contact).await {
+            if (delivery != id.0 || root.is_some()) && link.session.negotiated().has(X_WAFT_ATTEMPT)
+            {
+                let saved = match tell_attempt(&link, id, &delivery, root).await {
                     Ok(saved) => saved,
                     Err(end) => {
                         link.done();
@@ -418,15 +424,15 @@ impl Inner {
             }
             // A retry of files touched since, though the same: a new delivery.
             let conflict = (result.as_ref()).is_ok_and(|r| r.declined == Some(DeliveryConflict));
-            if conflict && (again || contact) {
+            if conflict && (again || root.is_some()) {
                 link = match self.waft_link(peer, cancel).await? {
                     Some(link) => link,
                     None => return Err(End::Unreachable(CoreError::network("the device left"))),
                 };
                 // Or a holder brought it meanwhile: the receiver says so now,
                 // and again at the top.
-                let asks = contact && link.session.negotiated().has(X_WAFT_ATTEMPT);
-                if asks && tell_attempt(&link, id, content, &delivery, contact).await? {
+                let asks = root.is_some() && link.session.negotiated().has(X_WAFT_ATTEMPT);
+                if asks && tell_attempt(&link, id, &delivery, root).await? {
                     continue;
                 }
                 if std::mem::take(&mut again) {
@@ -439,6 +445,12 @@ impl Inner {
             }
             if paused && was_paused(&result) {
                 let _ = self.backgrounded.subscribe().wait_for(|away| !*away).await;
+                // A holder may have brought its copy meanwhile: the receiver
+                // knows it by its bytes.
+                if to_contact {
+                    let read = async { Ok(self.late_root(content).await?) };
+                    root = Some(until_cancelled(cancel.clone(), read).await?);
+                }
                 link = match self.waft_link(peer, cancel).await? {
                     Some(link) => link,
                     None => return Err(End::Unreachable(CoreError::network("the device left"))),

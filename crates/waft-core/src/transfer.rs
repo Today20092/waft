@@ -1391,8 +1391,6 @@ impl Inner {
             // a browser, where reading them would fill its memory.
             let unread =
                 !cfg!(target_family = "wasm") && !content.read() && !to.iter().all(is_peerdrop);
-            let hashed = tokio::sync::OnceCell::new();
-            let hashed = &hashed;
             let deliver = |recipient: Recipient, report| {
                 let cancel = cancel.clone();
                 let content = &content;
@@ -1405,9 +1403,7 @@ impl Inner {
                         Err(End::Failed(_) | End::Partial(..) | End::Tallied(..))
                     );
                     if unread && failed {
-                        hashed
-                            .get_or_init(|| inner.remember_root(task_id, content, items, &cancel))
-                            .await;
+                        inner.remember_root(task_id, content, &cancel).await;
                     }
                     let Recipient::Contact { id } = &recipient else {
                         return ended;
@@ -1478,14 +1474,11 @@ impl Inner {
         &self,
         id: &TransferId,
         content: &Content,
-        items: &[SendItem],
         cancel: &watch::Receiver<bool>,
     ) {
-        let read = until_cancelled(cancel.clone(), async { Ok(self.import(items).await?) }).await;
-        if let Ok(read) = read
-            && content.changed().is_none()
-        {
-            self.history.remember_root(id, read.root.to_string());
+        let read = async { Ok(self.late_root(content).await?) };
+        if let Ok(root) = until_cancelled(cancel.clone(), read).await {
+            self.history.remember_root(id, root.to_string());
         }
     }
 
