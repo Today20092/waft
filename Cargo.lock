@@ -4839,7 +4839,7 @@ dependencies = [
 [[package]]
 name = "peerdrop"
 version = "0.1.0"
-source = "git+https://github.com/Today20092/peerdrop?rev=867a37e7992bcc0a25ae2bb8442bba1ce7f87870#867a37e7992bcc0a25ae2bb8442bba1ce7f87870"
+source = "git+https://github.com/Today20092/peerdrop?rev=13484177c6a940368691cacedc5c51115af96ed0#13484177c6a940368691cacedc5c51115af96ed0"
 dependencies = [
  "acto",
  "blake3",

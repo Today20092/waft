@@ -32,9 +32,10 @@ use crate::platform::lock;
 /// with `peerdrop::Folder`'s pruning, resume, and tests.
 const PARTIALS: &str = ".peerdrop-partial";
 
-/// How often a receive makes the shared partials folder again when it went
-/// between its two steps: far more than a remover can win in a row.
-const PARTIALS_TRIES: usize = 50;
+/// How long a receive tries to make the shared partials folder again when it
+/// went between its two steps. Windows refuses for as long as a removal takes:
+/// up to 0.45 s on a busy PC, where 50 tries in a row were over sooner (#730).
+const PARTIALS_FOR: Duration = Duration::from_secs(2);
 const REUSE: &str = ".peerdrop-reuse";
 const PIPE: &str = ".pipe";
 
@@ -284,10 +285,12 @@ impl FolderState {
             kind == io::ErrorKind::NotFound
                 || cfg!(windows) && kind == io::ErrorKind::PermissionDenied
         };
-        let mut tries = 0;
+        let since = std::time::Instant::now();
         let partials = loop {
             match make() {
-                Err(e) if gone(&e) && tries < PARTIALS_TRIES => tries += 1,
+                Err(e) if gone(&e) && since.elapsed() < PARTIALS_FOR => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 made => break made?,
             }
         };

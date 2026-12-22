@@ -701,6 +701,14 @@ impl History {
         lock(&self.details).entry(id.clone()).or_default().delivery = Some(delivery);
     }
 
+    /// Which bytes a send went out with, known only now.
+    pub(crate) fn remember_root(&self, id: &TransferId, root: String) {
+        self.update_delivery(id, |sent| {
+            sent.root = root;
+            true
+        });
+    }
+
     /// The files in this offer. A retry may offer fewer.
     pub(crate) fn remember_files(&self, id: &TransferId, offered: Vec<(String, u32)>) {
         self.update_delivery(id, |sent| {
