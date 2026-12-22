@@ -1302,9 +1302,9 @@ export const flows: Flow[] = [
 									You can close Waft. Office PC delivers to Omar and Sara when
 									they’re online.
 								</p>
-								<div className="flex gap-2 *:flex-1 *:rounded-full">
-									{S('Cancel', 'ghost')}
+								<div className="flex flex-col gap-2 *:rounded-full">
 									{P('Hand to Office PC')}
+									{S('Cancel', 'ghost')}
 								</div>
 							</div>
 						}
