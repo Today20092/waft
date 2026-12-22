@@ -2,7 +2,7 @@
 
 <!-- impeccable:product-schema 1 -->
 
-> Inferred on 2026-12-02 from `docs/brand/BRAND.md`, `AGENTS.md`, `GLOSSARY.md` and the shipped site copy. The owner asked for no interview, so nothing here was confirmed in a Q&A; correct it freely.
+> Inferred on 2026-12-02 from `docs/brand/BRAND.md`, `AGENTS.md`, `GLOSSARY.md` and the shipped site copy. The owner asked for no interview, so nothing here was confirmed in a Q&A; correct it freely. The order under Users is the owner's own, given on 2026-12-22.
 
 ## Platform
 
@@ -10,7 +10,13 @@ web (this record covers usewaft.app, the marketing site in `site/`; the app itse
 
 ## Users
 
-People with more than one device (a phone and a laptop) who want a file on the other one now, and people in the same room who want to hand each other a file. Visitors arrive from a share link, a store listing or word of mouth and decide whether to install.
+Waft is meant to be the easiest way to send files between people. It serves them in this order; when two pieces of work compete, the earlier group wins:
+
+1. **Your own devices:** someone with a phone and a laptop who wants a file on the other one now.
+2. **People you know or meet:** friends, family, classmates and colleagues, over the internet or in the same place, such as a school or workplace.
+3. **People without Waft:** they receive or send through a link in their browser.
+
+Visitors arrive from a share link, a store listing or word of mouth and decide whether to install.
 
 ## Product Purpose
 
