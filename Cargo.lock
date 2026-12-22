@@ -7805,7 +7805,6 @@ dependencies = [
  "fs4",
  "jni 0.21.1",
  "keyring-core",
- "libc",
  "log",
  "reqwest",
  "rustls",

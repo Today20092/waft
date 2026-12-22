@@ -1009,14 +1009,27 @@ pub fn run() {
                 #[cfg(desktop)]
                 updater::stop_core(_app);
                 crash::clean_exit();
-                // Android's own threads still run here, and `exit`'s teardown can
-                // abort one. A share that is opening a new window then goes with
-                // the crash; after a plain end Android starts Waft again with it.
-                #[cfg(target_os = "android")]
-                // SAFETY: ends the process, with nothing left to run after it.
-                unsafe {
-                    libc::_exit(0)
-                };
+            }
+            // Swiped from Recents: the core stays, so this phone can still
+            // receive. Android ends the process itself when nothing keeps it.
+            #[cfg(target_os = "android")]
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = &event
+            {
+                api.prevent_exit();
+            }
+            // Opened again after that: Android made a new, blank Activity.
+            #[cfg(target_os = "android")]
+            if let tauri::RunEvent::ActivityRequested { activity_id, .. } = &event {
+                let mut config = _app.config().app.windows[0].clone();
+                // Its own label: the old window can still be closing.
+                config.label = format!("main{activity_id}");
+                let window = tauri::WebviewWindowBuilder::from_config(_app, &config)
+                    .and_then(|window| window.activity_id(*activity_id).build());
+                if let Err(err) = window {
+                    log::error!("could not reopen the window: {err}");
+                }
             }
             // macOS: the Dock icon opens the window after a login launch or a close to the tray.
             #[cfg(target_os = "macos")]

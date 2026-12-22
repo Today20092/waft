@@ -17,6 +17,7 @@ import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.Keep
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -123,7 +124,38 @@ class PermissionArgs {
     ),
   ]
 )
-class WaftPlugin(private val activity: Activity) : Plugin(activity) {
+class WaftPlugin(first: Activity) : Plugin(first) {
+  /** The Activity on screen: a new one after Waft was swiped from Recents and opened again. */
+  private var activity = first
+
+  /** Implemented in Rust; keeps this plugin, for [run]. */
+  private external fun nativeAttach()
+
+  /** Implemented in Rust; a command's JSON answer, or why it failed. */
+  private external fun nativeReply(id: Long, ok: Boolean, data: String)
+
+  init {
+    nativeAttach()
+  }
+
+  /** Runs a command for Rust, with or without an open Activity. Any thread. */
+  @Keep // Only Rust calls it: R8 would drop it.
+  fun run(id: Long, command: String, args: String) {
+    handler.post {
+      val reply = { fn: Long, data: String ->
+        val ok = fn == 0L
+        nativeReply(id, ok, if (ok) data else JSONObject(data).optString("message"))
+      }
+      val invoke = Invoke(id, command, 0, 1, reply, args, jsonMapper())
+      try {
+        handle!!.invoke(invoke)
+      } catch (e: Exception) {
+        val cause = e.cause ?: e
+        invoke.reject(cause.message ?: cause.toString())
+      }
+    }
+  }
+
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
 
@@ -150,7 +182,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
    * then still run (#489). Only pickers, permission dialogs and the window use
    * [activity].
    */
-  private val app = activity.applicationContext
+  private val app = first.applicationContext
 
   private val handler = Handler(Looper.getMainLooper())
 
@@ -196,6 +228,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    // Opened again before the old one was gone.
+    if (activity !== this.activity) return
     holdMulticast(false)
     // The network watch stays: the core outlives the Activity (swiped from
     // Recents) and must still hear of Wi-Fi and mobile data switches.
@@ -645,6 +679,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
+    this.activity = activity
     nativeForeground(true)
     holdMulticast(true)
     Push.sync(app)

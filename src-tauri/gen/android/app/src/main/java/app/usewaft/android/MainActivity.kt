@@ -3,21 +3,48 @@ package app.usewaft.android
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import app.tauri.plugin.PluginManager
 
 class MainActivity : TauriActivity() {
   private external fun nativeBackgrounded(stopped: Boolean)
 
+  companion object {
+    /** The Activity on screen last: an older one can stop after it started. */
+    private var latest: java.lang.ref.WeakReference<MainActivity>? = null
+  }
+
+  private var page: WebView? = null
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    page = webView
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    // Tauri leaves the page running. The process lives on without this window,
+    // so each one closed would keep its memory and still take shares.
+    if (!isChangingConfigurations) page?.let {
+      (it.parent as? ViewGroup)?.removeView(it)
+      it.destroy()
+    }
+    page = null
+  }
+
   override fun onStart() {
     super.onStart()
+    latest = java.lang.ref.WeakReference(this)
     PhoneNotifications.inView(this, true)
     nativeBackgrounded(false)
   }
 
   override fun onStop() {
-    if (!isChangingConfigurations) {
+    if (!isChangingConfigurations && latest?.get() === this) {
       PhoneNotifications.inView(this, false)
       nativeBackgrounded(true)
     }
@@ -32,6 +59,9 @@ class MainActivity : TauriActivity() {
     if (savedInstanceState != null || reopened) intent = Intent(this, MainActivity::class.java)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    // The plugin reads the first Activity's intent as it loads. It loads once
+    // per process, so hand it the intent that opened a later one.
+    if (WakeService.coreRunning) PluginManager.onNewIntent(this.intent)
     // Edge to edge, Android no longer shrinks the window for the keyboard. Lift
     // the page above it, less the bars the page already keeps clear of (CSS
     // safe-area insets), so bottom buttons stay in reach while typing.
