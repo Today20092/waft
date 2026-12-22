@@ -853,6 +853,9 @@ pub fn run() {
                 );
                 let args = updates.launch_args();
                 show_window = !updates.start_hidden(autostart::started_hidden(&args));
+                if !show_window {
+                    tray::in_dock(app.handle(), false);
+                }
                 if let Ok(cwd) = std::env::current_dir() {
                     external::open_paths(app.handle(), external::paths_from_args(args, &cwd));
                 }
@@ -942,7 +945,7 @@ pub fn run() {
             });
             #[cfg(desktop)]
             {
-                tray::init(app, core.clone());
+                tray::init(app, core.clone(), !show_window);
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
                     let core = core.clone();

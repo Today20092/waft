@@ -15,7 +15,8 @@ use crate::notification_text::{quit_busy_text, tray_actions, tray_status};
 
 /// Builds the tray and decides what closing the window does. A tray that
 /// fails to build is logged, not fatal: the window then quits on close.
-pub fn init(app: &App, core: Arc<Core>) {
+/// `hidden`: Waft started without showing its window.
+pub fn init(app: &App, core: Arc<Core>, hidden: bool) {
     let tray = match build(app, core.clone()) {
         Ok(()) => host_available(),
         Err(err) => {
@@ -34,11 +35,16 @@ pub fn init(app: &App, core: Arc<Core>) {
                 api.prevent_close();
                 if tray {
                     let _ = hide.hide();
+                    in_dock(hide.app_handle(), false);
                 } else {
                     quit(hide.app_handle(), &quitting);
                 }
             }
         });
+    }
+    // Without a tray the Dock is the only way back to the window.
+    if hidden && !tray {
+        in_dock(app.handle(), true);
     }
     if tray {
         follow_holding(app.handle().clone(), core);
@@ -174,8 +180,28 @@ fn menu<R: Runtime, M: Manager<R>>(app: &M, status: Option<&str>) -> tauri::Resu
     Ok(menu)
 }
 
+/// macOS: Waft is in the Dock and the app switcher only while its window is
+/// open; a minimised window counts. The menu bar icon stays throughout.
+pub fn in_dock(app: &AppHandle, shown: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        // Not `set_dock_visibility`: tao skips a hide right after a show.
+        let policy = if shown {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        if let Err(err) = app.set_activation_policy(policy) {
+            log::warn!("couldn't change the Dock icon: {err}");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, shown);
+}
+
 pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        in_dock(app, true);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
