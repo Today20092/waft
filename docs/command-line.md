@@ -38,28 +38,47 @@ The command ends when the send has started or is waiting, not when it has arrive
 
 ## Exit codes
 
-| Code | Meaning                                                    |
-| ---- | ---------------------------------------------------------- |
-| 0    | Listed, or sending now                                     |
-| 1    | Failed: the message says why                               |
-| 2    | Wrong command                                              |
-| 3    | The device is offline: the send waits until it is online   |
-| 4    | **Let other apps send with Waft** is off                   |
+| Code | Meaning                                                  |
+| ---- | -------------------------------------------------------- |
+| 0    | Listed, or sending now                                   |
+| 1    | Failed: the message says why                             |
+| 2    | Wrong command                                            |
+| 3    | The device is offline: the send waits until it is online |
+| 4    | **Let other apps send with Waft** is off                 |
 
 ## `--json`
 
 One line on standard output, for errors too. It holds one of these three keys. New keys and new error codes can be added later, so ignore those you don't know.
 
 ```json
-{ "devices": [{ "id": "4f1c…", "name": "Pixel 8", "kind": "myDevice", "online": true }] }
+{
+	"devices": [
+		{ "id": "4f1c…", "name": "Pixel 8", "kind": "myDevice", "online": true }
+	]
+}
 ```
 
 ```json
-{ "sent": { "to": { "id": "4f1c…", "name": "Pixel 8", "kind": "myDevice", "online": false }, "queued": true } }
+{
+	"sent": {
+		"to": {
+			"id": "4f1c…",
+			"name": "Pixel 8",
+			"kind": "myDevice",
+			"online": false
+		},
+		"queued": true
+	}
+}
 ```
 
 ```json
-{ "error": { "code": "unknownDevice", "message": "You have no device or contact called “Pixle”. …" } }
+{
+	"error": {
+		"code": "unknownDevice",
+		"message": "You have no device or contact called “Pixle”. …"
+	}
+}
 ```
 
 - `kind` is `myDevice` for your own device, or `person`.
