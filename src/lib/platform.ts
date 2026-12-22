@@ -15,6 +15,7 @@ export const IS_IOS = isIos(
 	typeof navigator === 'undefined' ? 0 : navigator.maxTouchPoints
 )
 export const IS_MOBILE = IS_ANDROID || IS_IOS
+export const IS_MAC = !IS_IOS && /Macintosh/i.test(ua)
 export const IS_WINDOWS = /Windows/i.test(ua)
 /** Browsers can't see the local network, so Nearby needs the app. */
 export const IS_NEARBY_CAPABLE = IS_TAURI

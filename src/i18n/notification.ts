@@ -166,6 +166,7 @@ export function notificationText(note: Notification) {
 					? t('notify.sendingWhatTo', { ...vars, who: person })
 					: t('notify.sendingWhat', vars),
 				body: joined(
+					note.byApp ? t('notify.byApp') : null,
 					note.queued ? t('notify.queued') : null,
 					details(to, content)
 				),

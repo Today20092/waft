@@ -115,6 +115,9 @@ pub struct Settings {
     /// Android with Play Services only: Contacts may wake this device through
     /// Google's push service when Waft is closed (ADR 0016).
     pub wake_by_push: bool,
+    /// Macs only: other programs of this user may list the contacts and send
+    /// to them through the command-line tool (ADR 0023).
+    pub apps_may_send: bool,
 }
 
 pub(crate) const GB: u64 = 1 << 30;
@@ -150,6 +153,7 @@ impl Default for Settings {
             held_dir: None,
             install_updates_automatically: true,
             wake_by_push: true,
+            apps_may_send: false,
         }
     }
 }
@@ -185,6 +189,7 @@ pub struct SettingsPatch {
     pub hold_keep_days: Option<u32>,
     pub install_updates_automatically: Option<bool>,
     pub wake_by_push: Option<bool>,
+    pub apps_may_send: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -319,6 +324,9 @@ impl SettingsStore {
         }
         if let Some(v) = patch.notify_private {
             next.notify_private = v;
+        }
+        if let Some(v) = patch.apps_may_send {
+            next.apps_may_send = v;
         }
         if let Some(v) = patch.sounds {
             next.sounds = v;

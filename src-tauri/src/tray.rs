@@ -161,8 +161,8 @@ struct Person {
 const RECENT: usize = 5;
 
 /// Who the menu can send to: all of My devices, then the contacts last sent
-/// to, received from or added.
-fn people(contacts: Vec<Contact>, history: &[HistoryEntry]) -> [Vec<Contact>; 2] {
+/// to, received from or added, latest first.
+pub fn people(contacts: Vec<Contact>, history: &[HistoryEntry]) -> [Vec<Contact>; 2] {
     let last = |c: &Contact| {
         let me = Recipient::Contact { id: c.id.clone() };
         (history.iter().filter(|row| row.recipients.contains(&me)))
@@ -174,7 +174,6 @@ fn people(contacts: Vec<Contact>, history: &[HistoryEntry]) -> [Vec<Contact>; 2]
         .partition(|c| c.kind == ContactKind::MyDevice);
     mine.sort_by_key(|c| c.name.to_lowercase());
     others.sort_by_cached_key(|c| std::cmp::Reverse(last(c)));
-    others.truncate(RECENT);
     [mine, others]
 }
 
@@ -191,10 +190,11 @@ async fn shown(core: &Core) -> Shown {
             label: tray_contact(&c.name, c.online),
             id: c.id,
         };
-        let groups = people(core.contacts(), &core.history());
+        let [mine, mut others] = people(core.contacts(), &core.history());
+        others.truncate(RECENT);
         (
             core.running_summary().as_ref().map(progress_title),
-            (groups.into_iter().filter(|group| !group.is_empty()))
+            ([mine, others].into_iter().filter(|group| !group.is_empty()))
                 .map(|group| group.into_iter().map(person).collect())
                 .collect(),
         )
@@ -355,7 +355,7 @@ mod mac {
     ) {
         tauri::async_runtime::spawn(async move {
             let sent = match items.await {
-                Ok(items) => core.send_announced(items, to).await,
+                Ok(items) => core.send_announced(items, to, false).await,
                 Err(err) => Err(err),
             };
             if let Err(err) = sent {
@@ -459,6 +459,6 @@ mod tests {
         let names = people(contacts, &[received("p1", 50)])
             .map(|group| group.into_iter().map(|c| c.name).collect::<Vec<_>>());
         assert_eq!(names[0], ["Laptop", "phone"]);
-        assert_eq!(names[1], ["p1", "p7", "p6", "p5", "p4"]);
+        assert_eq!(names[1], ["p1", "p7", "p6", "p5", "p4", "p3", "p2"]);
     }
 }

@@ -365,6 +365,7 @@ mod tests {
                 to: Some(contact()),
                 content: files(1),
                 queued: false,
+                by_app: true,
             },
             Notification::Sent {
                 id: t.clone(),

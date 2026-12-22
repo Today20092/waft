@@ -39,6 +39,7 @@ const settings: Settings = {
 	heldDir: null,
 	installUpdatesAutomatically: true,
 	wakeByPush: true,
+	appsMaySend: false,
 }
 
 describe('unwrap', () => {
