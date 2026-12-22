@@ -3,6 +3,9 @@
 <!-- Tauri merges this into the macOS and iOS apps' Info.plist (iOS adds Info.ios.plist). -->
 <plist version="1.0">
 <dict>
+	<!-- macOS: no Dock icon until the window shows (`tray::in_dock`). -->
+	<key>LSUIElement</key>
+	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Waft uses the local network to find nearby devices and send files straight to them.</string>
 	<!-- The mDNS services Nearby announces: `net::mdns::SERVICE` and `peerdrop::nearby::SERVICE`. -->
