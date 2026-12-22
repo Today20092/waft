@@ -36,6 +36,8 @@ More: https://github.com/Today20092/waft/blob/main/docs/command-line.md
 
 /// The longest request: a long text, or thousands of paths.
 const MAX_REQUEST: u64 = 4 << 20;
+/// How long after its start Waft may still be finding who is online.
+const SETTLE: Duration = Duration::from_secs(5);
 /// How long a Waft that wasn't running gets to start.
 const START_WAIT: Duration = Duration::from_secs(20);
 
@@ -139,11 +141,12 @@ pub fn serve(app: AppHandle, core: Arc<Core>, data_dir: &Path) {
         Ok(listener) => listener,
         Err(err) => return log::warn!("the command-line tool can't reach Waft: {err}"),
     };
+    let started = Instant::now();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (app, core, images) = (app.clone(), core.clone(), copied_images.clone());
             std::thread::spawn(move || {
-                if let Err(err) = answer_one(stream, &app, &core, &images) {
+                if let Err(err) = answer_one(stream, &app, &core, &images, started) {
                     log::info!("a command-line request ended early: {err}");
                 }
             });
@@ -156,6 +159,7 @@ fn answer_one(
     app: &AppHandle,
     core: &Core,
     images: &Path,
+    started: Instant,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut line = String::new();
@@ -171,8 +175,11 @@ fn answer_one(
             .unwrap_or(Err(Refusal::Empty))
     };
     let reply = match serde_json::from_str(&line) {
-        Ok(request) => tauri::async_runtime::block_on(answer(core, request, clipboard, images))
-            .unwrap_or_else(Reply::Error),
+        Ok(request) => tauri::async_runtime::block_on(async {
+            settle(core, &request, started).await;
+            answer(core, request, clipboard, images).await
+        })
+        .unwrap_or_else(Reply::Error),
         Err(_) => Reply::Error(failure(
             Code::WrongCommand,
             "Waft didn't understand that. Is the text or the list of files very long?",
@@ -181,6 +188,27 @@ fn answer_one(
     let mut line = serde_json::to_vec(&reply)?;
     line.push(b'\n');
     stream.write_all(&line)
+}
+
+/// Waft just started knows nobody as online: gives those asked for a moment.
+async fn settle(core: &Core, request: &Request, started: Instant) {
+    let away = || {
+        (core.contacts().iter()).any(|c| {
+            let asked = match request {
+                Request::Devices => !c.blocked,
+                Request::Send { to, .. } => is(c, to),
+            };
+            asked && !c.online
+        })
+    };
+    while core.settings().apps_may_send && started.elapsed() < SETTLE && away() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Whether `to` is this contact's id, or its name in any case.
+fn is(contact: &Contact, to: &str) -> bool {
+    contact.id.0 == to || contact.name.to_lowercase() == to.trim().to_lowercase()
 }
 
 async fn answer(
@@ -260,9 +288,7 @@ fn find(contacts: Vec<Contact>, to: &str) -> Result<Contact, Failure> {
     if let Some(exact) = contacts.iter().find(|c| c.id.0 == to) {
         return Ok(exact.clone());
     }
-    let mut named: Vec<_> = (contacts.into_iter())
-        .filter(|c| c.name.to_lowercase() == to.trim().to_lowercase())
-        .collect();
+    let mut named: Vec<_> = (contacts.into_iter()).filter(|c| is(c, to)).collect();
     match named.len() {
         1 => Ok(named.remove(0)),
         0 => Err(failure(

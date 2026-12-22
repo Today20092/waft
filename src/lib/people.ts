@@ -74,9 +74,11 @@ export const inSendOrder = (contacts: Contact[]) =>
 
 /** Each person once, addressed to a device that is online, if any is. */
 export function onePerPerson(contacts: Contact[]) {
+	const people = groupPeople(contacts.filter((c) => c.kind === 'person'))
 	return contacts.flatMap((c) => {
+		const person = people.find((p) => p.contacts.includes(c))
 		const theirs = contacts.filter((d) =>
-			devicesOfPerson(contacts, c.id).includes(d)
+			person ? person.contacts.includes(d) : d === c
 		)
 		const to = theirs.find((d) => d.online) ?? c
 		return theirs[0] === c ? [{ to, devices: theirs }] : []

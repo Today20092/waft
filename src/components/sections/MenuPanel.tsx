@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useTranslation } from '@/i18n'
 import { itemsTitle, toFace } from '@/lib/format'
-import type { PanelPerson } from '@/lib/panel'
+import { canStop, type PanelPerson } from '@/lib/panel'
 import { cn } from '@/lib/utils'
 import { ContactFace } from './ContactFace'
 
@@ -75,7 +75,11 @@ export function MenuPanel({
 			...(root.current?.querySelectorAll<HTMLElement>('input, [data-stop]') ??
 				[]),
 		]
-		const at = stops.indexOf(document.activeElement as HTMLElement)
+		// A row's own button counts as its row.
+		const on = document.activeElement
+		const at = stops.findIndex(
+			(stop) => stop === on || stop.closest('li')?.contains(on)
+		)
 		e.preventDefault()
 		stops[(at + step + stops.length) % stops.length]?.focus()
 	}
@@ -184,6 +188,9 @@ function PersonRow({
 		activity?.kind === 'asking' ||
 		activity?.kind === 'moving' ||
 		activity?.kind === 'waiting'
+	const stoppable = canStop(person)
+	const receiving =
+		activity?.kind === 'moving' && activity.view.direction === 'receive'
 	const face = toFace(to)
 	return (
 		<li data-to={to.id} className="group relative">
@@ -227,7 +234,8 @@ function PersonRow({
 					</span>
 					<span
 						id={`panel-${to.id}`}
-						aria-live="polite"
+						// Each new percentage would be read out.
+						aria-live={activity?.kind === 'moving' ? 'off' : 'polite'}
 						className={cn(
 							'block text-xs tabular-nums leading-4',
 							problem ? 'text-warning-foreground' : ['truncate', tone]
@@ -244,19 +252,22 @@ function PersonRow({
 			</button>
 			<AnimatePresence initial={false} mode="wait">
 				<motion.span
-					key={going ? 'stop' : 'clipboard'}
+					key={stoppable ? 'stop' : 'clipboard'}
 					initial={{ opacity: 0, scale: 0.8 }}
 					animate={{ opacity: 1, scale: 1 }}
 					exit={{ opacity: 0, scale: 0.8 }}
 					transition={{ duration: 0.12 }}
 					className="absolute inset-y-0 right-2 flex items-center"
 				>
-					{going ? (
+					{stoppable ? (
 						<Button
 							size="icon-sm"
 							variant="ghost"
 							title={t('panel.stop')}
-							aria-label={t('panel.stopFor', { name: to.name })}
+							aria-label={t(
+								receiving ? 'panel.stopReceiving' : 'panel.stopFor',
+								{ name: to.name }
+							)}
 							onClick={onStop}
 							className="rounded-full text-muted-foreground"
 						>
@@ -310,7 +321,13 @@ function usePersonStatus({ to, devices, activity }: PanelPerson) {
 			tone: 'text-success-foreground',
 		}
 	return {
-		text: t(kind === 'declined' ? 'panel.declined' : 'panel.failed'),
+		text: t(
+			kind === 'declined'
+				? 'panel.declined'
+				: receiving
+					? 'panel.notReceived'
+					: 'panel.failed'
+		),
 		tone: 'text-destructive-foreground',
 	}
 }

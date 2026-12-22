@@ -82,9 +82,10 @@ export function ContactsPage({
 	const [adding, setAdding] = useState<null | 'contact' | 'device'>(null)
 	// The menu bar panel's "Add a device or person" opens the sheet at once.
 	const { state } = useLocation()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once per link; going back makes a new `state` of the same one
 	useEffect(() => {
 		if (state?.add) setAdding('contact')
-	}, [state])
+	}, [state?.externalLink])
 
 	const sorted = sortContacts(contacts ?? [])
 	const mine = sorted.filter((d) => d.kind === 'myDevice')
