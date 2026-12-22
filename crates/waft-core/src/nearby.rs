@@ -309,7 +309,7 @@ impl Inner {
             // Sends succeed then, but go into the tunnel: searching would never end.
             .or_else(|| {
                 self.platform.vpn_takes_lan().then(|| {
-                    "a VPN on this device sends local network traffic through its tunnel;                      exclude Waft from it, or pair with a link"
+                    "a VPN on this device sends local network traffic through its tunnel; exclude Waft from it, or pair with a link"
                         .to_owned()
                 })
             })
