@@ -1,5 +1,6 @@
-//! The shell's permission commands: whether Android or iOS lets Waft notify and
-//! reach the local network, and a way to ask. Desktop needs no permission for either.
+//! The shell's permission commands: whether Android, iOS or macOS lets Waft
+//! notify, whether a phone lets it reach the local network, and a way to ask.
+//! Windows and Linux need no permission for either.
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -48,9 +49,13 @@ pub async fn permissions() -> Result<Permissions> {
     return tauri::async_runtime::spawn_blocking(crate::ios::permissions)
         .await
         .map_err(crate::shell_error)?;
+    #[cfg(target_os = "macos")]
+    let notifications = macos::notifications().await;
+    #[cfg(all(desktop, not(target_os = "macos")))]
+    let notifications = Access::Granted;
     #[cfg(desktop)]
     Ok(Permissions {
-        notifications: Access::Granted,
+        notifications,
         local_network: None,
         push_wake: false,
     })
@@ -72,9 +77,136 @@ pub async fn ask_permission(permission: Permission) -> Result<Permissions> {
     return tauri::async_runtime::spawn_blocking(move || crate::ios::ask_permission(permission))
         .await
         .map_err(crate::shell_error)?;
+    #[cfg(target_os = "macos")]
+    if permission == Permission::Notifications {
+        macos::ask_notifications().await?;
+    }
     #[cfg(desktop)]
     {
         let _ = permission;
         permissions().await
+    }
+}
+
+/// Notifications in macOS's own settings. Waft sends them through
+/// `tauri-plugin-notification`, which can't tell whether macOS shows them.
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use block2::RcBlock;
+    use objc2::runtime::Bool;
+    use objc2_foundation::{NSBundle, NSError};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings,
+        UNUserNotificationCenter,
+    };
+    use tokio::sync::oneshot;
+
+    use super::Access;
+    use crate::{Result, shell_error};
+
+    /// macOS answers at once; this only keeps a system that never does from
+    /// holding up the screen.
+    const ANSWER_WAIT: Duration = Duration::from_secs(3);
+
+    /// Outside an app bundle (`pnpm tauri dev`) macOS keeps no such setting,
+    /// and asking for the notification center crashes.
+    fn bundled() -> bool {
+        let bundle = NSBundle::mainBundle();
+        bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")
+    }
+
+    /// An Objective-C block can be called more than once; the first call answers.
+    fn answer<T>() -> (impl Fn(T), oneshot::Receiver<T>) {
+        let (tx, rx) = oneshot::channel();
+        let tx = Mutex::new(Some(tx));
+        let send = move |value| {
+            if let Some(tx) = tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(value);
+            }
+        };
+        (send, rx)
+    }
+
+    pub async fn notifications() -> Access {
+        if !bundled() {
+            return Access::Granted;
+        }
+        let rx = {
+            let (send, rx) = answer();
+            let block = RcBlock::new(move |settings: std::ptr::NonNull<UNNotificationSettings>| {
+                // SAFETY: macOS passes a live settings object for the call.
+                send(unsafe { settings.as_ref() }.authorizationStatus());
+            });
+            UNUserNotificationCenter::currentNotificationCenter()
+                .getNotificationSettingsWithCompletionHandler(&block);
+            rx
+        };
+        match tokio::time::timeout(ANSWER_WAIT, rx).await {
+            Ok(Ok(status)) => access(status),
+            _ => {
+                log::warn!("macOS didn't say whether Waft may notify");
+                Access::Granted
+            }
+        }
+    }
+
+    fn access(status: UNAuthorizationStatus) -> Access {
+        match status {
+            UNAuthorizationStatus::Denied => Access::Blocked,
+            UNAuthorizationStatus::NotDetermined => Access::Ask,
+            _ => Access::Granted,
+        }
+    }
+
+    /// Shows macOS's question the first time, and Waft's page in System
+    /// Settings once it has been answered.
+    pub async fn ask_notifications() -> Result<()> {
+        match notifications().await {
+            Access::Granted => Ok(()),
+            Access::Ask => {
+                let rx = {
+                    let (send, rx) = answer();
+                    let block = RcBlock::new(move |_: Bool, _: *mut NSError| send(()));
+                    UNUserNotificationCenter::currentNotificationCenter()
+                        .requestAuthorizationWithOptions_completionHandler(
+                            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                            &block,
+                        );
+                    rx
+                };
+                // Waits for the person, so no time limit.
+                let _ = rx.await;
+                Ok(())
+            }
+            Access::Blocked => {
+                let id = NSBundle::mainBundle()
+                    .bundleIdentifier()
+                    .map(|id| id.to_string())
+                    .unwrap_or_default();
+                tauri_plugin_opener::open_url(
+                    format!(
+                        "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={id}"
+                    ),
+                    None::<&str>,
+                )
+                .map_err(shell_error)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_a_no_in_system_settings_is_blocked() {
+            assert_eq!(access(UNAuthorizationStatus::Denied), Access::Blocked);
+            assert_eq!(access(UNAuthorizationStatus::NotDetermined), Access::Ask);
+            assert_eq!(access(UNAuthorizationStatus::Authorized), Access::Granted);
+            assert_eq!(access(UNAuthorizationStatus::Provisional), Access::Granted);
+        }
     }
 }

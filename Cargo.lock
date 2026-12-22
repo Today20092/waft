@@ -4635,6 +4635,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -7801,6 +7803,7 @@ version = "0.16.2"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
+ "block2",
  "dirs 7.0.0",
  "fs4",
  "jni 0.21.1",
@@ -7809,6 +7812,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-service-management",
+ "objc2-user-notifications",
  "reqwest",
  "rustls",
  "semver",
