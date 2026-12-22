@@ -23,7 +23,7 @@ import { spring } from '@/lib/motion'
 import { IS_ANDROID } from '@/lib/platform'
 
 /** Applies the Theme setting (`data-theme` overrides the system choice) and the Accent. */
-function ThemeSync() {
+export function ThemeSync() {
 	const settings = useSettings().data
 	const theme = settings?.theme
 	const accent = settings?.accent

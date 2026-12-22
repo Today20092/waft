@@ -1,28 +1,24 @@
 //! Desktop tray icon. Closing the window hides it to the tray, so the device
 //! stays reachable for Contacts until the user picks Quit. While this desktop
 //! holds sends for others (ADR 0013), the tray says so, and that line opens History.
-//! On a Mac a click opens the menu, which sends files and the clipboard to My
-//! devices and recent contacts without the window; elsewhere it opens the window.
+//! A click opens the window; on a Mac, the panel that sends without it (`panel`).
 //! Without a tray to come back from (a GNOME desktop with no tray extension, or
 //! a tray that failed to build), closing the window quits instead.
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Runtime, WindowEvent};
-use waft_core::{Contact, ContactId, ContactKind, Core, CoreEvent, HistoryEntry, Recipient};
+use waft_core::{Core, CoreEvent};
 
 use crate::notification_text::{quit_busy_text, tray_actions, tray_status};
 
 /// Builds the tray and decides what closing the window does. A tray that
 /// fails to build is logged, not fatal: the window then quits on close.
-/// `hidden`: Waft started without showing its window. `copied_images`: the
-/// folder for images sent from the clipboard.
-pub fn init(app: &App, core: Arc<Core>, hidden: bool, copied_images: PathBuf) {
-    let tray = match build(app, core.clone(), copied_images) {
+/// `hidden`: Waft started without showing its window.
+pub fn init(app: &App, core: Arc<Core>, hidden: bool) {
+    let tray = match build(app, core.clone()) {
         Ok(()) => host_available(),
         Err(err) => {
             log::warn!("no tray icon: {err}");
@@ -52,7 +48,7 @@ pub fn init(app: &App, core: Arc<Core>, hidden: bool, copied_images: PathBuf) {
         in_dock(app.handle(), true);
     }
     if tray {
-        follow(app.handle().clone(), core);
+        follow_holding(app.handle().clone(), core);
     }
 }
 
@@ -97,7 +93,7 @@ fn quit(app: &AppHandle, core: &Core) {
         });
 }
 
-fn build(app: &App, core: Arc<Core>, copied_images: PathBuf) -> tauri::Result<()> {
+fn build(app: &App, core: Arc<Core>) -> tauri::Result<()> {
     // macOS recolours a black template icon for the menu bar; Windows and Linux
     // get the white seed (docs/brand/assets/tray-*.svg, rendered to PNG by build.py).
     #[cfg(target_os = "macos")]
@@ -109,135 +105,67 @@ fn build(app: &App, core: Arc<Core>, copied_images: PathBuf) -> tauri::Result<()
         // A template only on macOS; elsewhere this is plain `icon`.
         .icon_templated(icon)
         .tooltip(tooltip(None))
-        .menu(&menu(app, &Shown::default())?)
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .menu(&menu(app, None)?)
+        .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => show_window(app),
-            "running" | "held" => {
+            "held" => {
                 show_window(app);
                 // The UI routes this like any waft:// link (ExternalLinks).
                 crate::external::offer_link(Some(app), "waft://history".into());
             }
             "quit" => quit(app, &core),
-            #[cfg(target_os = "macos")]
-            id => mac::send(app, &core, id, &copied_images),
-            #[cfg(not(target_os = "macos"))]
-            _ => {
-                let _ = &copied_images;
-            }
+            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-                && cfg!(not(target_os = "macos"))
-            {
-                show_window(tray.app_handle());
+            let app = tray.app_handle();
+            match event {
+                #[cfg(target_os = "macos")]
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state,
+                    ..
+                } => match button_state {
+                    MouseButtonState::Down => crate::panel::mac::pressed(app),
+                    MouseButtonState::Up => crate::panel::mac::clicked(app),
+                },
+                #[cfg(not(target_os = "macos"))]
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => show_window(app),
+                _ => {}
             }
         })
         .build(app)?;
+    #[cfg(target_os = "macos")]
+    crate::panel::mac::take_drags(app.handle());
     Ok(())
 }
 
-/// What the menu says, apart from Open and Quit.
-#[derive(Default, PartialEq)]
-struct Shown {
-    /// The transfers under way. Mac only, like `people`.
-    running: Option<String>,
-    people: Vec<Vec<Person>>,
-    held: Option<String>,
-}
-
-/// Someone the menu can send to.
-#[derive(PartialEq)]
-struct Person {
-    id: ContactId,
-    label: String,
-}
-
-/// How many contacts the menu lists after My devices.
-const RECENT: usize = 5;
-
-/// Who the menu can send to: all of My devices, then the contacts last sent
-/// to, received from or added, latest first.
-pub fn people(contacts: Vec<Contact>, history: &[HistoryEntry]) -> [Vec<Contact>; 2] {
-    let last = |c: &Contact| {
-        let me = Recipient::Contact { id: c.id.clone() };
-        (history.iter().filter(|row| row.recipients.contains(&me)))
-            .map(|row| row.finished_at_ms)
-            .fold(c.paired_at_ms, u64::max)
-    };
-    let (mut mine, mut others): (Vec<_>, Vec<_>) = (contacts.into_iter())
-        .filter(|c| !c.blocked)
-        .partition(|c| c.kind == ContactKind::MyDevice);
-    mine.sort_by_key(|c| c.name.to_lowercase());
-    others.sort_by_cached_key(|c| std::cmp::Reverse(last(c)));
-    [mine, others]
-}
-
-async fn shown(core: &Core) -> Shown {
-    let settings = core.settings();
-    let on = settings.hold_for_my_devices || settings.hold_for_contacts;
-    let held = tray_status(&core.holding().await, on);
-    #[cfg(not(target_os = "macos"))]
-    let (running, people) = (None, Vec::new());
-    #[cfg(target_os = "macos")]
-    let (running, people) = {
-        use crate::notification_text::{progress_title, tray_contact};
-        let person = |c: Contact| Person {
-            label: tray_contact(&c.name, c.online),
-            id: c.id,
-        };
-        let [mine, mut others] = people(core.contacts(), &core.history());
-        others.truncate(RECENT);
-        (
-            core.running_summary().as_ref().map(progress_title),
-            ([mine, others].into_iter().filter(|group| !group.is_empty()))
-                .map(|group| group.into_iter().map(person).collect())
-                .collect(),
-        )
-    };
-    Shown {
-        running,
-        people,
-        held,
-    }
-}
-
-/// Rewords the tray when what it says changes.
-fn follow(app: AppHandle, core: Arc<Core>) {
+/// Rewords the tray when what's held, or the holding settings, change.
+fn follow_holding(app: AppHandle, core: Arc<Core>) {
     use tokio::sync::broadcast::error::RecvError;
     let mut events = core.subscribe();
     tauri::async_runtime::spawn(async move {
-        let mut last = None;
-        // A Mac closes an open menu once nothing holds it, so the last few
-        // stay: a change shows the next time the menu opens.
-        let mut menus = VecDeque::new();
+        let mut shown = None;
         loop {
-            let now = shown(&core).await;
-            if last.as_ref() != Some(&now) {
+            let settings = core.settings();
+            let on = settings.hold_for_my_devices || settings.hold_for_contacts;
+            let status = tray_status(&core.holding().await, on);
+            if shown.as_ref() != Some(&status) {
                 if let Some(tray) = app.tray_by_id("main") {
-                    if let Ok(menu) = menu(&app, &now) {
-                        menus.push_back(menu.clone());
-                        let _ = tray.set_menu(Some(menu));
-                    }
-                    if menus.len() > 8 {
-                        menus.pop_front();
-                    }
-                    let _ = tray.set_tooltip(Some(tooltip(now.held.as_deref())));
+                    let _ = menu(&app, status.as_deref()).map(|m| tray.set_menu(Some(m)));
+                    let _ = tray.set_tooltip(Some(tooltip(status.as_deref())));
                 }
-                last = Some(now);
+                shown = Some(status);
             }
             loop {
                 match events.recv().await {
                     Ok(CoreEvent::Held(_) | CoreEvent::Settings(_)) | Err(RecvError::Lagged(_)) => {
                         break;
                     }
-                    Ok(
-                        CoreEvent::Contacts(_) | CoreEvent::History(_) | CoreEvent::Transfers(_),
-                    ) if cfg!(target_os = "macos") => break,
                     Ok(_) => {}
                     Err(RecvError::Closed) => return,
                 }
@@ -253,125 +181,17 @@ fn tooltip(status: Option<&str>) -> String {
     }
 }
 
-/// Open and Quit, below whatever else there is to say.
-fn menu<R: Runtime, M: Manager<R>>(app: &M, shown: &Shown) -> tauri::Result<Menu<R>> {
-    let menu = Menu::new(app)?;
-    let item = |id: String, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
-    let separator = || PredefinedMenuItem::separator(app);
-    if let Some(running) = &shown.running {
-        menu.append(&item("running".into(), running)?)?;
-        menu.append(&separator()?)?;
-    }
-    #[cfg(target_os = "macos")]
-    for group in &shown.people {
-        let (files, clipboard) = crate::notification_text::tray_sends();
-        for Person { id, label } in group {
-            let person = Submenu::new(app, label, true)?;
-            person.append(&item(format!("files:{}", id.0), &files)?)?;
-            person.append(&item(format!("clipboard:{}", id.0), &clipboard)?)?;
-            menu.append(&person)?;
-        }
-        menu.append(&separator()?)?;
-    }
-    if let Some(held) = &shown.held {
-        menu.append(&item("held".into(), held)?)?;
-        menu.append(&separator()?)?;
-    }
+/// Open and Quit, with the holding line above them when there is one.
+fn menu<R: Runtime, M: Manager<R>>(app: &M, status: Option<&str>) -> tauri::Result<Menu<R>> {
     let (open, quit) = tray_actions();
-    menu.append(&item("show".into(), &open)?)?;
-    menu.append(&item("quit".into(), &quit)?)?;
+    let menu = Menu::new(app)?;
+    if let Some(status) = status {
+        menu.append(&MenuItem::with_id(app, "held", status, true, None::<&str>)?)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
+    menu.append(&MenuItem::with_id(app, "show", open, true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "quit", quit, true, None::<&str>)?)?;
     Ok(menu)
-}
-
-/// Sending from the menu.
-#[cfg(target_os = "macos")]
-mod mac {
-    use std::path::Path;
-
-    use block2::RcBlock;
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
-    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-    use waft_core::{Result, SendItem};
-
-    use super::*;
-    use crate::{clipboard, notification_text};
-
-    /// What the item `id` of a contact's submenu does. Runs on the main thread.
-    pub fn send(app: &AppHandle, core: &Arc<Core>, id: &str, copied_images: &Path) {
-        let (app, core) = (app.clone(), core.clone());
-        match id.split_once(':') {
-            Some(("files", to)) => {
-                let to = ContactId(to.into());
-                pick(move |paths| {
-                    start(app.clone(), to.clone(), core.clone(), {
-                        let core = core.clone();
-                        async move { core.describe_paths(paths).await }
-                    });
-                });
-            }
-            Some(("clipboard", to)) => match clipboard::read() {
-                Ok(copied) => {
-                    let (to, dir) = (ContactId(to.into()), copied_images.to_owned());
-                    start(app, to, core.clone(), async move {
-                        clipboard::items(&core, copied, &dir).await
-                    });
-                }
-                Err(why) => say(&app, notification_text::clipboard_refusal(why)),
-            },
-            _ => {}
-        }
-    }
-
-    /// Asks for files and folders. Not the dialog plugin's picker: that one
-    /// opens as part of Waft's window, and brings the window with it.
-    fn pick(picked: impl Fn(Vec<String>) + 'static) {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return log::warn!("no file picker: not on the main thread");
-        };
-        // A menu bar app isn't in front, and its picker would open behind the
-        // app that is.
-        #[expect(deprecated)] // `activate` only asks, and is often refused.
-        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-        let panel = NSOpenPanel::openPanel(mtm);
-        panel.setCanChooseDirectories(true);
-        panel.setAllowsMultipleSelection(true);
-        let from = panel.clone();
-        let done = RcBlock::new(move |answer| {
-            if answer == NSModalResponseOK {
-                let urls = from.URLs();
-                let paths = urls.iter().filter_map(|url| url.path());
-                picked(paths.map(|path| path.to_string()).collect());
-            }
-        });
-        panel.beginWithCompletionHandler(&done);
-    }
-
-    fn start(
-        app: AppHandle,
-        to: ContactId,
-        core: Arc<Core>,
-        items: impl Future<Output = Result<Vec<SendItem>>> + Send + 'static,
-    ) {
-        tauri::async_runtime::spawn(async move {
-            let sent = match items.await {
-                Ok(items) => core.send_announced(items, to, false).await,
-                Err(err) => Err(err),
-            };
-            if let Err(err) = sent {
-                say(&app, notification_text::error_text(&err));
-            }
-        });
-    }
-
-    /// Says why nothing was sent. In a dialog: notifications may be off.
-    fn say(app: &AppHandle, why: String) {
-        app.dialog()
-            .message(why)
-            .title(notification_text::cannot_send())
-            .kind(MessageDialogKind::Warning)
-            .show(|_| {});
-    }
 }
 
 /// macOS: Waft is in the Dock and the app switcher only while its window is
@@ -423,42 +243,5 @@ pub fn show_window(app: &AppHandle) {
         // Joining the Dock drops the focus macOS just gave: ask again after it.
         #[cfg(target_os = "macos")]
         tauri::async_runtime::spawn(async move { window.set_focus() });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn contact(name: &str, kind: &str, paired_at_ms: u64, blocked: bool) -> Contact {
-        serde_json::from_value(serde_json::json!({
-            "id": name, "name": name, "kind": kind, "blocked": blocked,
-            "pairedAtMs": paired_at_ms, "online": false,
-        }))
-        .unwrap()
-    }
-
-    fn received(from: &str, at_ms: u64) -> HistoryEntry {
-        serde_json::from_value(serde_json::json!({
-            "id": from, "direction": "receive", "items": [],
-            "recipients": [{ "kind": "contact", "id": from }],
-            "route": null, "outcome": { "kind": "completed" },
-            "startedAtMs": 0, "finishedAtMs": at_ms,
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn my_devices_come_first_then_the_latest_contacts() {
-        let mut contacts: Vec<_> = (1..=7)
-            .map(|n| contact(&format!("p{n}"), "person", n, false))
-            .collect();
-        contacts.push(contact("phone", "myDevice", 0, false));
-        contacts.push(contact("Laptop", "myDevice", 0, false));
-        contacts.push(contact("blocked", "person", 100, true));
-        let names = people(contacts, &[received("p1", 50)])
-            .map(|group| group.into_iter().map(|c| c.name).collect::<Vec<_>>());
-        assert_eq!(names[0], ["Laptop", "phone"]);
-        assert_eq!(names[1], ["p1", "p7", "p6", "p5", "p4", "p3", "p2"]);
     }
 }

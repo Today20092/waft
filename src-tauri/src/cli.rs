@@ -4,6 +4,7 @@
 //! asks the Waft that is already running over a socket in its data folder, and
 //! [`serve`] answers there, once the user let other apps send.
 
+use std::cmp::Reverse;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -12,12 +13,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
-use waft_core::{Contact, ContactKind, Core, ItemSource, SendItem};
+use tauri::{AppHandle, Manager};
+use waft_core::{Contact, ContactKind, Core, HistoryEntry, ItemSource, Recipient, SendItem};
 
 use crate::clipboard::{self, Copied, Refusal};
 use crate::notification_text::{clipboard_refusal, error_text};
-use crate::tray::people;
 
 const USAGE: &str = "\
 Send files, text or the clipboard with Waft.
@@ -126,7 +126,8 @@ impl From<Contact> for Device {
 
 /// Answers the tool from now on. Only programs of this user can connect: the
 /// socket is theirs alone.
-pub fn serve(app: AppHandle, core: Arc<Core>, data_dir: &Path, copied_images: PathBuf) {
+pub fn serve(app: AppHandle, core: Arc<Core>, data_dir: &Path) {
+    let copied_images = app.state::<clipboard::CopiedImages>().0.clone();
     let path = socket(data_dir);
     // Left by a Waft that was killed; a running one keeps this from starting.
     let _ = std::fs::remove_file(&path);
@@ -194,7 +195,7 @@ async fn answer(
             "Waft doesn't let other apps send. To allow it, open Waft, go to Settings > App access, and turn on “Let other apps send with Waft”.",
         ));
     }
-    let contacts = people(core.contacts(), &core.history()).concat();
+    let contacts = people(core.contacts(), &core.history());
     let (to, what) = match request {
         Request::Devices => {
             return Ok(Reply::Devices(
@@ -235,6 +236,23 @@ async fn answer(
 
 fn is_blank(item: &SendItem) -> bool {
     matches!(&item.source, ItemSource::Text { text } if text.trim().is_empty())
+}
+
+/// All of My devices, then the contacts last sent to, received from or added,
+/// latest first.
+fn people(mut contacts: Vec<Contact>, history: &[HistoryEntry]) -> Vec<Contact> {
+    let last = |c: &Contact| {
+        let me = Recipient::Contact { id: c.id.clone() };
+        (history.iter().filter(|row| row.recipients.contains(&me)))
+            .map(|row| row.finished_at_ms)
+            .fold(c.paired_at_ms, u64::max)
+    };
+    contacts.retain(|c| !c.blocked);
+    contacts.sort_by_cached_key(|c| match c.kind {
+        ContactKind::MyDevice => (false, Reverse(0), c.name.to_lowercase()),
+        _ => (true, Reverse(last(c)), String::new()),
+    });
+    contacts
 }
 
 /// The one contact with this id, or this name in any case.
@@ -520,6 +538,35 @@ mod tests {
         };
         assert!(sent.queued && sent.to.name == "Phone");
         assert_eq!(core.outbox().len(), 1);
+    }
+
+    #[test]
+    fn my_devices_come_first_then_the_latest_contacts() {
+        let contact = |name: &str, kind: &str, paired_at_ms: u64, blocked: bool| {
+            serde_json::from_value(serde_json::json!({
+                "id": name, "name": name, "kind": kind, "blocked": blocked,
+                "pairedAtMs": paired_at_ms, "online": false,
+            }))
+            .unwrap()
+        };
+        let received = serde_json::from_value(serde_json::json!({
+            "id": "x", "direction": "receive", "items": [],
+            "recipients": [{ "kind": "contact", "id": "old" }],
+            "route": null, "outcome": { "kind": "completed" },
+            "startedAtMs": 0, "finishedAtMs": 50,
+        }))
+        .unwrap();
+        let contacts = vec![
+            contact("old", "person", 1, false),
+            contact("new", "person", 2, false),
+            contact("phone", "myDevice", 0, false),
+            contact("Laptop", "myDevice", 0, false),
+            contact("blocked", "person", 100, true),
+        ];
+        let names: Vec<_> = (people(contacts, &[received]).into_iter())
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["Laptop", "phone", "old", "new"]);
     }
 
     #[test]

@@ -60,3 +60,25 @@ export function devicesOfPerson(contacts: Contact[], id: string): Contact[] {
  */
 export const reachOf = (contacts: Contact[], id: string): number =>
 	devicesOfPerson(contacts, id).filter((d) => d.id === id || !d.holds).length
+
+/** Favourites, then my own devices, then who is online. */
+export const inSendOrder = (contacts: Contact[]) =>
+	contacts
+		.filter((c) => !c.blocked)
+		.sort(
+			(a, b) =>
+				Number(b.favorite) - Number(a.favorite) ||
+				Number(b.kind === 'myDevice') - Number(a.kind === 'myDevice') ||
+				Number(b.online) - Number(a.online)
+		)
+
+/** Each person once, addressed to a device that is online, if any is. */
+export function onePerPerson(contacts: Contact[]) {
+	return contacts.flatMap((c) => {
+		const theirs = contacts.filter((d) =>
+			devicesOfPerson(contacts, c.id).includes(d)
+		)
+		const to = theirs.find((d) => d.online) ?? c
+		return theirs[0] === c ? [{ to, devices: theirs }] : []
+	})
+}

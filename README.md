@@ -44,12 +44,13 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 - **Whole folders, long videos, many files at once,** or a piece of text or a link that's ready to copy when it arrives. An interrupted file picks up where it stopped.
 - **Drop folders.** Files you save in a folder on your computer go to one person or device by themselves.
 - **Your choice of where files land,** with a folder for each contact or device if you like. On Windows and Mac, right-click a file and choose **Send with Waft**.
-- **Sending without opening Waft, on a Mac.** Click its menu bar icon, pick a device, and send files or what you just copied.
+- **Sending without opening Waft, on a Mac.** Click its menu bar icon to see your devices and people, then pick files, drop them on someone, or send what you just copied.
 
 ### Private, and open to other apps
 
 - Encrypted end to end. No account, no tracking, no ads. Anonymous daily counts only if you allow them ([what's counted](https://usewaft.app/how-it-works)).
 - Lets a script, app or AI agent send into one folder you choose, until you remove its access (Settings > App access).
+- On a Mac, lets your scripts and launchers send to your devices with a [command](docs/command-line.md), once you turn that on (Settings > App access).
 - Sends and receives with [LocalSend](https://localsend.org) devices nearby, and with [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
 
 ## Download

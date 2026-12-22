@@ -62,6 +62,11 @@ export const router = createBrowserRouter([
 			{ path: 'settings/*', Component: SettingsPage },
 		],
 	},
+	// The Mac's menu bar panel, in its own window.
+	{
+		path: '/panel',
+		lazy: async () => ({ Component: (await import('./panel')).PanelPage }),
+	},
 	// The UX gallery (/__ux), dev builds only.
 	...(import.meta.env.DEV
 		? [

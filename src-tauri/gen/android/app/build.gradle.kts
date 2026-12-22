@@ -126,6 +126,8 @@ rust {
 }
 
 dependencies {
+    // Tauri ships it at runtime; WaftPlugin.run hands it back to Tauri.
+    compileOnly("com.fasterxml.jackson.core:jackson-databind:2.15.3")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

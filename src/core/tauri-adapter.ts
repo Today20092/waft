@@ -23,7 +23,7 @@ export function createTauriClient(): WaftClient {
 			| 'onHotspotStopped'
 		>),
 		onEvent: onCoreUpdate,
-		onExternalItems: (listener) => follow(events.externalItems, listener),
+		onExternalItems: followItems,
 		onExternalLink: followLinks,
 		onUpdate: (listener) => follow(events.updateChanged, listener),
 		onHotspotStopped: (listener) =>
@@ -69,6 +69,25 @@ function follow<T>(
 	const stop = event.listen((e) => listener(e.payload))
 	return () => {
 		stop.then((unlisten) => unlisten())
+	}
+}
+
+/** The event only says items wait: taking them is what removes them, so a
+ * WebView that is gone can't lose a share. Takes once more after listening,
+ * for one that came in between. */
+function followItems(listener: Parameters<WaftClient['onExternalItems']>[0]) {
+	let active = true
+	const take = async () => {
+		if (!active) return
+		for (const shared of await commands.takeExternalItems()) listener(shared)
+	}
+	const stop = events.externalItemsWaiting.listen(() => {
+		take().catch(reportError)
+	})
+	stop.then(take).catch(reportError)
+	return () => {
+		active = false
+		void stop.then((unlisten) => unlisten())
 	}
 }
 

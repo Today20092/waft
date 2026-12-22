@@ -17,7 +17,7 @@ import {
 import { useTranslation } from '@/i18n'
 import { pickBrowserFiles, releaseBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
-import { type Following, OutboxTracker } from '@/lib/send-lifecycle'
+import { type Following, OutboxTracker, wasTaken } from '@/lib/send-lifecycle'
 
 /**
  * One recipient of the current send: its transfer once started (shared by all
@@ -48,7 +48,11 @@ export function useSender(onExternal?: () => void) {
 	const [code, setCode] = useState<SendAttempt | null>(null)
 	// Read by the external-items listener, which subscribes once.
 	const sent = useRef(false)
-	sent.current = attempts !== null || link !== null || code !== null
+	// Someone is taking the link or code: that selection is theirs, like a sent one.
+	const transfers = useTransfers()
+	sent.current =
+		attempts !== null ||
+		[link, code].some((a) => wasTaken(transfers[a?.transfer ?? '']))
 	const external = useRef(onExternal)
 	external.current = onExternal
 
@@ -77,7 +81,6 @@ export function useSender(onExternal?: () => void) {
 
 	// Out of reach after all: the core moved that recipient to the Outbox, so
 	// the row follows its entry, not the transfer it left (#584).
-	const transfers = useTransfers()
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the core already queued one
 	useEffect(() => {
 		setAttempts((current) => {
@@ -91,6 +94,20 @@ export function useSender(onExternal?: () => void) {
 			return next?.some((a, i) => a !== current?.[i]) ? next : current
 		})
 	}, [transfers, attempts])
+
+	// Bumped by Stop, reset and a grown selection, so a share still starting is
+	// cancelled, not shown.
+	const stops = useRef(0)
+	/**
+	 * Adds to the selection. A link or code made before serves only what it
+	 * started with: it stays live, and the next one has everything.
+	 */
+	const append = useCallback((more: SendItem[]) => {
+		stops.current++
+		setLink(null)
+		setCode(null)
+		setItems((current) => [...current, ...more])
+	}, [])
 
 	const pick = useCallback(
 		async (kind: 'files' | 'media' | 'folder', add: boolean) => {
@@ -108,19 +125,25 @@ export function useSender(onExternal?: () => void) {
 					type: 'error',
 				})
 			}
-			if (picked.length)
-				setItems((current) => (add ? [...current, ...picked] : picked))
+			if (picked.length) {
+				if (add) append(picked)
+				else setItems(picked)
+			}
 			return picked
 		},
-		[client]
+		[client, append]
 	)
 
-	// Items dropped on the window (in the app) or shared from another app,
-	// including a share that launched the app before this listened.
+	// Items dropped on the window or shared from another app.
 	// After a send, they start a new selection instead of joining the sent one
 	// (which keeps going in the background).
-	useEffect(() => {
-		const add = ({ items: more, to }: ExternalItems) => {
+	const receive = useCallback(
+		({ items: more, to, unreadable }: ExternalItems) => {
+			if (unreadable)
+				toastManager.add({
+					title: t('sendScreen.unreadable', { count: unreadable }),
+					type: 'error',
+				})
 			if (!more.length) return
 			const fresh = sent.current
 			if (fresh || to) {
@@ -149,16 +172,21 @@ export function useSender(onExternal?: () => void) {
 					},
 					(error) => setAttempts([{ recipient, error: errorMessage(error) }])
 				)
-			} else setItems((current) => (fresh ? more : [...current, ...more]))
+			} else if (fresh) setItems(more)
+			else append(more)
 			external.current?.()
-		}
-		const stop = client.onExternalItems(add)
+		},
+		[client, t, append]
+	)
+	// Includes a share that launched the app before this listened.
+	useEffect(() => {
+		const stop = client.onExternalItems(receive)
 		void client.takeExternalItems().then(
-			(shares) => shares.forEach(add),
+			(shares) => shares.forEach(receive),
 			() => {}
 		)
 		return stop
-	}, [client, t])
+	}, [client, receive])
 
 	/** A link or code share: the only recipient of its transfer. */
 	const start = useCallback(
@@ -305,8 +333,6 @@ export function useSender(onExternal?: () => void) {
 		[attempts, client]
 	)
 
-	// Bumped by Stop and reset, so a share still starting is cancelled, not shown.
-	const stops = useRef(0)
 	const share = useCallback(
 		async (
 			recipient: Recipient,
@@ -410,13 +436,12 @@ export function useSender(onExternal?: () => void) {
 		pickFiles: (add = false) => pick('files', add),
 		pickMedia: (add = false) => pick('media', add),
 		pickFolder: (add = false) => pick('folder', add),
-		/** Adds dropped items to the selection. */
-		addItems: (more: SendItem[]) =>
-			setItems((current) => [...current, ...more]),
+		addItems: append,
+		/** Takes items dropped on the window or shared from another app. */
+		receive,
 		/** Adds pasted text, sent as a text file the receiver can copy (#142). */
 		addText: (text: string) =>
-			setItems((current) => [
-				...current,
+			append([
 				{
 					name: 'Text.txt',
 					size: new TextEncoder().encode(text).length,

@@ -104,6 +104,15 @@ describe('OutboxTracker', () => {
 		expect(tracker.follow(row, [queued])).toBe(row)
 	})
 
+	it('doesn’t call an entry gone while only the rendered list lags', () => {
+		const tracker = new OutboxTracker()
+		const row = { outbox: 'a' }
+		// The core listed it, but the screen still compares with the list before.
+		tracker.observe([queued])
+		expect(tracker.follow(row, [])).toBe(row)
+		expect(tracker.left('a', [])).toBe(false)
+	})
+
 	it('keeps a try the rendered list never showed', () => {
 		const tracker = new OutboxTracker()
 		tracker.observe([queued])
@@ -119,6 +128,7 @@ describe('OutboxTracker', () => {
 	it('names a held send’s end by the entry’s id', () => {
 		const tracker = new OutboxTracker()
 		tracker.observe([queued])
+		tracker.observe([])
 		expect(tracker.follow({ outbox: 'a' }, [])).toEqual({
 			outbox: 'a',
 			transfer: 'a',

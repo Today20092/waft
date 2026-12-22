@@ -102,6 +102,8 @@ export function ExternalLinks({ children }: { children?: ReactNode }) {
 				if (url.startsWith('waft://prompt#'))
 					open('/history', { prompt: url.split('#')[1] })
 				else if (url === 'waft://people') open('/contacts')
+				else if (url === 'waft://add') open('/contacts', { add: 'person' })
+				else if (url === 'waft://settings') open('/settings')
 				else if (url === 'waft://history') open('/history')
 				else if (url.startsWith('waft://history#'))
 					open('/history', { row: url.split('#')[1] })

@@ -71,6 +71,25 @@ While a Transfer runs, the service's notification moves from the hidden "Ready t
 
 Play Console: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
 
+## Swiped away from Recents
+
+The core, `PresenceService` and the process outlive the window (#751). Three pieces keep that true:
+
+- **`lib.rs` refuses the exit** Tauri asks for when its last window closes, and answers `RunEvent::ActivityRequested` with a new window when Waft is opened again. Without that window the screen stays blank. Its label is `main<activity id>`, since the old window can still be closing; `capabilities/` therefore allow `main*`.
+- **Plugins load once per process.** `WaftPlugin` moves to the new Activity in `onResume`, and `MainActivity` hands it the intent that opened it.
+- **`MainActivity.onDestroy` destroys the WebView.** Tauri doesn't, and a page left running would take shares meant for the new one.
+
+When no service runs (nobody may send to this phone, or Wake by push is on), Android may still end the process. To test, press Home, then `adb shell am stack remove <task id>` (from `dumpsys activity activities`); `pidof` must give the same process afterwards, and a send must arrive.
+
+## Shares and Direct Share
+
+`ShareTargets.kt` reads what another app shares and publishes My devices and favourites to Android's share sheet. Two things are easy to break:
+
+- **Android hands the old intent back** when it recreates a killed Waft. `MainActivity` drops it, or a favourite would get the same files twice.
+- **Share sheet icons are 108 dp of art with the middle 72 dp shown.** The whole picture goes in that middle.
+
+To test a share with adb, pass the file as `-d` too, or Android grants no read access: `am start -a android.intent.action.SEND -t image/jpeg -d <uri> --eu android.intent.extra.STREAM <uri> --grant-read-uri-permission -n <package>/app.usewaft.android.MainActivity`. Add `--es android.intent.extra.shortcut.ID contact:<id>` for a favourite. Several files need a real app such as Files.
+
 ## Transfer notifications
 
 The core queues transfer starts and ends separately from progress, so a burst of progress cannot displace a result. The shells tell the core whether Waft is in view (`Core::set_in_view`) and draw what it asks for (`crates/waft-core/src/notify.rs`, planned in `notify/alerts.rs`; `src-tauri/src/notifications.rs`). An unanswered offer, file clash, pairing or My devices request gets one alert when you leave Waft. Coming back or answering elsewhere clears it.

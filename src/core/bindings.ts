@@ -93,9 +93,8 @@ export const commands = {
 	/**  Opens the phone's share sheet with `text` (a link to send someone). */
 	shareText: (text: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("share_text", { text }, options)),
 	/**
-	 *  Items dropped or shared before the UI was listening (a share that launched
-	 *  the app), one entry per share. Call once at startup; later ones arrive as
-	 *  `ExternalItems` events.
+	 *  Items dropped or shared since the last call, one entry per share. Call at
+	 *  startup and on each `ExternalItemsWaiting` event.
 	 */
 	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<ExternalItems_Serialize[]>("take_external_items", undefined, options),
 	/**  Acknowledge a handled link, if any, and return the latest pending tap. */
@@ -114,6 +113,8 @@ export const commands = {
 	 *  the settings page, the UI checks again when it comes back.
 	 */
 	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
+	/**  Returns why there was nothing to send, for the panel to say. */
+	panel: (action: PanelAction_Deserialize, options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("panel", { action }, options)),
 	/**  Starts this phone's offline network, or returns the one already running. */
 	startHotspot: (options?: InvokeOptions) => typedError<Hotspot_Serialize, CoreError>(__TAURI_INVOKE("start_hotspot", undefined, options)),
 	/**  Stops this phone's offline network, if it runs. */
@@ -152,7 +153,7 @@ export const commands = {
 /** Events */
 export const events = {
 	coreUpdate: makeEvent<CoreUpdate_Serialize, CoreUpdate_Deserialize>("core-update"),
-	externalItems: makeEvent<ExternalItems_Serialize, ExternalItems_Deserialize>("external-items"),
+	externalItemsWaiting: makeEvent<ExternalItemsWaiting, ExternalItemsWaiting>("external-items-waiting"),
 	externalLink: makeEvent<ExternalLink, ExternalLink>("external-link"),
 	hotspotStopped: makeEvent<HotspotStopped, HotspotStopped>("hotspot-stopped"),
 	updateChanged: makeEvent<UpdateChanged_Serialize, UpdateChanged_Deserialize>("update-changed"),
@@ -690,28 +691,40 @@ export type DropFolder_Serialize = {
 /**
  *  Items dropped on the window or shared from another app, ready to send.
  *  `to` is set when the share picked one of my devices in Android's share
- *  sheet (Direct Share): send straight to it.
+ *  sheet (Direct Share): send straight to it. `unreadable` counts the files
+ *  left out because Waft can't read them.
  */
 export type ExternalItems = ExternalItems_Serialize | ExternalItems_Deserialize;
 
 /**
+ *  Items wait in [`take`]. The event doesn't carry them: on Android the process
+ *  can outlive a window, and emitting to an absent WebView succeeds, so a share
+ *  that opens a new window would be lost.
+ */
+export type ExternalItemsWaiting = null;
+
+/**
  *  Items dropped on the window or shared from another app, ready to send.
  *  `to` is set when the share picked one of my devices in Android's share
- *  sheet (Direct Share): send straight to it.
+ *  sheet (Direct Share): send straight to it. `unreadable` counts the files
+ *  left out because Waft can't read them.
  */
 export type ExternalItems_Deserialize = {
 	items: SendItem_Deserialize[],
 	to?: ContactId | null,
+	unreadable: number,
 };
 
 /**
  *  Items dropped on the window or shared from another app, ready to send.
  *  `to` is set when the share picked one of my devices in Android's share
- *  sheet (Direct Share): send straight to it.
+ *  sheet (Direct Share): send straight to it. `unreadable` counts the files
+ *  left out because Waft can't read them.
  */
 export type ExternalItems_Serialize = {
 	items: SendItem_Serialize[],
 	to: ContactId | null,
+	unreadable: number,
 };
 
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
@@ -1574,6 +1587,31 @@ export type PairWaiting = {
 	deviceId: string,
 	code: string,
 };
+
+/**  One thing the panel asks for. */
+export type PanelAction = PanelAction_Serialize | PanelAction_Deserialize;
+
+/**  One thing the panel asks for. */
+export type PanelAction_Deserialize =
+/**  The page is this tall now. */
+{ kind: "resize"; height: number } | { kind: "close" } |
+/**  Opens Waft itself, at the screen `link` names. */
+{ kind: "open"; link?: string | null } |
+/**  Asks for files and folders, and sends them. */
+{ kind: "sendPicked"; to: ContactId } |
+/**  Sends files dropped on someone. */
+{ kind: "sendPaths"; to: ContactId; paths: string[] } | { kind: "sendClipboard"; to: ContactId };
+
+/**  One thing the panel asks for. */
+export type PanelAction_Serialize =
+/**  The page is this tall now. */
+{ kind: "resize"; height: number } | { kind: "close" } |
+/**  Opens Waft itself, at the screen `link` names. */
+{ kind: "open"; link: string | null } |
+/**  Asks for files and folders, and sends them. */
+{ kind: "sendPicked"; to: ContactId } |
+/**  Sends files dropped on someone. */
+{ kind: "sendPaths"; to: ContactId; paths: string[] } | { kind: "sendClipboard"; to: ContactId };
 
 /**  A new file a Drop folder sends once its unsend delay ends, unless unsent. */
 export type PendingDropFile = {

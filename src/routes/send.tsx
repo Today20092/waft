@@ -60,7 +60,6 @@ import {
 	useTransfers,
 } from '@/core'
 import { useDeliveryCheck } from '@/hooks/useDeliveryCheck'
-import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
@@ -79,7 +78,7 @@ import {
 	toFace,
 } from '@/lib/format'
 import { spring } from '@/lib/motion'
-import { devicesOfPerson, reachOf } from '@/lib/people'
+import { inSendOrder, onePerPerson, reachOf } from '@/lib/people'
 import { IS_TAURI, IS_WEB } from '@/lib/platform'
 import { isRetrying, mayCopy, originOf, recoveryOf } from '@/lib/recovery'
 import {
@@ -162,18 +161,7 @@ export function SendPage() {
 
 	// Favourites first, then my own devices, then online contacts.
 	const allContacts = useContacts().data
-	const devices = useMemo(
-		() =>
-			(allContacts ?? [])
-				.filter((c) => !c.blocked)
-				.sort(
-					(a, b) =>
-						Number(b.favorite) - Number(a.favorite) ||
-						Number(b.kind === 'myDevice') - Number(a.kind === 'myDevice') ||
-						Number(b.online) - Number(a.online)
-				),
-		[allContacts]
-	)
+	const devices = useMemo(() => inSendOrder(allContacts ?? []), [allContacts])
 	// "Send to <contact>" arrives with that contact's id in route state;
 	// "Pick again" from History with the ids it was sent to, files picked;
 	// a request link with the link.
@@ -207,12 +195,7 @@ export function SendPage() {
 		return [
 			// A person shows once: the send asks on each of their devices online
 			// (#309), so it's addressed to one that is, if any.
-			...devices.flatMap((c) => {
-				const theirs = devices.filter((d) =>
-					devicesOfPerson(devices, c.id).includes(d)
-				)
-				if (theirs[0] !== c) return []
-				const to = theirs.find((d) => d.online) ?? c
+			...onePerPerson(devices).map(({ to, devices: theirs }) => {
 				const face = toFace(to)
 				return {
 					id: to.id,
@@ -271,7 +254,6 @@ export function SendPage() {
 		navigate(location.pathname, { replace: true, state: null })
 	}, [asked])
 	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
-	const dragging = useFileDrop(sender.addItems)
 
 	const send = async (ids: string[]) => {
 		if (!ids.length || !items.length) return
@@ -341,6 +323,19 @@ export function SendPage() {
 		toastManager.close(cleared.current)
 		cleared.current = null
 	}, [items])
+
+	// Files dropped while a sheet is open: one that asked for them has them, and
+	// a link made before doesn't, so either sheet gives way to the selection.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when files arrive
+	useEffect(() => {
+		if (!items.length || !faceFirst) return
+		setPicked([faceFirst])
+		setFaceFirst(null)
+	}, [items])
+	const sharing = !!link || !!code
+	useEffect(() => {
+		if (!sharing) setLinkOpen(false)
+	}, [sharing])
 
 	/** Empties the selection, with a toast to bring it back. */
 	const clear = () => {
@@ -1184,7 +1179,7 @@ export function SendPage() {
 				)}
 				<DropTarget
 					compact={hasFiles || !targets.length}
-					dragging={dragging}
+					dragging={sender.dragging}
 					onFiles={() => void sender.pickFiles(hasFiles)}
 					onFolder={() => void sender.pickFolder(hasFiles)}
 					onText={() => setTextOpen(true)}

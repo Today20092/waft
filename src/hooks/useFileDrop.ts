@@ -1,13 +1,15 @@
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { useEffect, useRef, useState } from 'react'
-import type { SendItem } from '@/core'
+import { toastManager } from '@/components/ui/toast'
+import { errorMessage, type SendItem } from '@/core'
 import { droppedItems } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
 
 /**
- * Files and folders dropped anywhere on the window. In a browser the drop
- * carries `File`s and `onItems` gets them; in the app the shell turns drops
- * into `ExternalItems` (see useSender), so this only tracks the hover.
+ * Files and folders dropped anywhere on the window, on every screen: a browser
+ * would otherwise leave Waft to open them. There the drop carries `File`s and
+ * `onItems` gets them; in the app the shell turns drops into `ExternalItems`
+ * (see useSender), so this only tracks the hover.
  * Returns whether something is being dragged over the window.
  */
 export function useFileDrop(onItems: (items: SendItem[]) => void): boolean {
@@ -17,9 +19,11 @@ export function useFileDrop(onItems: (items: SendItem[]) => void): boolean {
 
 	useEffect(() => {
 		if (IS_TAURI) {
-			const stop = getCurrentWebview().onDragDropEvent(({ payload }) =>
-				setDragging(payload.type === 'enter' || payload.type === 'over')
-			)
+			const stop = getCurrentWebview().onDragDropEvent(({ payload }) => {
+				// Only `enter` names what is dragged; text or a link has no paths.
+				if (payload.type !== 'over')
+					setDragging(payload.type === 'enter' && payload.paths.length > 0)
+			})
 			return () => {
 				stop.then((unlisten) => unlisten())
 			}
@@ -47,7 +51,9 @@ export function useFileDrop(onItems: (items: SendItem[]) => void): boolean {
 			depth = 0
 			setDragging(false)
 			void droppedItems(e.dataTransfer).then(
-				(items) => items.length && latest.current(items)
+				(items) => items.length && latest.current(items),
+				(error) =>
+					toastManager.add({ title: errorMessage(error), type: 'error' })
 			)
 		}
 		window.addEventListener('dragenter', enter)
