@@ -64,7 +64,8 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   link). It shows what the code costs, not what a real network adds. Each sample is a fresh pair
   of devices; the value is the median of `BENCH_RUNS` (default 3).
 - `net.big_send` and `net.many_files` are also split into three parts, which add up to the
-  total: `.import.ms` (the sender reads and hashes the files), `.wire.ms` (the offer, the answer
+  total: `.import.ms` (before the offer: the sender lists the files, and reads and hashes them
+  only where a holder may get a copy), `.wire.ms` (the offer, the answer
   and the bytes, until the receiver has them all) and `.save.ms` (the receiver moves the files
   into its folder and finishes). A slow `.import` or `.save` is the disk or antivirus; a slow
   `.wire` is the protocol.
@@ -105,6 +106,25 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   reports ready.
 - A counts change is a protocol change: each extra connection or message a step waits on costs
   at least one round trip.
+
+## Sends start at once (2026-12-22, #740)
+
+One Windows 11 PC with other work running, `perf` profile, old and new code in turn, 4 runs
+each of 256 MiB and 1,000 files. Medians:
+
+| Metric                     | Before | After |
+| -------------------------- | ------ | ----- |
+| `net.big_send.import.ms`   | 310    | 1     |
+| `net.many_files.import.ms` | 1,125  | 65    |
+| `net.pair.ms`              | 351    | 36    |
+| `net.tiny_send.ms`         | 72     | 37    |
+| `net.discovery.ms`         | 184    | 90    |
+| `net.big_send.mib_per_s`   | 68     | 82    |
+
+The `.import` gain is Waft's: a send that no holder may get is offered unread. The pairing,
+tiny send and discovery gains came with the PeerDrop pin `13484177`. A big send is still
+mostly `.wire`: PeerDrop's `windows` benchmark, with no files or protocol, reached about
+107 MiB/s over loopback on this PC, so little is left to win there on Windows.
 
 ## Numbers on 2026-12-07
 

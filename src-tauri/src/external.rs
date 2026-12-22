@@ -18,40 +18,41 @@ use waft_core::{ContactId, SendItem};
 
 /// Items dropped on the window or shared from another app, ready to send.
 /// `to` is set when the share picked one of my devices in Android's share
-/// sheet (Direct Share): send straight to it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, Event)]
+/// sheet (Direct Share): send straight to it. `unreadable` counts the files
+/// left out because Waft can't read them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 pub struct ExternalItems {
     pub items: Vec<SendItem>,
     pub to: Option<ContactId>,
+    pub unreadable: u32,
 }
 
-/// Shares that arrived before the UI first asked (a share that launched the
-/// app), each with its own target. `None` once the UI has taken them; from
-/// then on events suffice.
-static PENDING: Mutex<Option<Vec<ExternalItems>>> = Mutex::new(Some(Vec::new()));
+/// Items wait in [`take`]. The event doesn't carry them: on Android the process
+/// can outlive a window, and emitting to an absent WebView succeeds, so a share
+/// that opens a new window would be lost.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ExternalItemsWaiting;
 
-pub fn offer(app: Option<&AppHandle>, items: Vec<SendItem>, to: Option<ContactId>) {
-    if items.is_empty() {
+/// What the UI hasn't taken yet, each share with its own target.
+/// Kept apart: a later Direct Share must not send an earlier share's items.
+static PENDING: Mutex<Vec<ExternalItems>> = Mutex::new(Vec::new());
+
+pub fn offer(app: Option<&AppHandle>, shared: ExternalItems) {
+    if shared.items.is_empty() && shared.unreadable == 0 {
         return;
     }
-    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    match (pending.as_mut(), app) {
-        (None, Some(app)) => {
-            let _ = ExternalItems { items, to }.emit(app);
-        }
-        // Kept apart: a later Direct Share must not send an earlier share's items.
-        (Some(buffer), _) => buffer.push(ExternalItems { items, to }),
-        (None, None) => {}
-    }
-}
-
-/// Everything buffered so far. After this call new items arrive only as events.
-pub fn take() -> Vec<ExternalItems> {
     PENDING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .unwrap_or_default()
+        .push(shared);
+    if let Some(app) = app {
+        let _ = ExternalItemsWaiting.emit(app);
+    }
+}
+
+/// Everything offered since the last call.
+pub fn take() -> Vec<ExternalItems> {
+    std::mem::take(&mut PENDING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// A `waft://` link opened from outside (a scanned QR code, a tapped link).
@@ -209,14 +210,17 @@ pub fn core_started(app: &AppHandle, core: Arc<Core>) {
 /// read doesn't take the others with it.
 #[cfg(desktop)]
 pub async fn offer_paths(app: AppHandle, core: Arc<Core>, paths: Vec<PathBuf>) {
-    let mut items = Vec::new();
+    let mut shared = ExternalItems::default();
     for path in paths {
         match core.describe_paths(vec![path.display().to_string()]).await {
-            Ok(described) => items.extend(described),
-            Err(err) => eprintln!("waft: dropped item skipped: {err}"),
+            Ok(described) => shared.items.extend(described),
+            Err(err) => {
+                eprintln!("waft: dropped item skipped: {err}");
+                shared.unreadable += 1;
+            }
         }
     }
-    offer(Some(&app), items, None);
+    offer(Some(&app), shared);
 }
 
 #[cfg(all(test, desktop))]
@@ -258,8 +262,16 @@ mod tests {
             }))
             .unwrap()
         };
-        offer(None, vec![item("x")], None);
-        offer(None, vec![item("y")], Some(ContactId("phone".into())));
+        let share = |path: &str, to: Option<&str>| ExternalItems {
+            items: vec![item(path)],
+            to: to.map(|id| ContactId(id.into())),
+            unreadable: 0,
+        };
+        // An earlier window took everything, and is gone by the next share.
+        assert!(take().is_empty());
+        offer(None, share("x", None));
+        offer(None, share("y", Some("phone")));
+        offer(None, ExternalItems::default());
         let shares = take();
         assert_eq!(shares.len(), 2);
         assert_eq!((shares[0].items.len(), &shares[0].to), (1, &None));

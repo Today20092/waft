@@ -1,8 +1,13 @@
 import { createContext, useContext } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { DropOverlay } from '@/components/sections/DropOverlay'
+import { useFileDrop } from '@/hooks/useFileDrop'
 import { type UseSenderReturn, useSender } from '@/hooks/useSender'
 
-const SenderContext = createContext<UseSenderReturn | null>(null)
+/** The app-wide sender, and whether files are being dragged over the window. */
+type Sender = UseSenderReturn & { dragging: boolean }
+
+const SenderContext = createContext<Sender | null>(null)
 
 /** Keeps the share lifecycle alive across routes (e.g. settings) so completions and progress are not dropped. */
 export function SenderProvider({ children }: { children: React.ReactNode }) {
@@ -10,12 +15,18 @@ export function SenderProvider({ children }: { children: React.ReactNode }) {
 	const navigate = useNavigate()
 	// Shared or dropped files open the Send screen, wherever the app was.
 	const sender = useSender(() => navigate('/'))
+	const dragging = useFileDrop((items) =>
+		sender.receive({ items, to: null, unreadable: 0 })
+	)
 	return (
-		<SenderContext.Provider value={sender}>{children}</SenderContext.Provider>
+		<SenderContext.Provider value={{ ...sender, dragging }}>
+			{children}
+			<DropOverlay show={dragging} />
+		</SenderContext.Provider>
 	)
 }
 
-export function useSenderContext(): UseSenderReturn {
+export function useSenderContext(): Sender {
 	const context = useContext(SenderContext)
 	if (!context) {
 		throw new Error('useSenderContext must be used within SenderProvider')

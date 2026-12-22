@@ -55,7 +55,6 @@ pub(crate) use carrier::peerdrop::Handler as PeerDrop;
 pub(crate) use carrier::peerdrop::{
     WAFT_EXPERIMENTS, host as peerdrop_host, profile as peerdrop_profile,
 };
-#[cfg(not(target_family = "wasm"))]
 use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
 pub(crate) use content::Content;
@@ -1225,7 +1224,7 @@ impl Inner {
             return Err(CoreError::invalid("nothing to send"));
         }
         self.peers_of(&to)?;
-        let content = Arc::new(self.content_for(&items, &to).await?);
+        let content = Arc::new(self.first_content(&items, &to).await?);
         self.send_imported(content, items, to, IfUnreachable::Fail)
     }
 
@@ -1257,7 +1256,10 @@ impl Inner {
             None
         } else {
             self.peers_of(&now)?;
-            let mut content = self.content_for(&items, &now).await?;
+            let mut content = match delivery {
+                None => self.first_content(&items, &now).await?,
+                Some(_) => self.content_for(&items, &now).await?,
+            };
             content.drop_folder = drop_folder.clone();
             content.delivery = delivery.clone();
             Some(content)
@@ -1319,6 +1321,9 @@ impl Inner {
             // A Contact that came online during the import would otherwise
             // wait for the retry tick.
             self.outbox.wake.notify_one();
+            for contact in queued.iter().filter_map(|e| self.contacts.get(&e.contact)) {
+                self.contacts.look_for(&self.person_reach(&contact));
+            }
         }
         Ok(crate::Sent {
             transfer,
@@ -1382,6 +1387,12 @@ impl Inner {
         let task_id = id.clone();
         n0_future::task::spawn(async move {
             let (inner, task_id, items, to) = (&inner, &task_id, &items, &to);
+            // Went out unread: which bytes it offered matters once it failed. Not in
+            // a browser, where reading them would fill its memory.
+            let unread =
+                !cfg!(target_family = "wasm") && !content.read() && !to.iter().all(is_peerdrop);
+            let hashed = tokio::sync::OnceCell::new();
+            let hashed = &hashed;
             let deliver = |recipient: Recipient, report| {
                 let cancel = cancel.clone();
                 let content = &content;
@@ -1389,6 +1400,15 @@ impl Inner {
                     let ended = inner
                         .deliver(task_id, content, recipient.clone(), &cancel, report)
                         .await;
+                    let failed = matches!(
+                        ended,
+                        Err(End::Failed(_) | End::Partial(..) | End::Tallied(..))
+                    );
+                    if unread && failed {
+                        hashed
+                            .get_or_init(|| inner.remember_root(task_id, content, items, &cancel))
+                            .await;
+                    }
                     let Recipient::Contact { id } = &recipient else {
                         return ended;
                     };
@@ -1450,6 +1470,23 @@ impl Inner {
                 .await;
         });
         Ok(id)
+    }
+
+    /// Notes which bytes the send `id` offered, so that trying it again can tell
+    /// whether they are still the same (#593). Nothing if a file changed since.
+    async fn remember_root(
+        &self,
+        id: &TransferId,
+        content: &Content,
+        items: &[SendItem],
+        cancel: &watch::Receiver<bool>,
+    ) {
+        let read = until_cancelled(cancel.clone(), async { Ok(self.import(items).await?) }).await;
+        if let Ok(read) = read
+            && content.changed().is_none()
+        {
+            self.history.remember_root(id, read.root.to_string());
+        }
     }
 
     /// The devices `to` names that can be reached, after checking the list

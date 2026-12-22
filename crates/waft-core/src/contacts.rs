@@ -660,6 +660,17 @@ impl Contacts {
         lock(&self.redials).backoff.insert(peer, (9, next));
     }
 
+    /// Someone is sending to `ids`: dials them now, not when the wait after
+    /// their last failed dial ends (up to [`MAX_REDIAL`]).
+    pub(crate) fn look_for(&self, ids: &[ContactId]) {
+        let mut redials = lock(&self.redials);
+        for peer in ids.iter().filter_map(|id| net::parse_id(&id.0).ok()) {
+            redials.backoff.remove(&peer);
+        }
+        drop(redials);
+        self.redial.notify_one();
+    }
+
     /// Presence looks now for whoever isn't waiting out a failure.
     pub(crate) fn redial_now(&self) {
         self.redial.notify_one();

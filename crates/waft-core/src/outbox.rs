@@ -1402,6 +1402,26 @@ impl Inner {
             .collect()
     }
 
+    /// Whether a send to `id` could also reach it as a held copy: a device that
+    /// holds, or that I can tell to, may take one beside or after the direct
+    /// offer. One that is off now counts, as it can come back meanwhile.
+    pub(crate) fn may_be_held(&self, id: &ContactId) -> bool {
+        let contacts = self.contacts.list();
+        let Some(to) = contacts.iter().find(|c| c.id == *id) else {
+            return true;
+        };
+        // Several devices of one person also tell a send apart by its hash.
+        my_devices::person_reach(&contacts, to).len() > 1
+            || (my_devices::person_devices(&contacts, to).iter()).any(|d| d.holds && d.id != to.id)
+            || contacts.iter().any(|c| {
+                let holds = match c.kind {
+                    ContactKind::MyDevice => c.holds || c.can_hold,
+                    ContactKind::Person => c.holds_for_contacts,
+                };
+                holds && !c.blocked && c.id != to.id
+            })
+    }
+
     /// The recipient's other devices, which may collect a send for `to`
     /// (decision 8): a contact's shared My devices, or my own group.
     fn other_devices(&self, to: &Contact) -> Vec<EndpointId> {

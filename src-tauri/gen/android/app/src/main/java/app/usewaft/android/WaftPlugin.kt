@@ -17,6 +17,7 @@ import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.Keep
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -123,12 +124,43 @@ class PermissionArgs {
     ),
   ]
 )
-class WaftPlugin(private val activity: Activity) : Plugin(activity) {
+class WaftPlugin(first: Activity) : Plugin(first) {
+  /** The Activity on screen: a new one after Waft was swiped from Recents and opened again. */
+  private var activity = first
+
+  /** Implemented in Rust; keeps this plugin, for [run]. */
+  private external fun nativeAttach()
+
+  /** Implemented in Rust; a command's JSON answer, or why it failed. */
+  private external fun nativeReply(id: Long, ok: Boolean, data: String)
+
+  init {
+    nativeAttach()
+  }
+
+  /** Runs a command for Rust, with or without an open Activity. Any thread. */
+  @Keep // Only Rust calls it: R8 would drop it.
+  fun run(id: Long, command: String, args: String) {
+    handler.post {
+      val reply = { fn: Long, data: String ->
+        val ok = fn == 0L
+        nativeReply(id, ok, if (ok) data else JSONObject(data).optString("message"))
+      }
+      val invoke = Invoke(id, command, 0, 1, reply, args, jsonMapper())
+      try {
+        handle!!.invoke(invoke)
+      } catch (e: Exception) {
+        val cause = e.cause ?: e
+        invoke.reject(cause.message ?: cause.toString())
+      }
+    }
+  }
+
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
 
-  /** Implemented in Rust; what another app shared: SendItems JSON, else text, and a contact. */
-  private external fun nativeItemsShared(json: String, text: String?, to: String?)
+  /** Implemented in Rust; what another app shared: SendItems JSON, else text, a contact, and how many files can't be read. */
+  private external fun nativeItemsShared(json: String, text: String?, to: String?, unreadable: Int)
 
   /** Implemented in Rust; a `waft://` link another app opened. */
   private external fun nativeLinkOpened(url: String)
@@ -150,7 +182,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
    * then still run (#489). Only pickers, permission dialogs and the window use
    * [activity].
    */
-  private val app = activity.applicationContext
+  private val app = first.applicationContext
 
   private val handler = Handler(Looper.getMainLooper())
 
@@ -196,6 +228,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    // Opened again before the old one was gone.
+    if (activity !== this.activity) return
     holdMulticast(false)
     // The network watch stays: the core outlives the Activity (swiped from
     // Recents) and must still hear of Wi-Fi and mobile data switches.
@@ -228,7 +262,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun handleShare(intent: Intent?) {
     when (val shared = shares.read(intent)) {
       is Shared.Link -> nativeLinkOpened(shared.url)
-      is Shared.Items -> nativeItemsShared(shared.files.toString(), shared.text, shared.to)
+      // Off the main thread: hundreds of photos, or a cloud provider, would freeze Waft.
+      is Shared.Items -> io.execute {
+        val files = shares.describeAll(shared.files)
+        val unreadable = shared.refused + shared.files.size - files.length()
+        nativeItemsShared(files.toString(), shared.text, shared.to, unreadable)
+      }
       null -> {}
     }
   }
@@ -236,6 +275,13 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun setShareTargets(invoke: Invoke) {
     shares.publish(invoke.getArgs().getJSONArray("targets"))
+    invoke.resolve()
+  }
+
+  @Command
+  fun usedShareTargets(invoke: Invoke) {
+    val ids = invoke.getArgs().getJSONArray("ids")
+    shares.used((0 until ids.length()).map(ids::getString))
     invoke.resolve()
   }
 
@@ -633,6 +679,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
+    this.activity = activity
     nativeForeground(true)
     holdMulticast(true)
     Push.sync(app)

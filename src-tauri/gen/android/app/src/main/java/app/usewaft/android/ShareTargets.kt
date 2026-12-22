@@ -29,10 +29,11 @@ internal sealed interface Shared {
   data class Link(val url: String) : Shared
 
   /**
-   * Files as the core's SendItem JSON, else the text or link it shared, and
-   * the contact id when the share sheet's Direct Share picked one.
+   * The files, not read yet ([ShareTargets.describeAll]), else the text or link
+   * it shared, the contact id when the share sheet's Direct Share picked one,
+   * and how many files Waft refuses to read.
    */
-  data class Items(val files: JSONArray, val text: String?, val to: String?) : Shared
+  data class Items(val files: List<Uri>, val text: String?, val to: String?, val refused: Int) : Shared
 }
 
 /**
@@ -73,14 +74,13 @@ internal class ShareTargets(private val app: Context) {
       ?.removePrefix(SHARE_PREFIX)
     // Handled: a configuration change must not deliver it again.
     intent.action = null
-    val files = describeAll(uris)
     // Text or a link (Chrome's Share): the core sends it as a text file, as pasted text is (#142).
     val text = if (uris.isNotEmpty()) null else {
       intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         ?: clip?.let { c -> (0 until c.itemCount).firstNotNullOfOrNull { c.getItemAt(it).text?.toString() } }
     }?.takeIf { it.isNotBlank() }
-    if (files.length() == 0 && text == null) return null
-    return Shared.Items(files, text, to)
+    if (shared.isEmpty() && text == null) return null
+    return Shared.Items(uris, text, to, shared.size - uris.size)
   }
 
   /**
@@ -117,10 +117,10 @@ internal class ShareTargets(private val app: Context) {
     val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
     try {
       app.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-          cursor.getString(0)?.let { name = it }
-          if (!cursor.isNull(1)) size = cursor.getLong(1)
-        }
+        // No row: the file is gone, or Waft got no access to it.
+        if (!cursor.moveToFirst()) return null
+        cursor.getString(0)?.let { name = it }
+        if (!cursor.isNull(1)) size = cursor.getLong(1)
       }
     } catch (e: Exception) {
       android.util.Log.w("waft", "cannot read a shared file: ${e.javaClass.simpleName}")
@@ -133,12 +133,13 @@ internal class ShareTargets(private val app: Context) {
   /** My devices and favourites as Direct Share targets, in order: Android lists them in its share sheet. */
   fun publish(targets: JSONArray) {
     val max = ShortcutManagerCompat.getMaxShortcutCountPerActivity(app)
+    // Android throws on a blank label, and an exception here would drop everyone.
     val shortcuts = (0 until minOf(targets.length(), max)).map { i ->
       val t = targets.getJSONObject(i)
       val id = t.getString("id")
       val name = t.getString("name")
       ShortcutInfoCompat.Builder(app, SHARE_PREFIX + id)
-        .setShortLabel(name)
+        .setShortLabel(name.ifBlank { app.getString(R.string.app_name) })
         .setLongLived(true)
         .setRank(i)
         .setIcon(IconCompat.createWithAdaptiveBitmap(shareIcon(name, t.optString("photo"))))
@@ -153,23 +154,50 @@ internal class ShareTargets(private val app: Context) {
     }
   }
 
-  /** The contact's photo, else their initial on a soft fill, as an adaptive icon (108 dp art, 72 dp shown). */
+  /** Tells Android who was just sent to: its share sheet puts those used often first. */
+  fun used(ids: List<String>) {
+    val published = ShortcutManagerCompat.getDynamicShortcuts(app).map { it.id }
+    ids.map { SHARE_PREFIX + it }.filter { it in published }
+      .forEach { ShortcutManagerCompat.reportShortcutUsed(app, it) }
+  }
+
+  /**
+   * The contact's photo, else their initial on a soft fill, as an adaptive icon:
+   * 108 dp of art at 3 px each, of which Android shows the middle 72 dp as a
+   * circle (or the phone maker's shape). The whole picture goes in that middle.
+   */
   private fun shareIcon(name: String, photo: String): Bitmap {
-    val size = 216
+    val size = 324
+    val shown = 216
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val picture = photo.substringAfter("base64,", "").takeIf { it.isNotEmpty() }?.let {
       runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull()
     }?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-    if (picture != null) {
-      canvas.drawBitmap(picture, null, Rect(0, 0, size, size), Paint(Paint.FILTER_BITMAP_FLAG))
-      return bitmap
-    }
     val fills = intArrayOf(0xFFFECDD3.toInt(), 0xFFFDE68A.toInt(), 0xFFA7F3D0.toInt(), 0xFFBAE6FD.toInt(), 0xFFDDD6FE.toInt(), 0xFFD9F99D.toInt())
     canvas.drawColor(fills[name.sumOf { it.code } % fills.size])
+    if (picture != null) {
+      val side = minOf(picture.width, picture.height)
+      val left = (picture.width - side) / 2
+      val top = (picture.height - side) / 2
+      val crop = Rect(left, top, left + side, top + side)
+      val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+      fun draw(width: Int) {
+        val edge = (size - width) / 2
+        canvas.drawBitmap(picture, crop, Rect(edge, edge, size - edge, size - edge), paint)
+      }
+      // An animal face has a clear background and ears near its corners: smaller, on the fill.
+      if (picture.hasAlpha()) draw(shown * 4 / 5)
+      else {
+        // Stretched behind first: some launchers move the art and show past the middle.
+        draw(size)
+        draw(shown)
+      }
+      return bitmap
+    }
     val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = 0xFF1E1B4B.toInt()
-      textSize = size * 0.3f
+      textSize = shown * 0.45f
       textAlign = Paint.Align.CENTER
       typeface = Typeface.DEFAULT_BOLD
     }
