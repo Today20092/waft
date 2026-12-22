@@ -145,6 +145,9 @@ function statusOf(
  * 500, and every one redraws while a transfer runs. */
 const PAGE = 50
 
+/** Made once: making one per row took most of a redraw during a transfer. */
+const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+
 /** One of History's three places, saying so when nothing is in it. */
 function Section({
 	title,
@@ -468,9 +471,7 @@ export function HistoryPage() {
 	}
 	const byDay = new Map<string, HistoryEntry[]>()
 	for (const rec of completed.slice(0, shown)) {
-		const day = new Date(rec.startedAtMs).toLocaleDateString(undefined, {
-			dateStyle: 'medium',
-		})
+		const day = dayFormat.format(rec.startedAtMs)
 		byDay.set(day, [...(byDay.get(day) ?? []), entryOf(rec)])
 	}
 	const groups = [...byDay].map(([day, entries]) => ({ day, entries }))

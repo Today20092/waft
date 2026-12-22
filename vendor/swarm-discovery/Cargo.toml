@@ -45,6 +45,10 @@ default-features = false
 [dependencies.rand]
 version = "0.10"
 
+# Added by Waft; iroh has it in the tree already.
+[target."cfg(windows)".dependencies.netdev]
+version = "0.48"
+
 [dependencies.serde]
 version = "1.0.228"
 features = ["derive"]

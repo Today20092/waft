@@ -451,6 +451,9 @@ pub(crate) mod mdns {
         advertising: RwLock<Option<bool>>,
         /// Fires when `current` is replaced, so subscribers resubscribe.
         pub(crate) swapped: Notify,
+        /// Stays off whatever is asked: a count or a test without discovery.
+        #[cfg(test)]
+        pub(crate) off: std::sync::atomic::AtomicBool,
     }
 
     impl Mdns {
@@ -471,6 +474,10 @@ pub(crate) mod mdns {
         /// returns whether it started a new one. Publishes nothing: the caller
         /// sets the version next, which publishes once.
         pub(crate) fn set(&self, endpoint: &Endpoint, advertise: bool) -> Result<bool> {
+            #[cfg(test)]
+            if self.off.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(false);
+            }
             let mut advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
             if self.current().is_some() && *advertising == Some(advertise) {
                 return Ok(false);
@@ -498,12 +505,10 @@ pub(crate) mod mdns {
         /// starting or joining an Android offline hotspot) so multicast joins
         /// the new interface and announces our updated addresses.
         pub(crate) fn refresh(&self, endpoint: &Endpoint) {
-            let advertise = {
-                let advertising = self.advertising.read().unwrap_or_else(|e| e.into_inner());
-                let Some(advertise) = *advertising else {
-                    return;
-                };
-                advertise
+            // Held to the end: a device hidden meanwhile must not show again.
+            let advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
+            let Some(advertise) = *advertising else {
+                return;
             };
             match MdnsAddressLookup::builder()
                 .service_name(self.service)

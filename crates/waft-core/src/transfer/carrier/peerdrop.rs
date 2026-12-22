@@ -1279,7 +1279,7 @@ impl Inner {
                 &offer.delivery_id,
                 heard.plain,
             );
-            (scope, self.held_receives.mark(&key))
+            (scope, self.held_receives.mark(&key), key)
         });
         let id = &receive.id.clone();
         // A token opens one folder, whoever says yes.
@@ -1335,7 +1335,7 @@ impl Inner {
             let sink = match sink {
                 Ok(sink) => sink,
                 Err(declined) => {
-                    if declined && let Some((scope, _)) = &direct {
+                    if declined && let Some((scope, ..)) = &direct {
                         let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
                         if let Err(e) = inner.sync_decline(scope, attempt).await {
                             let _ = answer.try_send(Err(DeclineReason::Internal));
@@ -1359,6 +1359,21 @@ impl Inner {
                 None => sink,
             };
             let leg = |report: Reporter| async move {
+                // A holder can bring the same send at this very moment.
+                let saving = match &direct {
+                    Some((_, _, key)) => {
+                        let claim = async { Ok(inner.held_receives.save_direct(key).await) };
+                        let saving = until_cancelled(cancel.clone(), claim).await?;
+                        if saving.is_none() {
+                            // The other one has the row.
+                            inner.history.forget(id);
+                            let _ = answer.try_send(Err(DeclineReason::DeliveryConflict));
+                            return Err(End::Cancelled);
+                        }
+                        saving
+                    }
+                    None => None,
+                };
                 let check_existing = contact.is_some() && offer.token.is_none();
                 let place = inner.place(
                     &sink,
@@ -1402,9 +1417,10 @@ impl Inner {
                 inner
                     .ended(id, &place, received, offered, offer.already_here, &report)
                     .await?;
-                if let Some((_, guard)) = direct {
+                if let Some((_, guard, _)) = &direct {
                     inner.sync_save(guard.got_direct()?).await;
                 }
+                drop(saving);
                 Ok(End::Done)
             };
             inner.transfers.run_leg(id, recipient, leg).await

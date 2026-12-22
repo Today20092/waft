@@ -247,7 +247,8 @@ impl SettingsStore {
                 return Err(CoreError::invalid("only desktops can hold sends"));
             };
             if let Some(v) = patch.hold_limit_bytes {
-                if v < MIN_HOLD_LIMIT || v > max {
+                // The limit already set stays valid as held sends fill the disk.
+                if v != current.hold_limit_bytes && (v < MIN_HOLD_LIMIT || v > max) {
                     return Err(CoreError::invalid(
                         "the storage limit must be from 1 GB up to the free disk space",
                     ));
@@ -419,6 +420,18 @@ mod tests {
 
         let reloaded = SettingsStore::load(storage, EventBus::new());
         assert_eq!(reloaded.get(), next);
+    }
+
+    #[test]
+    fn the_hold_limit_in_use_stays_valid_when_the_disk_fills() {
+        let (settings, _, _) = store();
+        let limit = |gb: u64| SettingsPatch {
+            hold_limit_bytes: Some(gb * GB),
+            ..Default::default()
+        };
+        settings.patch(limit(100), Some(120 * GB)).unwrap();
+        settings.patch(limit(100), Some(60 * GB)).unwrap();
+        assert!(settings.patch(limit(90), Some(60 * GB)).is_err());
     }
 
     #[test]

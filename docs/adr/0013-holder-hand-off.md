@@ -84,6 +84,7 @@ Consequences:
 - When the recipient answers the direct offer, the copy cost a second upload over the local network. The switch keeps that to the same network. The button may use mobile data, because the user chose it.
 - The copy beside a direct offer reads and seals the files again, so the phone reads them twice.
 - An older holder ignores `standby` and offers the copy at once. The recipient's "one prompt" rule keeps that to one prompt, but an older recipient still sees two.
+- **Saved once (#682):** the holder and the sender can both reach the recipient the moment it is back. The recipient saves one of them at a time: a direct offer waits while a held copy of the same send is being saved, and is told `DeliveryConflict` if that copy arrived; a held copy offered during a direct save is told `Busy`, and the holder asks again later. On `DeliveryConflict` the sender asks once more, under the same delivery id, whether the recipient has it, before it offers under a new id.
 - If the holder doesn't notice that the sender has gone offline, the standby copy waits until it does.
 
 ## Addendum: cancelling a held send (2026-12-08)

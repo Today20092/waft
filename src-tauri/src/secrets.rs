@@ -146,35 +146,39 @@ impl SecretStore {
         }
     }
 
+    /// Written beside the old key and renamed over it: a crash or a full disk
+    /// must not leave a cut-off key, which would lose this device's identity.
     fn write_legacy(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
-        #[cfg(not(unix))]
-        {
-            std::fs::create_dir_all(&self.legacy_dir).map_err(platform_error)?;
-            std::fs::write(self.legacy_path(name), secret).map_err(platform_error)
-        }
-        // Only this user may read the key: other accounts could impersonate the device.
+        use std::io::Write;
         #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.legacy_dir)
-                .map_err(platform_error)?;
-            let path = self.legacy_path(name);
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(platform_error)?;
-            // `mode` only applies to a new file; an older key may be world-readable.
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .map_err(platform_error)?;
-            file.write_all(secret).map_err(platform_error)
-        }
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        let path = self.legacy_path(name);
+        let tmp = path.with_extension("key.tmp");
+        // Only this user may read the key: other accounts could impersonate the device.
+        let mut dir = std::fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        dir.mode(0o700);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let write = || -> std::io::Result<()> {
+            dir.create(&self.legacy_dir)?;
+            let mut file = options.open(&tmp)?;
+            // `mode` only applies to a new file.
+            #[cfg(unix)]
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(secret)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)?;
+            // The rename itself survives a power cut once the folder is synced.
+            #[cfg(unix)]
+            std::fs::File::open(&self.legacy_dir)?.sync_all()?;
+            Ok(())
+        };
+        write().map_err(platform_error)
     }
 }
 

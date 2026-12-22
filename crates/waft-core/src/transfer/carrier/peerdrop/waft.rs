@@ -219,6 +219,30 @@ impl Told {
     }
 }
 
+/// Names this attempt at `delivery` to the receiver. True when `contact`
+/// already has it.
+async fn tell_attempt(
+    link: &Link,
+    id: &TransferId,
+    content: &Content,
+    delivery: &str,
+    contact: bool,
+) -> Ended<bool> {
+    let mut body = delivery_body(delivery);
+    body.insert("attempt".into(), id.0.clone().into());
+    if contact {
+        body.insert("plain".into(), content.root.to_string().into());
+    }
+    // The reply belongs to this request, even on a busy shared session.
+    // Older receivers acknowledge with an empty object.
+    let Ok(Some(reply)) = link.session.extension(X_WAFT_ATTEMPT, body).await else {
+        return Err(End::Unreachable(CoreError::network(
+            "the device missed the attempt id",
+        )));
+    };
+    Ok(contact && reply.get("saved").and_then(Value::as_bool) == Some(true))
+}
+
 fn delivery_body(delivery: &str) -> Map<String, Value> {
     let mut body = Map::new();
     body.insert("delivery_id".into(), delivery.into());
@@ -331,20 +355,14 @@ impl Inner {
             }
             let contact = matches!(recipient, Recipient::Contact { .. }) && content.read();
             if (delivery != id.0 || contact) && link.session.negotiated().has(X_WAFT_ATTEMPT) {
-                let mut body = delivery_body(&delivery);
-                body.insert("attempt".into(), id.0.clone().into());
-                if contact {
-                    body.insert("plain".into(), content.root.to_string().into());
-                }
-                // The reply belongs to this request, even on a busy shared session.
-                // Older receivers acknowledge with an empty object.
-                let Ok(Some(reply)) = link.session.extension(X_WAFT_ATTEMPT, body).await else {
-                    link.done();
-                    return Err(End::Unreachable(CoreError::network(
-                        "the device missed the attempt id",
-                    )));
+                let saved = match tell_attempt(&link, id, content, &delivery, contact).await {
+                    Ok(saved) => saved,
+                    Err(end) => {
+                        link.done();
+                        return Err(end);
+                    }
                 };
-                if contact && reply.get("saved").and_then(Value::as_bool) == Some(true) {
+                if saved {
                     link.done();
                     if race.is_some_and(|r| !r.claim(peer)) {
                         return Err(End::Cancelled);
@@ -400,15 +418,24 @@ impl Inner {
             }
             // A retry of files touched since, though the same: a new delivery.
             let conflict = (result.as_ref()).is_ok_and(|r| r.declined == Some(DeliveryConflict));
-            if conflict && std::mem::take(&mut again) {
-                delivery = TransferId::random().0;
-                self.history
-                    .replace_delivery(id, peer.to_string(), delivery.clone());
+            if conflict && (again || contact) {
                 link = match self.waft_link(peer, cancel).await? {
                     Some(link) => link,
                     None => return Err(End::Unreachable(CoreError::network("the device left"))),
                 };
-                continue;
+                // Or a holder brought it meanwhile: the receiver says so now,
+                // and again at the top.
+                let asks = contact && link.session.negotiated().has(X_WAFT_ATTEMPT);
+                if asks && tell_attempt(&link, id, content, &delivery, contact).await? {
+                    continue;
+                }
+                if std::mem::take(&mut again) {
+                    delivery = TransferId::random().0;
+                    self.history
+                        .replace_delivery(id, peer.to_string(), delivery.clone());
+                    continue;
+                }
+                link.done();
             }
             if paused && was_paused(&result) {
                 let _ = self.backgrounded.subscribe().wait_for(|away| !*away).await;

@@ -195,7 +195,12 @@ impl Group {
 /// A peer's list, kept to valid device keys and clean names.
 fn clean_shared(list: Vec<SharedDevice>, skip: &[&str]) -> Vec<SharedDevice> {
     list.into_iter()
-        .filter(|d| net::parse_id(&d.id.0).is_ok() && !skip.contains(&d.id.0.as_str()))
+        // An id has two spellings; every check here compares the usual one.
+        .filter_map(|d| {
+            let id = ContactId(net::parse_id(&d.id.0).ok()?.to_string());
+            Some(SharedDevice { id, ..d })
+        })
+        .filter(|d| !skip.contains(&d.id.0.as_str()))
         .take(MAX_DEVICES)
         .map(|d| SharedDevice {
             name: clean_or_device(&d.name),
@@ -642,6 +647,10 @@ impl Inner {
                 let me = self.node.device_id();
                 let list = clean_shared(list, &[&id.0, &me]);
                 let _ = self.contacts.update(id, |c| c.devices = list);
+                // A holder among them may have something for this device.
+                if !self.holders_to_meet().is_empty() {
+                    self.contacts.redial_now();
+                }
                 Reply::Done
             }
             _ => Reply::Refused,
