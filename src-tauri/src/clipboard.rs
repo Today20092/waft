@@ -1,7 +1,7 @@
 //! What is on the Mac's clipboard, for "Send clipboard" in the menu bar panel.
 
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -106,7 +106,7 @@ pub async fn items(core: &Core, copied: Copied, dir: &Path) -> Result<Vec<SendIt
             source: ItemSource::Text { text },
         }]),
         Copied::Image(png) => {
-            tidy(dir, &in_use(core));
+            tidy_up(core, dir);
             let saved = save_image(dir, &png).map_err(|err| CoreError::Storage {
                 reason: err.to_string(),
             })?;
@@ -128,14 +128,27 @@ fn save_image(dir: &Path, png: &[u8]) -> std::io::Result<PathBuf> {
         &NSString::from_str("en_US_POSIX"),
     )));
     format.setDateFormat(Some(&NSString::from_str("yyyy-MM-dd HH.mm.ss")));
-    let path = dir.join(format!(
-        "Image {}.png",
-        format.stringFromDate(&NSDate::now())
-    ));
+    let name = format!("Image {}", format.stringFromDate(&NSDate::now()));
     std::fs::create_dir_all(dir)?;
+    let mut path = dir.join(format!("{name}.png"));
+    let mut nth = 1;
     // Never over another image: a send may still be reading it.
-    std::fs::File::create_new(&path)?.write_all(png)?;
+    let mut file = loop {
+        match std::fs::File::create_new(&path) {
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                nth += 1;
+                path = dir.join(format!("{name} {nth}.png"));
+            }
+            opened => break opened?,
+        }
+    };
+    file.write_all(png)?;
     Ok(path)
+}
+
+/// Deletes the copied images that no send needs any more.
+pub fn tidy_up(core: &Core, dir: &Path) {
+    tidy(dir, &in_use(core));
 }
 
 /// The files a waiting send, or "Send again" in History, would read.
@@ -246,6 +259,8 @@ mod tests {
         let old = make("old.png", KEEP * 2);
         tidy(&dir, &HashSet::from([queued.clone()]));
         assert!(queued.exists() && new.exists() && !old.exists());
+        let [one, two] = [b"1", b"2"].map(|png| save_image(&dir, png).unwrap());
+        assert!(one != two && std::fs::read(&one).unwrap() == b"1");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

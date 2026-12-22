@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Contact, OutboxEntry, RecipientState, TransferView } from '@/core'
-import { panelPeople } from './panel'
+import { canStop, panelPeople } from './panel'
 
 const contact = (id: string, more: Partial<Contact> = {}) =>
 	({
@@ -76,6 +76,7 @@ test('a send under way shows before one that ended, with its progress', () => {
 			send('new', 'phone', 'done', {
 				outcome: { kind: 'completed' },
 				startedAtMs: 20,
+				endedAtMs: 21,
 			}),
 			send('old', 'phone', 'transferring', {
 				progress: { 'contact:phone': { done: 63, total: 100 } },
@@ -89,13 +90,14 @@ test('a send under way shows before one that ended, with its progress', () => {
 	})
 })
 
-test('how a send ended shows only if it began while the panel was open', () => {
-	const ended = (startedAtMs: number, state: RecipientState['kind']) =>
+test('how a send ended shows only if it ended while the panel was open', () => {
+	const ended = (endedAtMs: number, state: RecipientState['kind']) =>
 		show(
 			[contact('phone')],
 			[
 				send('a', 'phone', state, {
-					startedAtMs,
+					startedAtMs: 1,
+					endedAtMs,
 					outcome: { kind: 'declined' } as TransferView['outcome'],
 				}),
 			]
@@ -110,6 +112,41 @@ test('what they want to send here is an offer, not a send', () => {
 		states: {},
 	})
 	expect(show([contact('phone')], [offer])[0]?.activity?.kind).toBe('offered')
+})
+
+test('each person of a send to several shows their own part', () => {
+	const both = send('a', 'phone', 'transferring', {
+		recipients: ['phone', 'sam'].map((id) => ({ kind: 'contact', id })),
+		states: {
+			'contact:phone': { kind: 'transferring' },
+			'contact:sam': { kind: 'declined' },
+		},
+	})
+	const [phone, sam] = show([contact('phone'), contact('sam')], [both])
+	expect(phone?.activity?.kind).toBe('moving')
+	expect(sam?.activity?.kind).toBe('declined')
+	// Stopping it would stop the other one's too.
+	expect(phone && canStop(phone)).toBe(false)
+	const [alone] = show([contact('phone')], [send('b', 'phone', 'transferring')])
+	expect(alone && canStop(alone)).toBe(true)
+})
+
+test('an offer turned down here is no news, a receive that failed is', () => {
+	const received = (outcome: string) =>
+		show(
+			[contact('phone')],
+			[
+				send('a', 'phone', 'waiting', {
+					direction: 'receive',
+					states: {},
+					endedAtMs: 9,
+					outcome: { kind: outcome } as TransferView['outcome'],
+				}),
+			]
+		)[0]?.activity?.kind
+	expect(received('declined')).toBeUndefined()
+	expect(received('failed')).toBe('failed')
+	expect(received('completed')).toBe('done')
 })
 
 test('a send that waits for the device says so', () => {

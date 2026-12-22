@@ -17,6 +17,8 @@ import type {
 export type TransferView = TransferStatus & {
 	/** When the UI first saw the transfer, from its clock. */
 	startedAtMs: number
+	/** When the UI saw it end. */
+	endedAtMs?: number
 	/** Speed over the last `RATE_WINDOW_MS`; 0 until there is enough to go by. */
 	bytesPerSecond: number
 	/** The recent progress events the speed comes from, oldest first. */
@@ -55,6 +57,7 @@ export function applySnapshot(
 				{
 					...status,
 					startedAtMs: seen?.startedAtMs ?? now,
+					endedAtMs: status.outcome ? (seen?.endedAtMs ?? now) : undefined,
 					bytesPerSecond: seen?.bytesPerSecond ?? 0,
 					samples: seen?.samples ?? [],
 				},

@@ -916,6 +916,8 @@ pub fn run() {
                 Err(err) => return Err(err.into()),
             };
             platform.set_presence(core.wants_presence());
+            #[cfg(target_os = "macos")]
+            clipboard::tidy_up(&core, &app.state::<clipboard::CopiedImages>().0);
             #[cfg(target_os = "android")]
             {
                 let settings = core.settings();

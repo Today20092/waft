@@ -73,6 +73,8 @@ impl Inbox {
                     b.hide |= s.notify_private;
                 });
             }
+            // Only a wake: a send said to be waiting may not be any more.
+            CoreEvent::Outbox(_) => return self.push(|_| {}),
             CoreEvent::History(_) => return self.push(|b| b.history = true),
             CoreEvent::IncomingOffer(o) => Input::Offer(
                 o.id.clone(),
