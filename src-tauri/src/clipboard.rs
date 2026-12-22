@@ -206,6 +206,7 @@ mod tests {
 
     #[test]
     fn reads_what_was_copied_and_refuses_secrets() {
+        let _alone = crate::finder::ONE_PASTEBOARD.lock();
         let board = NSPasteboard::pasteboardWithUniqueName();
         let text = "public.utf8-plain-text";
         let fresh = || {
