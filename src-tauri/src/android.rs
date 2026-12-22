@@ -12,6 +12,7 @@ use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Wry};
 use waft_core::{ContactId, Core, CoreError, ItemSource, SendItem};
 
+use crate::external::ExternalItems;
 use crate::platform::AppPlatform;
 
 static PLUGIN: OnceLock<PluginHandle<Wry>> = OnceLock::new();
@@ -568,8 +569,8 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNetworkChanged(
 
 /// Called by `WaftPlugin` with what another app shared to Waft: the files
 /// as a JSON array of [`SendItem`]s, the text or link when it shared no
-/// files (null otherwise), and the contact id when the share picked one of
-/// my devices in the share sheet (null otherwise).
+/// files (null otherwise), the contact id when the share picked one of my
+/// devices in the share sheet (null otherwise), and how many files it can't read.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     mut env: JNIEnv,
@@ -577,6 +578,7 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     json: JString,
     text: JString,
     to: JString,
+    unreadable: jni::sys::jint,
 ) {
     let Ok(json) = env.get_string(&json) else {
         return;
@@ -586,7 +588,15 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     match serde_json::from_str::<Vec<SendItem>>(&String::from(json)) {
         Ok(mut items) => {
             items.extend(text.map(text_item));
-            crate::external::offer(APP.get(), items, to);
+            let unreadable = unreadable.max(0) as u32;
+            crate::external::offer(
+                APP.get(),
+                ExternalItems {
+                    items,
+                    to,
+                    unreadable,
+                },
+            );
         }
         Err(err) => eprintln!("waft: bad shared items: {err}"),
     }
@@ -652,6 +662,24 @@ pub fn set_share_targets(contacts: &[waft_core::Contact]) {
     match call::<serde_json::Value>("setShareTargets", targets) {
         Ok(_) => *last = json,
         Err(err) => eprintln!("waft: share targets: {err}"),
+    }
+}
+
+/// Tells Android which Direct Share targets a send went to, so it ranks them.
+pub fn used_share_targets(recipients: &[waft_core::Recipient]) {
+    let ids: Vec<&str> = recipients
+        .iter()
+        .filter_map(|to| match to {
+            waft_core::Recipient::Contact { id } => Some(id.0.as_str()),
+            _ => None,
+        })
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let args = serde_json::json!({ "ids": ids });
+    if let Err(err) = call::<serde_json::Value>("usedShareTargets", args) {
+        eprintln!("waft: share targets: {err}");
     }
 }
 

@@ -554,9 +554,8 @@ async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
     }
 }
 
-/// Items dropped or shared before the UI was listening (a share that launched
-/// the app), one entry per share. Call once at startup; later ones arrive as
-/// `ExternalItems` events.
+/// Items dropped or shared since the last call, one entry per share. Call at
+/// startup and on each `ExternalItemsWaiting` event.
 #[tauri::command]
 #[specta::specta]
 fn take_external_items() -> Vec<external::ExternalItems> {
@@ -657,7 +656,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             CoreUpdate,
-            external::ExternalItems,
+            external::ExternalItemsWaiting,
             external::ExternalLink,
             hotspot::HotspotStopped,
             updater::UpdateChanged
@@ -1010,6 +1009,14 @@ pub fn run() {
                 #[cfg(desktop)]
                 updater::stop_core(_app);
                 crash::clean_exit();
+                // Android's own threads still run here, and `exit`'s teardown can
+                // abort one. A share that is opening a new window then goes with
+                // the crash; after a plain end Android starts Waft again with it.
+                #[cfg(target_os = "android")]
+                // SAFETY: ends the process, with nothing left to run after it.
+                unsafe {
+                    libc::_exit(0)
+                };
             }
             // macOS: the Dock icon opens the window after a login launch or a close to the tray.
             #[cfg(target_os = "macos")]

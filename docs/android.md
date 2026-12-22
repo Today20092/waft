@@ -71,6 +71,16 @@ While a Transfer runs, the service's notification moves from the hidden "Ready t
 
 Play Console: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
 
+## Shares and Direct Share
+
+`ShareTargets.kt` reads what another app shares and publishes My devices and favourites to Android's share sheet. Three things are easy to break:
+
+- **Closing the window ends the process** (Tauri exits with its last window). A share can arrive in that moment: Android starts Waft again with it after a plain exit, but drops it after a crash. So `RunEvent::Exit` ends in `_exit`, without the teardown that could abort one of Android's own threads (#739).
+- **Android hands the old intent back** when it recreates a killed Waft. `MainActivity` drops it, or a favourite would get the same files twice.
+- **Share sheet icons are 108 dp of art with the middle 72 dp shown.** The whole picture goes in that middle.
+
+To test a share with adb, pass the file as `-d` too, or Android grants no read access: `am start -a android.intent.action.SEND -t image/jpeg -d <uri> --eu android.intent.extra.STREAM <uri> --grant-read-uri-permission -n <package>/app.usewaft.android.MainActivity`. Add `--es android.intent.extra.shortcut.ID contact:<id>` for a favourite. Several files need a real app such as Files.
+
 ## Transfer notifications
 
 The core queues transfer starts and ends separately from progress, so a burst of progress cannot displace a result. The shells tell the core whether Waft is in view (`Core::set_in_view`) and draw what it asks for (`crates/waft-core/src/notify.rs`, planned in `notify/alerts.rs`; `src-tauri/src/notifications.rs`). An unanswered offer, file clash, pairing or My devices request gets one alert when you leave Waft. Coming back or answering elsewhere clears it.

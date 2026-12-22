@@ -147,6 +147,10 @@ export const en = {
 	'sendScreen.notNearby': 'Not nearby right now',
 	'sendScreen.pickAgain': 'Pick again',
 	'sendScreen.pickAgainFor': 'Pick the files again for {name}',
+	'sendScreen.unreadable': {
+		one: "{count} file couldn't be read, so it wasn't added.",
+		other: "{count} files couldn't be read, so they weren't added.",
+	},
 	'sendScreen.someFilesGone': {
 		one: "{count} file was moved or deleted and wasn't sent.",
 		other: "{count} files were moved or deleted and weren't sent.",

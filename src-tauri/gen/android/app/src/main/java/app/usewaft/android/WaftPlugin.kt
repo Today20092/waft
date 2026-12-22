@@ -127,8 +127,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
 
-  /** Implemented in Rust; what another app shared: SendItems JSON, else text, and a contact. */
-  private external fun nativeItemsShared(json: String, text: String?, to: String?)
+  /** Implemented in Rust; what another app shared: SendItems JSON, else text, a contact, and how many files can't be read. */
+  private external fun nativeItemsShared(json: String, text: String?, to: String?, unreadable: Int)
 
   /** Implemented in Rust; a `waft://` link another app opened. */
   private external fun nativeLinkOpened(url: String)
@@ -228,7 +228,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun handleShare(intent: Intent?) {
     when (val shared = shares.read(intent)) {
       is Shared.Link -> nativeLinkOpened(shared.url)
-      is Shared.Items -> nativeItemsShared(shared.files.toString(), shared.text, shared.to)
+      // Off the main thread: hundreds of photos, or a cloud provider, would freeze Waft.
+      is Shared.Items -> io.execute {
+        val files = shares.describeAll(shared.files)
+        val unreadable = shared.refused + shared.files.size - files.length()
+        nativeItemsShared(files.toString(), shared.text, shared.to, unreadable)
+      }
       null -> {}
     }
   }
@@ -236,6 +241,13 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun setShareTargets(invoke: Invoke) {
     shares.publish(invoke.getArgs().getJSONArray("targets"))
+    invoke.resolve()
+  }
+
+  @Command
+  fun usedShareTargets(invoke: Invoke) {
+    val ids = invoke.getArgs().getJSONArray("ids")
+    shares.used((0 until ids.length()).map(ids::getString))
     invoke.resolve()
   }
 
