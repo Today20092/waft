@@ -556,9 +556,8 @@ async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
     }
 }
 
-/// Items dropped or shared before the UI was listening (a share that launched
-/// the app), one entry per share. Call once at startup; later ones arrive as
-/// `ExternalItems` events.
+/// Items dropped or shared since the last call, one entry per share. Call at
+/// startup and on each `ExternalItemsWaiting` event.
 #[tauri::command]
 #[specta::specta]
 fn take_external_items() -> Vec<external::ExternalItems> {
@@ -659,7 +658,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             CoreUpdate,
-            external::ExternalItems,
+            external::ExternalItemsWaiting,
             external::ExternalLink,
             hotspot::HotspotStopped,
             updater::UpdateChanged
@@ -1033,6 +1032,27 @@ pub fn run() {
             #[cfg(desktop)]
             updater::stop_core(_app);
             crash::clean_exit();
+        }
+        // Swiped from Recents: the core stays, so this phone can still
+        // receive. Android ends the process itself when nothing keeps it.
+        #[cfg(target_os = "android")]
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+        {
+            api.prevent_exit();
+        }
+        // Opened again after that: Android made a new, blank Activity.
+        #[cfg(target_os = "android")]
+        if let tauri::RunEvent::ActivityRequested { activity_id, .. } = &event {
+            let mut config = _app.config().app.windows[0].clone();
+            // Its own label: the old window can still be closing.
+            config.label = format!("main{activity_id}");
+            let window = tauri::WebviewWindowBuilder::from_config(_app, &config)
+                .and_then(|window| window.activity_id(*activity_id).build());
+            if let Err(err) = window {
+                log::error!("could not reopen the window: {err}");
+            }
         }
         // macOS: the Dock icon opens the window after a login launch or a close to the tray.
         #[cfg(target_os = "macos")]

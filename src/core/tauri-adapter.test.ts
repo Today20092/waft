@@ -4,12 +4,13 @@ const ipc = vi.hoisted(() => ({
 	handlers: new Set<(e: { payload: unknown }) => void>(),
 	listens: 0,
 	take: vi.fn(),
+	takeItems: vi.fn(async (): Promise<unknown[]> => []),
 }))
 
 vi.mock('./bindings', () => ({
-	commands: { takeExternalLink: ipc.take },
+	commands: { takeExternalLink: ipc.take, takeExternalItems: ipc.takeItems },
 	events: Object.fromEntries(
-		['coreUpdate', 'externalItems', 'externalLink', 'updateChanged'].map(
+		['coreUpdate', 'externalItemsWaiting', 'externalLink', 'updateChanged'].map(
 			(name) => [
 				name,
 				{
@@ -104,5 +105,32 @@ test('the new window acknowledges taps missed while its WebView was gone', async
 		current()
 	}
 	expect(seen).toEqual(urls)
+	vi.unstubAllGlobals()
+})
+
+test('a share offered while no window listened reaches the next one, once', async () => {
+	vi.stubGlobal('reportError', vi.fn())
+	const client = createTauriClient()
+	const share = (name: string) => ({
+		items: [{ name }],
+		to: null,
+		unreadable: 0,
+	})
+	let waiting = [share('while closed')]
+	ipc.takeItems.mockImplementation(async () => waiting.splice(0))
+	const seen: string[] = []
+	const stop = client.onExternalItems(({ items }) => {
+		seen.push(items[0].name)
+	})
+	await vi.waitFor(() => expect(seen).toEqual(['while closed']))
+	waiting = [share('now')]
+	emit(null)
+	await vi.waitFor(() => expect(seen).toEqual(['while closed', 'now']))
+	stop()
+	await Promise.resolve()
+	waiting = [share('later')]
+	emit(null)
+	await Promise.resolve()
+	expect(waiting).toHaveLength(1)
 	vi.unstubAllGlobals()
 })

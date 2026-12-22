@@ -8,6 +8,7 @@ import type {
 	OutboxEntry,
 	OutboxId,
 	TransferId,
+	TransferStatus,
 	WakeStage,
 } from '@/core'
 import type { t } from '@/i18n'
@@ -16,6 +17,15 @@ import { devicesOfPerson, reachOf } from '@/lib/people'
 import { IS_MOBILE } from './platform'
 
 type Translate = typeof t
+
+/** Whether someone is taking, or took, a link or code share. An empty file
+ * moves no bytes, and a link reports none: its result says it was served. */
+export const wasTaken = (share?: TransferStatus) =>
+	!!share &&
+	(share.done > 0 ||
+		share.states.wormhole?.kind === 'transferring' ||
+		share.outcome?.kind === 'completed' ||
+		share.results.link?.delivery === 'served')
 
 /** A row that follows the Outbox entry its send waits in. */
 export interface Following {
@@ -34,9 +44,12 @@ export interface Following {
 export class OutboxTracker {
 	private readonly seen = new Set<OutboxId>()
 	private readonly tries = new Map<OutboxId, TransferId>()
+	/** What the core listed last: the rendered list can be the one before. */
+	private latest: OutboxEntry[] = []
 
 	/** Takes in a list the core sent. */
 	observe(entries: OutboxEntry[]): void {
+		this.latest = entries
 		for (const e of entries) {
 			this.seen.add(e.id)
 			if (e.state.kind === 'delivering') this.tries.set(e.id, e.state.transfer)
@@ -47,7 +60,13 @@ export class OutboxTracker {
 	/** Whether `id` was seen and isn't in `entries`, the list shown now. */
 	left(id: OutboxId | undefined, entries: OutboxEntry[]): boolean {
 		this.see(entries)
-		return !!id && this.seen.has(id) && !entries.some((e) => e.id === id)
+		const listed = (e: OutboxEntry) => e.id === id
+		return (
+			!!id &&
+			this.seen.has(id) &&
+			!entries.some(listed) &&
+			!this.latest.some(listed)
+		)
 	}
 
 	/**
@@ -57,9 +76,10 @@ export class OutboxTracker {
 	 */
 	follow<R extends Following>(row: R, entries: OutboxEntry[]): R {
 		const id = row.outbox
-		this.see(entries)
+		const gone = this.left(id, entries)
 		if (!id || row.gone || !this.seen.has(id)) return row
 		const state = entries.find((e) => e.id === id)?.state
+		if (!state && !gone) return row
 		const next: R = !state
 			? {
 					...row,

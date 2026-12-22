@@ -57,6 +57,19 @@ pub fn spawn(core: Arc<Core>, platform: Arc<AppPlatform>) {
                 crate::android::set_share_targets(contacts);
             }
             #[cfg(target_os = "android")]
+            if let Some(CoreEvent::Transfer(waft_core::TransferEvent {
+                change:
+                    waft_core::TransferChange::Started {
+                        direction: waft_core::Direction::Send,
+                        recipients,
+                        ..
+                    },
+                ..
+            })) = &event
+            {
+                crate::android::used_share_targets(recipients);
+            }
+            #[cfg(target_os = "android")]
             if matches!(
                 event,
                 None | Some(CoreEvent::Transfer(_) | CoreEvent::Settings(_))

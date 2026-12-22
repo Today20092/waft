@@ -2,19 +2,27 @@
 //! `gen/android/app/src/main/java/app/usewaft/android/`) and receives its
 //! callbacks over JNI.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use jni::JNIEnv;
-use jni::objects::{JObject, JString};
+use jni::objects::{GlobalRef, JObject, JString};
+use jni::{JNIEnv, JavaVM};
 use serde::{Deserialize, Serialize};
-use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
+use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{AppHandle, Wry};
 use waft_core::{ContactId, Core, CoreError, ItemSource, SendItem};
 
+use crate::external::ExternalItems;
 use crate::platform::AppPlatform;
 
-static PLUGIN: OnceLock<PluginHandle<Wry>> = OnceLock::new();
+/// `WaftPlugin` itself. Tauri's own calls go through an open Activity, and there
+/// is none once Waft is swiped from Recents (tauri-apps/tauri#15671).
+static PLUGIN: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
+type Reply = Result<String, String>;
+/// Commands `WaftPlugin` has yet to answer.
+static CALLS: LazyLock<Mutex<HashMap<i64, Sender<Reply>>>> = LazyLock::new(Mutex::default);
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static PLATFORM: OnceLock<Arc<AppPlatform>> = OnceLock::new();
@@ -22,8 +30,7 @@ static PLATFORM: OnceLock<Arc<AppPlatform>> = OnceLock::new();
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("waft")
         .setup(|_app, api| {
-            let handle = api.register_android_plugin("app.usewaft.android", "WaftPlugin")?;
-            let _ = PLUGIN.set(handle);
+            api.register_android_plugin("app.usewaft.android", "WaftPlugin")?;
             Ok(())
         })
         .build()
@@ -38,21 +45,72 @@ pub fn attach(app: AppHandle, core: Arc<Core>, platform: Arc<AppPlatform>) {
     core.set_backgrounded(STOPPED.load(Ordering::Relaxed));
 }
 
-fn plugin() -> waft_core::Result<&'static PluginHandle<Wry>> {
-    PLUGIN.get().ok_or_else(|| CoreError::Platform {
-        reason: "the Android plugin is not loaded".into(),
-    })
+/// Called by `WaftPlugin` as it is made.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeAttach(
+    env: JNIEnv,
+    this: JObject,
+) {
+    if let (Ok(vm), Ok(plugin)) = (env.get_java_vm(), env.new_global_ref(this)) {
+        let _ = PLUGIN.set((vm, plugin));
+    }
+}
+
+/// Called by `WaftPlugin` with a command's answer, or why it failed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeReply(
+    mut env: JNIEnv,
+    _this: JObject,
+    id: jni::sys::jlong,
+    ok: jni::sys::jboolean,
+    data: JString,
+) {
+    let data = env.get_string(&data).map(String::from);
+    let call = CALLS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    if let Some(call) = call {
+        let _ = call.send(match data {
+            Ok(data) if ok != 0 => Ok(data),
+            Ok(data) => Err(data),
+            Err(err) => Err(err.to_string()),
+        });
+    }
+}
+
+/// Runs a command on Android's main thread and waits for its answer.
+fn run(command: &str, args: &str) -> Reply {
+    static NEXT: AtomicI64 = AtomicI64::new(0);
+    let (vm, plugin) = PLUGIN.get().ok_or("the Android plugin is not loaded")?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = channel();
+    let calls = || CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    calls().insert(id, tx);
+    let sent = vm.attach_current_thread().and_then(|mut env| {
+        let command = env.new_string(command)?;
+        let args = env.new_string(args)?;
+        env.call_method(
+            plugin,
+            "run",
+            "(JLjava/lang/String;Ljava/lang/String;)V",
+            &[id.into(), (&command).into(), (&args).into()],
+        )
+        .map(drop)
+    });
+    if let Err(err) = sent {
+        calls().remove(&id);
+        return Err(err.to_string());
+    }
+    rx.recv().map_err(|err| err.to_string())?
 }
 
 fn call<T: serde::de::DeserializeOwned>(
     command: &str,
     args: impl Serialize,
 ) -> waft_core::Result<T> {
-    plugin()?
-        .run_mobile_plugin(command, args)
-        .map_err(|err| CoreError::Platform {
-            reason: err.to_string(),
-        })
+    serde_json::to_string(&args)
+        .map_err(|err| err.to_string())
+        .and_then(|args| run(command, &args))
+        .and_then(|answer| serde_json::from_str(&answer).map_err(|err| err.to_string()))
+        .map_err(|reason| CoreError::Platform { reason })
 }
 
 #[derive(Serialize)]
@@ -568,8 +626,8 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNetworkChanged(
 
 /// Called by `WaftPlugin` with what another app shared to Waft: the files
 /// as a JSON array of [`SendItem`]s, the text or link when it shared no
-/// files (null otherwise), and the contact id when the share picked one of
-/// my devices in the share sheet (null otherwise).
+/// files (null otherwise), the contact id when the share picked one of my
+/// devices in the share sheet (null otherwise), and how many files it can't read.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     mut env: JNIEnv,
@@ -577,6 +635,7 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     json: JString,
     text: JString,
     to: JString,
+    unreadable: jni::sys::jint,
 ) {
     let Ok(json) = env.get_string(&json) else {
         return;
@@ -586,7 +645,15 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     match serde_json::from_str::<Vec<SendItem>>(&String::from(json)) {
         Ok(mut items) => {
             items.extend(text.map(text_item));
-            crate::external::offer(APP.get(), items, to);
+            let unreadable = unreadable.max(0) as u32;
+            crate::external::offer(
+                APP.get(),
+                ExternalItems {
+                    items,
+                    to,
+                    unreadable,
+                },
+            );
         }
         Err(err) => eprintln!("waft: bad shared items: {err}"),
     }
@@ -652,6 +719,24 @@ pub fn set_share_targets(contacts: &[waft_core::Contact]) {
     match call::<serde_json::Value>("setShareTargets", targets) {
         Ok(_) => *last = json,
         Err(err) => eprintln!("waft: share targets: {err}"),
+    }
+}
+
+/// Tells Android which Direct Share targets a send went to, so it ranks them.
+pub fn used_share_targets(recipients: &[waft_core::Recipient]) {
+    let ids: Vec<&str> = recipients
+        .iter()
+        .filter_map(|to| match to {
+            waft_core::Recipient::Contact { id } => Some(id.0.as_str()),
+            _ => None,
+        })
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let args = serde_json::json!({ "ids": ids });
+    if let Err(err) = call::<serde_json::Value>("usedShareTargets", args) {
+        eprintln!("waft: share targets: {err}");
     }
 }
 
