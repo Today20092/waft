@@ -7,6 +7,8 @@ mod autostart;
 mod background;
 mod crash;
 mod external;
+#[cfg(target_os = "macos")]
+mod finder;
 mod firewall;
 mod hotspot;
 #[cfg(target_os = "ios")]
@@ -763,6 +765,16 @@ pub fn run() {
     // `pnpm bench start` times a release build's cold start: it reports once the
     // page has loaded, then quits.
     let bench_start = std::env::var_os("WAFT_BENCH_START").is_some();
+    // First thing, so a login launch doesn't flash an icon in the Dock.
+    // `LSUIElement` would do it too, but then macOS never gives Waft the focus.
+    // A relaunch after an update can repeat the argument; setup puts that right.
+    #[cfg(target_os = "macos")]
+    #[expect(clippy::disallowed_methods)]
+    let login_launch = autostart::started_hidden(&std::env::args().collect::<Vec<_>>());
+    #[cfg(target_os = "macos")]
+    if login_launch {
+        tray::leave_dock_early();
+    }
     // Dev (and bench) only: a second instance with its own state and device key,
     // for testing two devices on one PC. It also skips the single-instance guard.
     let separate_dir = std::env::var_os("WAFT_DATA_DIR")
@@ -820,7 +832,9 @@ pub fn run() {
     let app = app.plugin(android::init());
     #[cfg(target_os = "ios")]
     let app = app.plugin(ios::init());
-    app.invoke_handler(builder.invoke_handler())
+    #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+    let mut app = app
+        .invoke_handler(builder.invoke_handler())
         .on_page_load(move |_, payload| {
             if bench_start && payload.event() == tauri::webview::PageLoadEvent::Finished {
                 println!("BENCH ready");
@@ -853,11 +867,14 @@ pub fn run() {
                 );
                 let args = updates.launch_args();
                 show_window = !updates.start_hidden(autostart::started_hidden(&args));
+                tray::in_dock(app.handle(), show_window);
                 if let Ok(cwd) = std::env::current_dir() {
                     external::open_paths(app.handle(), external::paths_from_args(args, &cwd));
                 }
                 app.manage(updates);
             }
+            #[cfg(target_os = "macos")]
+            finder::init(app.handle());
             #[cfg(mobile)]
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
@@ -875,6 +892,7 @@ pub fn run() {
                 Err(err) => {
                     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                     log::error!("could not start: {err}");
+                    tray::in_dock(app.handle(), true);
                     // Never shown; a blank page stops it calling commands too.
                     if let Some(window) = app.get_webview_window("main")
                         && let Ok(blank) = "about:blank".parse()
@@ -942,7 +960,7 @@ pub fn run() {
             });
             #[cfg(desktop)]
             {
-                tray::init(app, core.clone());
+                tray::init(app, core.clone(), !show_window);
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
                     let core = core.clone();
@@ -994,45 +1012,50 @@ pub fn run() {
             Ok(())
         })
         .build(context)
-        .expect("error while building Waft")
-        .run(|_app, event| {
-            // Quitting installs a ready update, without a relaunch (not the
-            // restart an install itself asks for).
+        .expect("error while building Waft");
+    // Tauri would put it back in the Dock as the app finishes launching.
+    #[cfg(target_os = "macos")]
+    if login_launch {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+    app.run(|_app, event| {
+        // Quitting installs a ready update, without a relaunch (not the
+        // restart an install itself asks for).
+        #[cfg(desktop)]
+        if let tauri::RunEvent::ExitRequested { code, .. } = &event
+            && *code != Some(tauri::RESTART_EXIT_CODE)
+        {
+            updater::install_on_quit(_app);
+        }
+        if let tauri::RunEvent::Exit = event {
+            // Quit, a restart (moving held sends, an update) or the last
+            // window closing: peers see a clean disconnect, not a drop.
             #[cfg(desktop)]
-            if let tauri::RunEvent::ExitRequested { code, .. } = &event
-                && *code != Some(tauri::RESTART_EXIT_CODE)
-            {
-                updater::install_on_quit(_app);
+            updater::stop_core(_app);
+            crash::clean_exit();
+        }
+        // macOS: the Dock icon opens the window after a login launch or a close to the tray.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = event
+        {
+            tray::show_window(_app);
+        }
+        // iOS: a waft:// link (Info.ios.plist registers the scheme).
+        #[cfg(target_os = "ios")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            for url in urls.iter().filter(|url| url.scheme() == "waft") {
+                // The host only: the fragment is an invite.
+                log::info!(
+                    "opened a waft://{} link (path {:?}, fragment {})",
+                    url.host_str().unwrap_or(""),
+                    url.path(),
+                    url.fragment().is_some()
+                );
+                external::offer_link(Some(_app), url.to_string());
             }
-            if let tauri::RunEvent::Exit = event {
-                // Quit, a restart (moving held sends, an update) or the last
-                // window closing: peers see a clean disconnect, not a drop.
-                #[cfg(desktop)]
-                updater::stop_core(_app);
-                crash::clean_exit();
-            }
-            // macOS: the Dock icon opens the window after a login launch or a close to the tray.
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } = event
-            {
-                tray::show_window(_app);
-            }
-            // iOS: a waft:// link (Info.ios.plist registers the scheme).
-            #[cfg(target_os = "ios")]
-            if let tauri::RunEvent::Opened { urls } = &event {
-                for url in urls.iter().filter(|url| url.scheme() == "waft") {
-                    // The host only: the fragment is an invite.
-                    log::info!(
-                        "opened a waft://{} link (path {:?}, fragment {})",
-                        url.host_str().unwrap_or(""),
-                        url.path(),
-                        url.fragment().is_some()
-                    );
-                    external::offer_link(Some(_app), url.to_string());
-                }
-            }
-        });
+        }
+    });
 }
