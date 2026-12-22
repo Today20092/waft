@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::contacts::{Contact, ContactKind};
-use crate::transfer::ItemSummary;
+use crate::transfer::{ItemSource, ItemSummary, SendItem};
 
 /// Who is on the other side of a transfer, so a notification can't let a
 /// stranger's chosen name read like a contact's.
@@ -131,6 +131,24 @@ pub(crate) fn summarize(items: &[ItemSummary], folders: &HashSet<String>) -> Con
         size: items.iter().fold(0, |sum, i| sum.saturating_add(i.size)),
         names,
     }
+}
+
+/// Sums up what is about to be sent.
+pub(crate) fn summary_of(items: &[SendItem]) -> ContentSummary {
+    let folders = (items.iter().filter(|i| i.files.is_some()))
+        .map(|i| i.name.clone())
+        .collect();
+    let items: Vec<_> = (items.iter())
+        .map(|i| ItemSummary {
+            name: i.name.clone(),
+            size: i.size,
+            text: match &i.source {
+                ItemSource::Text { text } => Some(text.clone()),
+                _ => None,
+            },
+        })
+        .collect();
+    summarize(&items, &folders)
 }
 
 fn kind_of(item: &ItemSummary, folder: bool) -> ContentKind {

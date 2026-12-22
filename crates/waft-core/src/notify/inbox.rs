@@ -6,12 +6,16 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 #[derive(Debug)]
-pub(super) enum Input {
+pub(crate) enum Input {
     Reconcile,
     InView(bool),
     Offer(TransferId, crate::ContactId, Option<String>),
     Started(TransferId, Direction, ContentSummary, Option<Recipient>),
     Transfer(TransferEvent),
+    /// `Core::send_announced` started this transfer.
+    Announced(TransferId),
+    /// `Core::send_announced` left this one waiting in the Outbox.
+    AnnouncedQueued(TransferId, ContentSummary, Recipient),
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +58,9 @@ impl Inbox {
     }
     pub(crate) fn view(&self, visible: bool) {
         self.push(|batch| batch.events.push(Input::InView(visible)));
+    }
+    pub(crate) fn announce(&self, input: Input) {
+        self.push(|batch| batch.events.push(input));
     }
     pub(crate) fn publish(&self, event: &CoreEvent, folders: &HashSet<String>) {
         let input = match event {

@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use alerts::{Alerts, Batches, Key, Place, Question};
-use inbox::Input;
-pub(crate) use inbox::{Inbox, Reader};
+pub(crate) use inbox::{Inbox, Input, Reader};
 use summary::summarize;
+pub(crate) use summary::summary_of;
 pub use summary::{ContentKind, ContentSummary, TransferPeer};
 
 use crate::Inner;
@@ -264,6 +264,8 @@ pub(crate) async fn run_notifications(
         HashMap::new();
     // The sender as each offer named it: it may be gone from Nearby by the end.
     let mut senders: HashMap<TransferId, TransferPeer> = HashMap::new();
+    // Running sends whose start was notified.
+    let mut announced: HashSet<TransferId> = HashSet::new();
     let mut alerts = Alerts::default();
     let mut batches = Batches::default();
     while let Some(batch) = rx.next().await {
@@ -296,8 +298,41 @@ pub(crate) async fn run_notifications(
                 };
                 this.platform.notify(note);
             };
+            // Nobody asked for it on Waft's screens, so they don't show it either.
+            let say = |id: &TransferId, to, content, queued| {
+                if settings.notifications {
+                    let id = id.clone();
+                    notify(Notification::Sending {
+                        id,
+                        to,
+                        content,
+                        queued,
+                    });
+                }
+            };
+            if let Input::Transfer(TransferEvent {
+                id,
+                change: TransferChange::Finished { .. },
+            }) = &event
+                && announced.remove(id)
+            {
+                this.platform
+                    .notify(Notification::OfferClosed { id: id.clone() });
+            }
             let mut contact = None;
             let ended = match event {
+                Input::Announced(id) => {
+                    // Gone from here once it ended, which is said instead.
+                    if let Some((_, content, to)) = running.get(&id) {
+                        say(&id, to.clone(), content.clone(), false);
+                        announced.insert(id);
+                    }
+                    None
+                }
+                Input::AnnouncedQueued(id, content, to) => {
+                    say(&id, peer_of(&this, &[to]), content, true);
+                    None
+                }
                 // The moment it asks, before a quick answer could take it away.
                 Input::Offer(id, from, name) => {
                     let peer = this
@@ -759,6 +794,50 @@ mod tests {
                     sending: true,
                     action: Some(SendAction::SendAgain),
                 },
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_announced_send_is_said_only_while_it_runs() {
+        let (platform, core) = start().await;
+        let announce = |id: &str| {
+            let id = TransferId(id.into());
+            core.inner.events.announce(Input::Announced(id));
+        };
+        let sending = |id: &str, content, queued| Notification::Sending {
+            id: TransferId(id.into()),
+            to: None,
+            content,
+            queued,
+        };
+        let emit = |event: CoreEvent| {
+            if let CoreEvent::Transfer(event) = &event {
+                core.inner.history.record(event);
+            }
+            core.inner.events.emit(event);
+        };
+        // Over before it could be said: its end is all there is to say.
+        emit(started("quick", Direction::Send));
+        emit(finished("quick", TransferOutcome::Cancelled));
+        announce("quick");
+        emit(started("stop", Direction::Send));
+        announce("stop");
+        // A cancel has no notification of its own, so this one goes.
+        emit(finished("stop", TransferOutcome::Cancelled));
+        core.inner.events.announce(Input::AnnouncedQueued(
+            TransferId("later".into()),
+            two_documents(),
+            Recipient::Link,
+        ));
+        assert_shown(
+            &core,
+            &platform,
+            &[
+                sending("stop", two_documents(), false),
+                closed("stop"),
+                sending("later", two_documents(), true),
             ],
         )
         .await;

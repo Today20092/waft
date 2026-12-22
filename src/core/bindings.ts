@@ -1251,6 +1251,15 @@ saved: boolean; from?: TransferPeer_Deserialize | null; content: ContentSummary;
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } |
 /**
+ *  A send started away from Waft's screens (`Core::send_announced`), which
+ *  its notification can cancel. Its end replaces it, or `OfferClosed`.
+ */
+{ key: "sending";
+/**  The transfer's id, or its Outbox entry's when `queued`. */
+id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary;
+/**  The contact is offline: it goes once they are online. */
+queued: boolean } |
+/**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.
  */
@@ -1315,6 +1324,15 @@ dropFolder: string | null } |
 saved: boolean; from: TransferPeer_Serialize | null; content: ContentSummary;
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } |
+/**
+ *  A send started away from Waft's screens (`Core::send_announced`), which
+ *  its notification can cancel. Its end replaces it, or `OfferClosed`.
+ */
+{ key: "sending";
+/**  The transfer's id, or its Outbox entry's when `queued`. */
+id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary;
+/**  The contact is offline: it goes once they are online. */
+queued: boolean } |
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
  *  recipient's device confirmed it saved it all. `alert` as in `Received`.

@@ -193,6 +193,17 @@ describe('notificationText', () => {
 			'1 declined · 3 videos',
 		],
 		[
+			{
+				key: 'sending',
+				id: 't',
+				to: { kind: 'myDevice', name: 'Pixel 8' },
+				content: videos,
+				queued: true,
+			},
+			'Sending 3 videos to Pixel 8',
+			'Waits until that device is online · a.mp4, b.mp4 and 1 more · 1.2 GB',
+		],
+		[
 			failed({ kind: 'notFound', what: 'why' }),
 			'Transfer failed',
 			'The why no longer exists.',

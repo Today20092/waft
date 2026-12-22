@@ -5,6 +5,8 @@
 mod android;
 mod autostart;
 mod background;
+#[cfg(target_os = "macos")]
+mod clipboard;
 mod crash;
 mod external;
 #[cfg(target_os = "macos")]
@@ -878,6 +880,8 @@ pub fn run() {
             #[cfg(mobile)]
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
+            #[cfg(desktop)]
+            let copied_images = data_dir.join("clipboard");
             let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
             // Before the core starts, so its first notifications keep their buttons.
             #[cfg(desktop)]
@@ -960,7 +964,7 @@ pub fn run() {
             });
             #[cfg(desktop)]
             {
-                tray::init(app, core.clone(), !show_window);
+                tray::init(app, core.clone(), !show_window, copied_images);
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
                     let core = core.clone();

@@ -309,6 +309,16 @@ pub enum Notification {
         #[serde(rename = "alreadyHere")]
         already_here: bool,
     },
+    /// A send started away from Waft's screens (`Core::send_announced`), which
+    /// its notification can cancel. Its end replaces it, or `OfferClosed`.
+    Sending {
+        /// The transfer's id, or its Outbox entry's when `queued`.
+        id: TransferId,
+        to: Option<TransferPeer>,
+        content: ContentSummary,
+        /// The contact is offline: it goes once they are online.
+        queued: bool,
+    },
     /// `to` is `None` for a link or code, and for a send to several. Every
     /// recipient's device confirmed it saved it all. `alert` as in `Received`.
     Sent {

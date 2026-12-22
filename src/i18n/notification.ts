@@ -157,6 +157,20 @@ export function notificationText(note: Notification) {
 				body,
 			}
 		}
+		case 'sending': {
+			const { to, content } = note
+			const vars = { what: what('aKind', content) }
+			const person = to ? who(to, 'inside') : null
+			return {
+				title: person
+					? t('notify.sendingWhatTo', { ...vars, who: person })
+					: t('notify.sendingWhat', vars),
+				body: joined(
+					note.queued ? t('notify.queued') : null,
+					details(to, content)
+				),
+			}
+		}
 		case 'sent': {
 			const { to, content } = note
 			const vars = { what: what('kind', content) }
