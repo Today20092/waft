@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import {
 	Action,
 	ActionPanel,
@@ -5,13 +6,14 @@ import {
 	getApplications,
 	Icon,
 	List,
-	open,
 	showHUD,
 	showToast,
 	Toast,
 } from '@raycast/api'
 import { useEffect, useState } from 'react'
 import { ask, type Device, Refused, sentMessage } from './waft'
+
+const WAFT = 'app.usewaft.desktop'
 
 type What = { title: string; args: string[] }
 type Ready = { app: string; what: What; devices: Device[] }
@@ -94,7 +96,7 @@ async function prepare(
 
 async function waftApp() {
 	const apps = await getApplications()
-	const waft = apps.find((app) => app.bundleId === 'app.usewaft.desktop')
+	const waft = apps.find((app) => app.bundleId === WAFT)
 	if (!waft) throw new Refused('notInstalled')
 	return waft.path
 }
@@ -135,13 +137,7 @@ function CannotSend({ why }: { why: Refused }) {
 					icon={Icon.Lock}
 					title="Waft Doesn't Let Other Apps Send"
 					description="In Waft, open Settings > App access and turn on “Let other apps send with Waft”."
-					action={
-						<Action
-							icon={Icon.Gear}
-							title="Open Waft's Settings"
-							onAction={() => open('waft://settings')}
-						/>
-					}
+					action={<OpenWaft />}
 				/>
 			)
 		case 'tooOld':
@@ -169,7 +165,7 @@ const OpenWaft = () => (
 	<Action
 		icon={Icon.AppWindow}
 		title="Open Waft"
-		onAction={() => open('waft://people')}
+		onAction={() => void execFile('/usr/bin/open', ['-b', WAFT])}
 	/>
 )
 
