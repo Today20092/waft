@@ -206,6 +206,8 @@ async fn shown(core: &Core) -> Shown {
 }
 
 /// Rewords the tray when what it says changes.
+// shortcut: a change while the menu is open closes it, worth fixing (by
+// changing the items in place) if anyone notices.
 fn follow(app: AppHandle, core: Arc<Core>) {
     use tokio::sync::broadcast::error::RecvError;
     let mut events = core.subscribe();
@@ -290,6 +292,13 @@ mod mac {
         match id.split_once(':') {
             Some(("files", to)) => {
                 let to = ContactId(to.into());
+                // A menu bar app isn't in front, and its picker would open
+                // behind the app that is.
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    #[expect(deprecated)] // `activate` alone asks, and is often refused.
+                    objc2_app_kit::NSApplication::sharedApplication(mtm)
+                        .activateIgnoringOtherApps(true);
+                }
                 app.dialog().file().pick_files(move |picked| {
                     let Some(picked) = picked else { return };
                     let paths = (picked.into_iter())
