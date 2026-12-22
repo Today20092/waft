@@ -112,14 +112,14 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
 One Windows 11 PC with other work running, `perf` profile, old and new code in turn, 4 runs
 each of 256 MiB and 1,000 files. Medians:
 
-| Metric                       | Before | After |
-| ---------------------------- | ------ | ----- |
-| `net.big_send.import.ms`     | 310    | 1     |
-| `net.many_files.import.ms`   | 1,125  | 65    |
-| `net.pair.ms`                | 351    | 36    |
-| `net.tiny_send.ms`           | 72     | 37    |
-| `net.discovery.ms`           | 184    | 90    |
-| `net.big_send.mib_per_s`     | 68     | 82    |
+| Metric                     | Before | After |
+| -------------------------- | ------ | ----- |
+| `net.big_send.import.ms`   | 310    | 1     |
+| `net.many_files.import.ms` | 1,125  | 65    |
+| `net.pair.ms`              | 351    | 36    |
+| `net.tiny_send.ms`         | 72     | 37    |
+| `net.discovery.ms`         | 184    | 90    |
+| `net.big_send.mib_per_s`   | 68     | 82    |
 
 The `.import` gain is Waft's: a send that no holder may get is offered unread. The pairing,
 tiny send and discovery gains came with the PeerDrop pin `13484177`. A big send is still
