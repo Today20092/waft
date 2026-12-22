@@ -40,6 +40,7 @@ A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `
 - `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor. Waft's own changes to them are marked `// Waft:`; carry them over when you re-pull.
 - `src/styles/tokens.css`: the only place colours, radius and the font family change; the app and the site both import it, and `pnpm test` fails on colour literals anywhere else.
 - `services/api`: api.usewaft.app, a Cloudflare Worker with D1, for feedback, crash reports and the anonymous daily count (ADR 0008). Its own package: `pnpm check && pnpm test` there.
+- `packaging/raycast`: the Raycast extension, an npm package of its own (Raycast's store requires npm) that runs the `cli` command. Its tests run with `pnpm test`; `npm run build` and `npm run lint` there.
 - `vendor/`: patched forks of `iroh-blobs` and `swarm-discovery` (see the root `Cargo.toml`). Change them only to carry an upstream fix.
 - `site`: usewaft.app, its own Astro package. Adding or moving its components: read `docs/site-structure.md`. `pnpm deploy` there builds the web app (`pnpm build:web`, so set `WASM_BINDGEN` as under Build and test), adds it at `/receive` and `/pair`, and deploys to Cloudflare. Deploy only from an up-to-date `main` (`git fetch` and a worktree at `origin/main`), with Wrangler logged in (`pnpm -C site exec wrangler whoami`).
 

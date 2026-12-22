@@ -82,3 +82,11 @@ Once, for the first stable release, with [Komac](https://github.com/russellbanks
 ```sh
 komac new Waft.Waft --version <version>   --urls https://github.com/Today20092/waft/releases/download/v<version>/Waft_<version>_x64-setup.exe   --package-locale en-US --publisher Waft --publisher-url https://usewaft.app   --package-name Waft --package-url https://usewaft.app --moniker waft   --license "MIT OR Apache-2.0" --license-url https://github.com/Today20092/waft/blob/main/LICENSE-MIT   --short-description "Send files between devices and to anyone, directly and encrypted."   --submit
 ```
+## Raycast extension
+
+`packaging/raycast` goes to the [Raycast Store](https://www.raycast.com/store) by hand, and only when it changed. A release doesn't publish it.
+
+1. Wait until a release has the command-line tool (any version after 0.16.2). Before that the extension can only say "Update Waft".
+2. Sign in to Raycast, and put your Raycast username in `author` in `packaging/raycast/package.json`. `npm run lint` there fails until the name exists.
+3. Add up to six screenshots of 2000 x 1250 pixels to a `metadata` folder there, with Raycast's **Capture Window** command.
+4. Run `npm install` and `npm run publish` in `packaging/raycast`. It opens a pull request on [raycast/extensions](https://github.com/raycast/extensions), which Raycast reviews.
