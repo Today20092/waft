@@ -5,7 +5,9 @@
 //! The buttons and the tap carry their answers on the notification itself, so
 //! one from before a restart still works.
 
-use std::sync::{Arc, OnceLock, mpsc};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -123,6 +125,7 @@ pub fn show(note: Notice) {
         center.removeAllDeliveredNotifications();
         return;
     }
+    settle(&note.tag);
     let tag = NSString::from_str(&note.tag);
     if note.remove {
         let tags = NSArray::from_retained_slice(&[tag]);
@@ -165,25 +168,18 @@ pub fn show(note: Notice) {
     }
     let request =
         UNNotificationRequest::requestWithIdentifier_content_trigger(&tag, &content, None);
-    let (tx, rx) = mpsc::channel();
     let post = move || {
-        let tx = tx.clone();
-        let block = RcBlock::new(move |err: *mut NSError| {
+        let block = RcBlock::new(|err: *mut NSError| {
             // SAFETY: macOS passes a live error, or none.
             if let Some(err) = unsafe { err.as_ref() } {
                 log::warn!("notification: {}", err.localizedDescription());
             }
-            let _ = tx.send(());
         });
         UNUserNotificationCenter::currentNotificationCenter()
             .addNotificationRequest_withCompletionHandler(&request, Some(&block));
     };
     if tauri::async_runtime::block_on(access()) != Access::Ask {
-        post();
-        // macOS takes a moment, and drops a second change to the same
-        // notification that comes before it is done.
-        let _ = rx.recv_timeout(ANSWER_WAIT);
-        return;
+        return post();
     }
     // Never asked: macOS asks now, and this waits for the answer.
     let block = RcBlock::new(move |_: Bool, _: *mut NSError| post());
@@ -191,6 +187,21 @@ pub fn show(note: Notice) {
         UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
         &block,
     );
+}
+
+/// macOS works on a new notification for about 0.1 s after it says it is done,
+/// and drops one with the same tag that follows a removal in that time: such
+/// as "Sending", taken away for "Declined". So each tag gets a moment.
+fn settle(tag: &str) {
+    const MOMENT: Duration = Duration::from_millis(500);
+    static CHANGED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+    let mut changed = CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = changed.get_or_insert_default();
+    changed.retain(|_, at| at.elapsed() < MOMENT);
+    if let Some(at) = changed.get(tag) {
+        std::thread::sleep(MOMENT.saturating_sub(at.elapsed()));
+    }
+    changed.insert(tag.to_owned(), Instant::now());
 }
 
 /// The id of the category with these buttons, which describes only them and
