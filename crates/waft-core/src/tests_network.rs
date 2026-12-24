@@ -11558,9 +11558,9 @@ async fn timed_held(name: &str, mib: usize) -> (f64, f64, f64, f64) {
 
 /// Timings for `pnpm bench net`: each run starts two fresh devices on this host
 /// and times finding each other over mDNS, pairing, a tiny send, a big send and
-/// a send of many small files (each also split into import, wire and save),
-/// and a restart until a tiny send gets through again. Prints every sample;
-/// the script takes medians.
+/// a send of many small files (each also split into import, wire, save and
+/// confirm), and a restart until a tiny send gets through again. Prints every
+/// sample; the script takes medians.
 /// Then a tiny and a big send through a holder to a recipient who is off
 /// (`timed_held`).
 /// Sizes: BENCH_RUNS (3), BENCH_SEND_MIB (256), BENCH_FILES (10000),
@@ -11621,6 +11621,7 @@ async fn bench_timings() {
             push(&format!("net.{name}.import.ms"), phases.import);
             push(&format!("net.{name}.wire.ms"), phases.wire);
             push(&format!("net.{name}.save.ms"), phases.save);
+            push(&format!("net.{name}.confirm.ms"), phases.confirm);
         }
 
         // Only Bravo restarts, as in after_a_restart_contacts_reconnect_over_mdns_and_send.
@@ -11749,6 +11750,8 @@ struct Phases {
     wire: f64,
     /// The receiver moves the files into its folder and finishes.
     save: f64,
+    /// The sender hears that the files arrived and finishes too.
+    confirm: f64,
     /// Until both ends finish.
     total: f64,
 }
@@ -11776,11 +11779,13 @@ async fn timed_phases(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> P
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     let saved = ms(started);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    let total = ms(started);
     Phases {
         import,
         wire: fetched - import,
         save: saved - fetched,
-        total: ms(started),
+        confirm: total - saved,
+        total,
     }
 }
 
