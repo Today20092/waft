@@ -91,6 +91,16 @@ describe('App access', () => {
 		expect(screen.queryByText(/t=secret/)).toBeNull()
 	})
 
+	it('says what the ask switch does as it is set now', async () => {
+		await open()
+		await press('Allow an app')
+		const ask = screen.getByRole('switch', { name: 'Ask me each time' })
+		expect(screen.getByText('Nothing is saved until you accept.')).toBeTruthy()
+		fireEvent.click(ask)
+		expect(screen.getByText('Its files are saved without asking.')).toBeTruthy()
+		expect(screen.queryByText('Nothing is saved until you accept.')).toBeNull()
+	})
+
 	it('lets an app fetch only what was picked', async () => {
 		const client = await open()
 		await press('Allow an app')

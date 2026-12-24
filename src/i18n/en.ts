@@ -705,8 +705,10 @@ export const en = {
 	'settingsScreen.hapticsHint':
 		'A buzz when a transfer finishes, fails or is turned down, and when something arrives.',
 	'settingsScreen.wakeByPush': 'Wake by push',
-	'settingsScreen.wakeByPushHint':
-		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files. Off: Waft keeps a “ready to receive” notification instead.',
+	'settingsScreen.wakeByPushOn':
+		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files.',
+	'settingsScreen.wakeByPushOff':
+		'Google isn’t used to wake Waft. It keeps a “ready to receive” notification instead.',
 	'settingsScreen.saveTo': 'Save received files to',
 	'settingsScreen.saveToOther': 'Other folder…',
 	'settingsScreen.permissions': 'Permissions',
@@ -765,7 +767,8 @@ export const en = {
 	'appAccess.mayFetch': 'Fetch from here',
 	'appAccess.folder': 'Save to',
 	'appAccess.askFirst': 'Ask me each time',
-	'appAccess.askFirstHint': 'Off: its files are saved without asking.',
+	'appAccess.askFirstOn': 'Nothing is saved until you accept.',
+	'appAccess.askFirstOff': 'Its files are saved without asking.',
 	'appAccess.lasts': 'Works for',
 	'appAccess.lastsOnce': 'One time, within a day',
 	'appAccess.lastsMonth': '30 days',

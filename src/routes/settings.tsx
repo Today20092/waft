@@ -462,7 +462,11 @@ export function SettingsPage() {
 					{
 						kind: 'toggle',
 						label: t('settingsScreen.wakeByPush'),
-						description: t('settingsScreen.wakeByPushHint'),
+						description: t(
+							settings.wakeByPush
+								? 'settingsScreen.wakeByPushOn'
+								: 'settingsScreen.wakeByPushOff'
+						),
 						on: settings.wakeByPush,
 						onChange: (on) => patch({ wakeByPush: on }),
 					} satisfies Setting,

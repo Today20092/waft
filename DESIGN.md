@@ -319,6 +319,7 @@ Phosphor (MIT), extracted path data on a 256 grid via the `Icon` component: `reg
 - **Do** make the reduced-motion frame the finished state, add a pause control to any loop over 5 s, and pause loops off screen.
 - **Do** draw dark-mode cards with `card-edge` instead of a shadow.
 - **Do** size illustration internals in container units so the scene scales as one.
+- **Do** make a switch's description say what happens as it is set now, and change with it; never “Off: …” under a switch that is on.
 
 ### Don't:
 

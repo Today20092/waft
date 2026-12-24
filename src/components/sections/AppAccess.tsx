@@ -168,7 +168,9 @@ export function AllowAppForm({
 					{
 						kind: 'toggle',
 						label: t('appAccess.askFirst'),
-						description: t('appAccess.askFirstHint'),
+						description: t(
+							ask ? 'appAccess.askFirstOn' : 'appAccess.askFirstOff'
+						),
 						on: ask,
 						onChange: setAsk,
 					} satisfies Setting,
