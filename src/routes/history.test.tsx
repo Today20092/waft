@@ -742,7 +742,8 @@ describe('History’s places (#592)', () => {
 	})
 
 	it('waits for what a push announced, opens it, and says when nothing came', async () => {
-		vi.useFakeTimers()
+		// Only these: a faked animation clock stays stuck for the tests after.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 		try {
 			const { onEvent, emit } = liveCore()
 			await showing([], { onEvent } as Partial<WaftClient>, {

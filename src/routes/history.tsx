@@ -772,7 +772,8 @@ export function HistoryPage() {
 				open={!!open || !!openRunning}
 				onOpenChange={(o) => !o && setOpenId(null)}
 			>
-				<DrawerPopup showBar showCloseButton>
+				{/* Show in folder takes Close's place, so the corner has it. */}
+				<DrawerPopup showBar showCloseButton={arrived && !!folder}>
 					{(open || openRunning) && <ExternalLinkTarget />}
 					{openRunning && (
 						<RunningDetails
