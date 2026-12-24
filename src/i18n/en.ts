@@ -289,6 +289,11 @@ export const en = {
 	'incomingRequest.title': '{name} wants to send you files',
 	'incomingRequest.files': { one: '{count} file', other: '{count} files' },
 	'incomingRequest.savesTo': 'Saves to {path}',
+	'incomingRequest.more': {
+		one: '{count} more is waiting',
+		other: '{count} more are waiting',
+	},
+	'incomingRequest.waiting': 'Waiting for your answer',
 	'incomingRequest.declined': 'Declined',
 	'incomingRequest.declinedNote':
 		'You declined {title}. {name} is told in a few seconds.',
@@ -311,6 +316,13 @@ export const en = {
 	'history.stopBody':
 		'It stops now. What’s already saved stays. To finish it, the rest has to be sent again.',
 	'history.stop': 'Stop',
+	'history.hide': 'Hide',
+	'history.receiving': 'Receiving from {name}',
+	'history.sending': 'Sending to {name}',
+	'history.received': 'Received from {name}',
+	'history.connecting': 'Connecting to get what’s waiting for you…',
+	'history.nothingCame':
+		'Nothing arrived yet. It comes by itself once their device is online too.',
 	'history.keepGoing': 'Keep going',
 	'history.loadFailed': "Couldn't load history",
 	'history.empty.title': 'Nothing sent or received yet',

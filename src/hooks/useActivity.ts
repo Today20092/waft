@@ -3,6 +3,7 @@ import {
 	useConflicts,
 	useHistory,
 	useHolding,
+	useOffers,
 	useOutbox,
 	useTransfers,
 } from '@/core'
@@ -15,9 +16,10 @@ export function useActivity() {
 	const outbox = useOutbox().data
 	const records = useHistory().data
 	const conflicts = useConflicts()
+	const offers = useOffers()
 	return useMemo(
-		() => placeActivity({ transfers, outbox, records, conflicts }),
-		[transfers, outbox, records, conflicts]
+		() => placeActivity({ transfers, outbox, records, conflicts, offers }),
+		[transfers, outbox, records, conflicts, offers]
 	)
 }
 
@@ -29,12 +31,12 @@ export interface ActivityCounts {
 
 /** What the History tab counts. */
 export function useHistoryActivity(): ActivityCounts {
-	const { running, waiting, asking, stuck, attention } = useActivity()
+	const { running, waiting, asking, offers, stuck, attention } = useActivity()
 	const holding = useHolding()
 	const held = holding?.available ? holding.items.length : 0
 	return {
 		history: running.length + waiting.length + held,
-		attention: asking.length + stuck.length + attention.length,
+		attention: asking.length + offers.length + stuck.length + attention.length,
 	}
 }
 

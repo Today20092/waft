@@ -27,6 +27,11 @@ function goBack() {
 	history.back()
 }
 
+/** Runs `go` once a closing sheet's back has landed, or it would undo a
+ * navigation made meanwhile. */
+export const afterSheets = (go: () => void) =>
+	settling ? void settling.then(go) : go()
+
 /**
  * Back (Android's swipe or button, the browser's back) closes the open sheet
  * instead of leaving the screen: an open sheet adds a history entry with the

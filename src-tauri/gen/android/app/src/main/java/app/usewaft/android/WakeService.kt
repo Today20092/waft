@@ -229,7 +229,7 @@ class WakeService : FirebaseMessagingService() {
         .setSmallIcon(R.drawable.ic_stat_waft)
         .setContentTitle("Something is waiting for you")
         .setContentText("Open Waft to receive it.")
-        .setContentIntent(PresenceService.openApp(context))
+        .setContentIntent(PresenceService.openAt(context, "waft://waiting"))
         .setOnlyAlertOnce(true)
         .setAutoCancel(true)
         .setPriority(NotificationCompat.PRIORITY_HIGH)

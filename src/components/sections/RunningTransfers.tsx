@@ -2,14 +2,9 @@ import type { ReactNode } from 'react'
 import type { Contact } from '@/components/sections/ContactFace'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { ShareCode, ShareLink } from '@/components/sections/ShareLink'
+import { TransferSheet } from '@/components/sections/TransferSheet'
 import { Button } from '@/components/ui/button'
-import {
-	DrawerDescription,
-	DrawerFooter,
-	DrawerHeader,
-	DrawerPanel,
-	DrawerTitle,
-} from '@/components/ui/drawer'
+import { DrawerPanel } from '@/components/ui/drawer'
 import type { Recipient, TransferView } from '@/core'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
@@ -104,22 +99,37 @@ export function RunningDetails({
 	const share = useShare()
 	const title = useTitle()(v)
 	const { link, wormholeCode } = v
+	const name = who(v.recipients).name
 	return (
-		<>
-			<DrawerHeader>
-				<DrawerTitle>{title}</DrawerTitle>
-				<DrawerDescription className="min-h-10 tabular-nums">
-					{[
-						t(v.direction === 'receive' ? 'history.from' : 'history.to', {
-							name: who(v.recipients).name,
-						}),
-						`${percent(v.done, v.total)}%`,
-						runningStage(v).status,
-					]
-						.filter(Boolean)
-						.join(' · ')}
-				</DrawerDescription>
-			</DrawerHeader>
+		<TransferSheet
+			title={t(
+				v.direction === 'receive' ? 'history.receiving' : 'history.sending',
+				{ name }
+			)}
+			who={who(v.recipients)}
+			item={title}
+			value={percent(v.done, v.total)}
+			line={[`${percent(v.done, v.total)}%`, runningStage(v).status]
+				.filter(Boolean)
+				.join(' · ')}
+			actions={
+				<>
+					<Button
+						size="lg"
+						variant="ghost"
+						className="aria-disabled:opacity-64"
+						aria-disabled={v.cancelling}
+						onClick={() => !v.cancelling && onCancel()}
+					>
+						{t('history.stop')}
+					</Button>
+					{/* It carries on by itself, so leaving it is the main thing to do. */}
+					<Button size="lg" variant="secondary" onClick={onClose}>
+						{t('history.hide')}
+					</Button>
+				</>
+			}
+		>
 			{(link || wormholeCode) && (
 				<DrawerPanel>
 					{link ? (
@@ -135,20 +145,6 @@ export function RunningDetails({
 				</DrawerPanel>
 			)}
 			{results}
-			<DrawerFooter className="*:rounded-full">
-				<Button
-					size="lg"
-					variant="secondary"
-					className="aria-disabled:opacity-64"
-					aria-disabled={v.cancelling}
-					onClick={() => !v.cancelling && onCancel()}
-				>
-					{t('history.stop')}
-				</Button>
-				<Button size="lg" variant="ghost" onClick={onClose}>
-					{t('pairing.verification.close')}
-				</Button>
-			</DrawerFooter>
-		</>
+		</TransferSheet>
 	)
 }

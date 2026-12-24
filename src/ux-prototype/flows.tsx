@@ -49,6 +49,7 @@ import { SettingsList } from '@/components/sections/SettingsList'
 import { ShareLink } from '@/components/sections/ShareLink'
 import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { TransferProgress } from '@/components/sections/TransferSheet'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { VersionRow } from '@/components/sections/VersionRow'
 import { Waiting } from '@/components/sections/Waiting'
@@ -474,6 +475,29 @@ const activityClient = () =>
 			{ ...device('Sara'), id: 'sara' },
 		],
 		dismissAttention: async () => {},
+	}) as unknown as WaftClient
+/** Nothing runs, and one offer waits for an answer (#771). */
+const putOffClient = () =>
+	({
+		...activityClient(),
+		listTransfers: async () => [],
+		listOutbox: async () => [],
+		listHistory: async () => [],
+		questions: async () => ({
+			offers: [
+				{
+					id: 'later',
+					from: 'sara',
+					items: [{ name: 'Beach day.mp4', size: 42 * MB }],
+					sender: null,
+					insteadOf: null,
+					dropFolder: null,
+					declined: false,
+				},
+			],
+			pairRequests: [],
+			conflicts: [],
+		}),
 	}) as unknown as WaftClient
 /** The real screen over a sample core running `transfer`. */
 const runningScreen = (transfer: TransferStatus, screen: ReactNode) => (
@@ -2979,6 +3003,60 @@ export const flows: Flow[] = [
 								<NavCounts.Provider value={{ history: 3, attention: 4 }}>
 									<HistoryPage />
 								</NavCounts.Provider>
+							</SenderProvider>
+						</TransfersProvider>
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'receiving-sheet',
+				label: 'A receive, open (#771)',
+				screen: (
+					<SheetPreview title="Receiving from Sara">
+						<div data-steady="receive: running" className="flex flex-col gap-4">
+							<TransferProgress
+								who={sara}
+								item="Beach day.mp4"
+								value={30}
+								line="30% · 1.2 MB/s · about 25 s left"
+							/>
+						</div>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Stop')}
+							{S('Hide')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'received-sheet',
+				label: 'The same receive, done (#771)',
+				screen: (
+					<SheetPreview title="Received from Sara">
+						<div data-steady="receive: done" className="flex flex-col gap-4">
+							<TransferProgress
+								who={sara}
+								item="Beach day.mp4"
+								value={100}
+								done
+								line="Done · On local network · 42 MB · Dec 23, 2026, 10:52 PM"
+							/>
+						</div>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Show in folder')}
+							{P('Open')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'put-off',
+				label: 'An offer put off (#771)',
+				screen: (
+					<CoreProvider client={putOffClient()}>
+						<TransfersProvider>
+							<SenderProvider>
+								<HistoryPage />
 							</SenderProvider>
 						</TransfersProvider>
 					</CoreProvider>

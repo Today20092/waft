@@ -6,7 +6,12 @@ export {
 	WaftError,
 } from './client'
 export { usePermissions } from './permissions'
-export { useConflicts, usePairWaiting, usePrompts } from './prompts'
+export {
+	useConflicts,
+	useOffers,
+	usePairWaiting,
+	usePrompts,
+} from './prompts'
 export {
 	CoreProvider,
 	useClient,

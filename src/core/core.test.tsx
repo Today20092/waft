@@ -482,6 +482,39 @@ describe('usePrompts', () => {
 		expect(result.current.pair?.id).toBe('a')
 	})
 
+	it('puts an offer off until it is chosen again', () => {
+		const { client, emit } = fakeClient()
+		vi.mocked(client.questions).mockResolvedValue(none)
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result, rerender } = renderHook(
+			(at: { prompt?: string; visit?: string }) =>
+				usePrompts(at.prompt, at.visit),
+			{ wrapper, initialProps: { prompt: 'offer:a', visit: '1' } }
+		)
+		const offer = (id: string) => ({
+			id,
+			from: 'c1',
+			items: [],
+			sender: null,
+			insteadOf: null,
+			dropFolder: null,
+			declined: false,
+		})
+		act(() => emit(questions({ offers: [offer('a'), offer('b')] })))
+		expect([result.current.offer?.id, result.current.more]).toEqual(['a', 1])
+		act(() => result.current.putOff())
+		expect([result.current.offer?.id, result.current.more]).toEqual(['b', 0])
+		act(() => result.current.putOff())
+		expect(result.current.offer).toBeUndefined()
+		// The same place again doesn't nag; choosing it does ask.
+		rerender({ prompt: 'offer:a', visit: '1' })
+		expect(result.current.offer).toBeUndefined()
+		rerender({ prompt: 'offer:a', visit: '2' })
+		expect(result.current.offer?.id).toBe('a')
+	})
+
 	it('keeps Undo for the chosen offer ahead of other questions', () => {
 		const { emit, result } = setup(none, 'offer:b')
 		const offer = (id: string) => ({

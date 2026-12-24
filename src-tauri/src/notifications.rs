@@ -176,29 +176,39 @@ fn dispatch(handle: &AppHandle, core: Option<&Arc<Core>>, tap: Option<Tap>) {
             // Answered in the app first, or the sender gave up: the window says what is left.
             if let Err(err) = core.answer_question(&id, &question, answer) {
                 log::info!("an old notification changed nothing: {err}");
-                crate::show_main(handle);
+                show_details(handle, &id);
             } else if cfg!(mobile)
                 && matches!(answer, QuestionAnswer::Decline | QuestionAnswer::Undo)
             {
                 // The phone opens Waft on a button tap. Keep this offer's
                 // five-second Undo in front, even with other sheets waiting.
                 crate::external::offer_link(Some(handle), format!("waft://prompt#offer:{}", id.0));
+            } else if cfg!(mobile) {
+                // The button opened Waft: at the receive it let go on.
+                show_details(handle, &id);
             }
         }
         (Some(Tap::Resend(id)), Some(core)) => {
             let (core, handle) = (core.clone(), handle.clone());
             tauri::async_runtime::spawn(async move {
-                if let Err(err) = core.act_on_send(&id).await {
+                let acted = core.act_on_send(&id).await;
+                if let Err(err) = &acted {
                     // Files gone, or no answer: the app's History row says so and offers a fix.
                     log::info!("acting on a send from its notification: {err}");
+                }
+                // A phone's button opened Waft, so it shows how that goes.
+                if acted.is_err() || cfg!(mobile) {
                     show_details(&handle, &id);
                 }
             });
         }
         (Some(Tap::Cancel(id)), Some(core)) => {
             // Already sent: its History row says so.
-            if let Err(err) = core.cancel_announced(&id) {
+            let cancelled = core.cancel_announced(&id);
+            if let Err(err) = &cancelled {
                 log::info!("an old notification cancelled nothing: {err}");
+            }
+            if cancelled.is_err() || cfg!(mobile) {
                 show_details(handle, &id);
             }
         }

@@ -2,6 +2,7 @@ import type { Contact as Face } from '@/components/sections/ContactFace'
 import type { Stage } from '@/components/sections/RecipientProgress'
 import type {
 	Contact,
+	IncomingOffer,
 	ItemSummary,
 	NearbyDevice,
 	Recipient,
@@ -277,6 +278,38 @@ export function nearbyAppName(
 	if (device.app === 'localSend') return t('nearby.localSend')
 	if (device.app === 'peerDrop') return device.appName || t('nearby.app')
 	return undefined
+}
+
+/** Who sent `offer`, as a face. Someone not in contacts goes by the name they
+ * gave, or their name in Nearby. */
+export function offerFace(
+	offer: IncomingOffer,
+	contacts: Contact[],
+	nearby: NearbyDevice[]
+): Face {
+	const contact = contacts.find((c) => c.id === offer.from)
+	if (contact) return toFace(contact)
+	const near = nearby.find((d) => d.id === offer.from)
+	return {
+		name: offer.sender?.name ?? near?.name ?? t('history.row.unknownDevice'),
+		photo: offer.sender?.photo ?? undefined,
+		seed: offer.from,
+		device: near && nearbyAppName(near),
+	}
+}
+
+/**
+ * The folder a file Waft saved on Android is in, to show it there:
+ * `reveal_in_folder` opens the file itself. Undefined when `saved` is already
+ * a folder, as after a receive of several files.
+ */
+export function androidFolderOf(saved: string): string | undefined {
+	const tree = saved.match(/^(content:\/\/[^/]+\/tree\/[^/]+)\/document\//)
+	if (tree) return tree[1]
+	const downloads = 'content://media/external/downloads'
+	return saved.startsWith('content://media/') && saved !== downloads
+		? downloads
+		: undefined
 }
 
 /** The id a face is picked by on the Send screen, for a contact or Nearby recipient. */

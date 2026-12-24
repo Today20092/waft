@@ -278,12 +278,7 @@ class PresenceService : Service() {
       val builder = NotificationCompat.Builder(context, TRANSFER_CHANNEL)
         .setSmallIcon(R.drawable.ic_stat_waft)
         .setContentTitle(now?.title ?: "Transfer in progress")
-        .setContentIntent(PendingIntent.getActivity(
-          context, NOTIFICATION_ID,
-          Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-            .setData(android.net.Uri.parse("waft://history")),
-          PendingIntent.FLAG_IMMUTABLE,
-        ))
+        .setContentIntent(openAt(context, "waft://history#running"))
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -304,7 +299,16 @@ class PresenceService : Service() {
 
     private const val PROGRESS_MAX = 1000
 
-    /** Opens Waft; every notification Waft shows outside the app uses it. */
+    /** Opens Waft where `link` says. */
+    fun openAt(context: Context, link: String): PendingIntent = PendingIntent.getActivity(
+      context,
+      NOTIFICATION_ID,
+      Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+        .setData(android.net.Uri.parse(link)),
+      PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    /** Opens Waft where it was. */
     fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
       context,
       0,

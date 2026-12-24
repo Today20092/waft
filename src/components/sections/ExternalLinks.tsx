@@ -28,6 +28,9 @@ import { StatusNotice } from './StatusNotice'
 
 const Acknowledge = createContext<((token: number) => void) | null>(null)
 
+/** `waft://history#running`: whichever transfer runs, when only one does. */
+export const RUNNING = 'running'
+
 /** People and History can reuse a route while replacing its details.
  * Acknowledge only when the selected list or dialog has mounted. */
 export function useExternalLinkTarget(ready: boolean) {
@@ -104,6 +107,8 @@ export function ExternalLinks({ children }: { children?: ReactNode }) {
 				else if (url === 'waft://people') open('/contacts')
 				else if (url === 'waft://add') open('/contacts', { add: 'person' })
 				else if (url === 'waft://settings') open('/settings')
+				else if (url === 'waft://waiting')
+					open('/history', { row: RUNNING, waiting: 'yes' })
 				else if (url === 'waft://history') open('/history')
 				else if (url.startsWith('waft://history#'))
 					open('/history', { row: url.split('#')[1] })
