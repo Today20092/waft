@@ -153,18 +153,24 @@ export function IncomingRequestDetails({
 
 /**
  * Accept prompt for a paired, not-auto-accepted sender, drawn as a sheet.
- * Dismissing it declines.
+ * Dismissing it puts the question off; only Decline declines.
  */
 export function IncomingRequestSheet({
 	request,
+	more = 0,
 	onRespond,
+	onLater,
 	onUndo,
 	onChooseFolder,
 	alwaysSaveHere,
 }: {
 	request: IncomingRequest | null
+	/** Other offers waiting after this one. */
+	more?: number
 	/** Declining a declined offer tells the sender now. */
 	onRespond: (accepted: boolean) => void
+	/** Closed without an answer. */
+	onLater: () => void
 	onUndo: () => void
 	onChooseFolder?: () => void
 	alwaysSaveHere?: AlwaysSaveHere
@@ -178,7 +184,9 @@ export function IncomingRequestSheet({
 		<Drawer
 			open={invite != null}
 			onOpenChange={(open) => {
-				if (!open) respond(false)
+				if (open) return
+				if (invite?.declined) respond(false)
+				else onLater()
 			}}
 		>
 			<DrawerPopup showBar>
@@ -190,11 +198,17 @@ export function IncomingRequestSheet({
 						<DeclinedOffer request={invite} onUndo={onUndo} />
 					) : (
 						invite && (
-							<IncomingRequestDetails
-								request={invite}
-								onChooseFolder={onChooseFolder}
-								alwaysSaveHere={alwaysSaveHere}
-							/>
+							<>
+								<IncomingRequestDetails
+									request={invite}
+									onChooseFolder={onChooseFolder}
+									alwaysSaveHere={alwaysSaveHere}
+								/>
+								{/* Always there, so another offer coming in moves nothing. */}
+								<p className="m-0 mt-2 min-h-5 text-muted-foreground text-sm">
+									{more > 0 && t('incomingRequest.more', { count: more })}
+								</p>
+							</>
 						)
 					)}
 				</DrawerPanel>

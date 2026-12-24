@@ -17,6 +17,7 @@ describe('an incoming offer', () => {
 			<IncomingRequestSheet
 				request={{ ...request, unverified: true }}
 				onRespond={() => {}}
+				onLater={() => {}}
 				onUndo={() => {}}
 			/>
 		)
@@ -28,6 +29,7 @@ describe('an incoming offer', () => {
 			<IncomingRequestSheet
 				request={request}
 				onRespond={() => {}}
+				onLater={() => {}}
 				onUndo={() => {}}
 			/>
 		)
@@ -36,12 +38,33 @@ describe('an incoming offer', () => {
 		expect(screen.queryByText(/Not in your contacts/)).toBeNull()
 	})
 
+	it('closing it puts it off, and only Decline declines', () => {
+		const onRespond = vi.fn()
+		const onLater = vi.fn()
+		render(
+			<IncomingRequestSheet
+				request={request}
+				more={1}
+				onRespond={onRespond}
+				onLater={onLater}
+				onUndo={() => {}}
+			/>
+		)
+		expect(screen.getByText('1 more is waiting')).toBeTruthy()
+		fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+		expect(onLater).toHaveBeenCalledOnce()
+		expect(onRespond).not.toHaveBeenCalled()
+		fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+		expect(onRespond).toHaveBeenCalledExactlyOnceWith(false)
+	})
+
 	it('once declined, says so aloud and offers only Undo, focused', () => {
 		const onUndo = vi.fn()
 		render(
 			<IncomingRequestSheet
 				request={{ ...request, declined: true }}
 				onRespond={() => {}}
+				onLater={() => {}}
 				onUndo={onUndo}
 			/>
 		)
@@ -60,6 +83,7 @@ describe('an incoming offer', () => {
 			<IncomingRequestSheet
 				request={{ ...request, insteadOf: 'Sam’s tablet', declined: true }}
 				onRespond={() => {}}
+				onLater={() => {}}
 				onUndo={() => {}}
 			/>
 		)

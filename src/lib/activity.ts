@@ -5,6 +5,7 @@
 
 import {
 	type HistoryEntry,
+	type IncomingOffer,
 	type OutboxEntry,
 	type ReceiveConflict,
 	recipientKey,
@@ -23,6 +24,8 @@ export interface Activity {
 	/** Running, but stopped on keep both or replace. The prompt over every
 	 * screen asks it; History only says so, and never asks again. */
 	asking: TransferView[]
+	/** Offers no one answered yet: the prompt asks, and one put off waits here. */
+	offers: IncomingOffer[]
 	/** Waited too long, or its files are gone: kept or discarded by the user. */
 	stuck: OutboxEntry[]
 	attention: HistoryEntry[]
@@ -34,11 +37,13 @@ export function placeActivity({
 	outbox,
 	records = [],
 	conflicts = [],
+	offers = [],
 }: {
 	transfers: Transfers
 	outbox?: OutboxEntry[]
 	records?: HistoryEntry[]
 	conflicts?: ReceiveConflict[]
+	offers?: IncomingOffer[]
 }): Activity {
 	// A record and its transfer's last event can come in either order.
 	const recorded = new Set(records.map((r) => r.id))
@@ -82,6 +87,7 @@ export function placeActivity({
 		running: live.filter((v) => !asks.has(v.id)),
 		waiting: queue.filter((e) => e.state.kind !== 'stale'),
 		asking: live.filter((v) => asks.has(v.id)),
+		offers: offers.filter((o) => !o.declined),
 		stuck: queue.filter((e) => e.state.kind === 'stale'),
 		attention: rows.filter((r) => r.needsAttention),
 		completed: rows.filter((r) => !r.needsAttention),

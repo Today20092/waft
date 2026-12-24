@@ -32,7 +32,7 @@
 
 **Transfer**: one send or receive of a set of items, identified by a `TransferId` from start to finish. The core keeps a `TransferStatus` of each running and recently finished one and sends them all on every change (progress alone goes as a delta), and each ends with an outcome: completed, cancelled or failed.
 
-**Question**: something the core waits on the user for: an incoming offer, a pair request, or a receive conflict. The core keeps the open ones (`questions`) and sends them all whenever one opens or closes; the UI shows the oldest of each kind and answers with its command.
+**Question**: something the core waits on the user for: an incoming offer, a pair request, or a receive conflict. The core keeps the open ones (`questions`) and sends them all whenever one opens or closes; the UI shows the oldest of each kind and answers with its command. An offer closed without an answer is _put off_: it stays open in the core, and History lists it under Needs attention (`usePrompts`, `putOff`).
 
 **Recipient**: who a send goes to: a Contact, a Nearby device, a Link, or a Wormhole code.
 

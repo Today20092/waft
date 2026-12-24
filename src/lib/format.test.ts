@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { applyProgress, applySnapshot, type Contact, type Route } from '@/core'
 import {
+	androidFolderOf,
 	fileAt,
 	folderLabel,
 	PROTOCOL_VERSION,
@@ -297,4 +298,17 @@ it('PROTOCOL_VERSION matches the core', () => {
 	expect(profile).toContain(
 		`const PROTOCOL_VERSION: u16 = ${PROTOCOL_VERSION};`
 	)
+})
+
+describe('androidFolderOf', () => {
+	it('finds the folder a saved file is in, and none for a folder', () => {
+		const downloads = 'content://media/external/downloads'
+		const tree = 'content://com.android.externalstorage.documents/tree/a%3AW'
+		expect(androidFolderOf(`${downloads}/42`)).toBe(downloads)
+		expect(androidFolderOf(`${tree}/document/a%3AW%2Fb.mp4`)).toBe(tree)
+		expect(androidFolderOf(downloads)).toBeUndefined()
+		expect(androidFolderOf(tree)).toBeUndefined()
+		// Android 9 and older open the Downloads app either way.
+		expect(androidFolderOf('file:///sdcard/Download/a.txt')).toBeUndefined()
+	})
 })

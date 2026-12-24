@@ -504,6 +504,7 @@ describe('Wake by push', () => {
 		const { patchSettings } = await openSettings(null)
 
 		expect(toggle()?.getAttribute('aria-checked')).toBe('true')
+		expect(screen.getByText(/Google delivers an empty signal/)).toBeTruthy()
 		fireEvent.click(toggle() as HTMLElement)
 		await settle()
 		expect(patchSettings).toHaveBeenCalledWith({ wakeByPush: false })

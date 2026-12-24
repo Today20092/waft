@@ -10,9 +10,10 @@ import {
 	usePrompts,
 	useSettings,
 } from '@/core'
+import { afterSheets } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
 import { saveFolderName } from '@/lib/browser-save'
-import { folderLabel, itemsTitle, nearbyAppName, toFace } from '@/lib/format'
+import { folderLabel, itemsTitle, offerFace } from '@/lib/format'
 import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
@@ -23,12 +24,24 @@ import { ReceiveConflictSheet } from './ReceiveConflictSheet'
 export function CorePrompts() {
 	const { t } = useTranslation()
 	const location = useLocation()
-	const prompts = usePrompts(location.state?.prompt)
+	const prompts = usePrompts(location.state?.prompt, location.key)
 	const client = useClient()
+	const navigate = useNavigate()
 	const contacts = useContacts().data ?? []
 	const nearby = useNearby().data ?? []
 	const settings = useSettings().data
 
+	/** Shows how the accepted offer goes, unless another one waits to be asked.
+	 * A browser shows its own downloads. */
+	const follow = (answer: Promise<null> | null, id?: string) => {
+		if (IS_WEB || !id || prompts.more) return answer
+		return (
+			answer?.then((done) => {
+				afterSheets(() => navigate('/history', { state: { row: id } }))
+				return done
+			}) ?? null
+		)
+	}
 	const fail = (answer: Promise<null> | null) =>
 		void answer?.catch((error) =>
 			toastManager.add({
@@ -40,10 +53,7 @@ export function CorePrompts() {
 
 	const { offer, pair, conflict } = prompts
 	const from = offer && contacts.find((c) => c.id === offer.from)
-	// A Nearby sender (LocalSend devices always ask) is named from the Nearby list.
-	const near = offer && !from && nearby.find((d) => d.id === offer.from)
 	// A "this is my device" ask only shows on Devices; say so on any other screen.
-	const navigate = useNavigate()
 	const onDevices = location.pathname === '/devices'
 	const announced = useRef(new Set<string>())
 	useEffect(() => {
@@ -133,16 +143,7 @@ export function CorePrompts() {
 			request={
 				offer
 					? {
-							sender: from
-								? toFace(from)
-								: {
-										name:
-											offer.sender?.name ??
-											(near ? near.name : t('history.row.unknownDevice')),
-										photo: offer.sender?.photo ?? undefined,
-										seed: offer.from,
-										device: near ? nearbyAppName(near) : undefined,
-									},
+							sender: offerFace(offer, contacts, nearby),
 							// An app's token proved it is the one that was allowed in.
 							unverified: !from && !offer.sender?.app,
 							title: itemsTitle(offer.items),
@@ -161,7 +162,7 @@ export function CorePrompts() {
 					? IS_TAURI && !IS_MOBILE
 						? async () => {
 								const path = await client.pickFolder().catch(() => null)
-								if (path) fail(prompts.acceptOfferInto(path))
+								if (path) fail(follow(prompts.acceptOfferInto(path), offerId))
 							}
 						: undefined
 					: from && offerId && IS_TAURI
@@ -183,12 +184,15 @@ export function CorePrompts() {
 				if (accept && chosen) {
 					if (chosen.always && from)
 						fail(client.setContactSaveDir(from.id, chosen.path))
-					fail(prompts.acceptOfferInto(chosen.path))
+					fail(follow(prompts.acceptOfferInto(chosen.path), offerId))
 					return
 				}
 				if (accept) void prepareSaveFolder()
-				fail(prompts.respondToOffer(accept))
+				const answer = prompts.respondToOffer(accept)
+				fail(accept ? follow(answer, offerId) : answer)
 			}}
+			more={prompts.more}
+			onLater={prompts.putOff}
 			onUndo={() => fail(prompts.undoDecline())}
 		/>
 	)

@@ -22,14 +22,26 @@ const loadQuestions = (c: WaftClient) => c.questions()
 export const useConflicts = () =>
 	useLive('questions', loadQuestions).data?.conflicts
 
+/** Incoming offers still open, for History to list the ones put off. */
+export const useOffers = () => useLive('questions', loadQuestions).data?.offers
+
 /** Prefer the question the person tapped while it is open, then resume
- * the usual oldest-first order. A link can only select, never answer. */
-export function usePrompts(preferred?: string) {
+ * the usual oldest-first order. A link can only select, never answer.
+ * `visit` names the navigation that chose it, so choosing one put off asks again. */
+export function usePrompts(preferred?: string, visit?: string) {
 	const client = useClient()
 	const questions = useLive('questions', loadQuestions).data
 	// Answered here but not yet closed by the core: hidden, and never answered
 	// twice, so a double tap can't reach the next one.
 	const [answered] = useState(() => new Set<string>())
+	// Offers put off: open in the core, listed in History, not asked over the
+	// screen until chosen. Lost with the window, which then asks again.
+	const [aside] = useState(() => new Set<string>())
+	const [visits] = useState(() => new Set<string>())
+	if (preferred && visit && !visits.has(visit)) {
+		visits.add(visit)
+		aside.delete(preferred)
+	}
 	const [, rerender] = useReducer((n: number) => n + 1, 0)
 	// A failed call puts the question back, so the user can try again.
 	const undoOnFail = (sent: Promise<null>, undo: () => void) =>
@@ -38,9 +50,10 @@ export function usePrompts(preferred?: string) {
 			rerender()
 			throw error
 		})
+	const asks = (key: string) => !answered.has(key) && !aside.has(key)
 	const open = <T,>(list: T[] | undefined, key: (item: T) => string) =>
-		list?.find((item) => key(item) === preferred && !answered.has(key(item))) ??
-		list?.find((item) => !answered.has(key(item)))
+		list?.find((item) => key(item) === preferred && asks(key(item))) ??
+		list?.find((item) => asks(key(item)))
 	const answer = <T,>(
 		item: T | undefined,
 		key: (item: T) => string,
@@ -68,6 +81,7 @@ export function usePrompts(preferred?: string) {
 			...questions.conflicts.map(conflictKey),
 		])
 		for (const key of answered) if (!keys.has(key)) answered.delete(key)
+		for (const key of aside) if (!keys.has(key)) aside.delete(key)
 		for (const [id, declined] of declining) {
 			const o = questions.offers.find((o) => o.id === id)
 			if (!o || o.declined === declined) declining.delete(id)
@@ -100,6 +114,17 @@ export function usePrompts(preferred?: string) {
 		offer,
 		pair,
 		conflict,
+		/** Other offers to be asked about after this one. */
+		more:
+			offers?.filter(
+				(o) => o.id !== offer?.id && !o.declined && asks(offerKey(o))
+			).length ?? 0,
+		/** Not now: the offer stays open, and History lists it. */
+		putOff: () => {
+			if (!offer) return
+			aside.add(offerKey(offer))
+			rerender()
+		},
 		respondToOffer: (accept: boolean) =>
 			!accept && offer && !offer.declined
 				? hold(true, (id) => client.respondToOffer(id, false))

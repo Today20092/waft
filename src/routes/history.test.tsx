@@ -713,14 +713,14 @@ describe('History’s places (#592)', () => {
 		} as unknown as Partial<WaftClient>)
 		fireEvent.click(screen.getByRole('button', { name: 'one.mov, Sam' }))
 		const sheet = () => screen.getByRole('dialog').textContent
-		expect(sheet()).toMatch(/one\.mov.*From Sam · 25%/)
+		expect(sheet()).toMatch(/Receiving from Sam.*one\.mov.*25%/)
 		// Its record comes first, then the transfers: never shown twice.
 		const ended = row('one', { kind: 'completed' }, null, {
 			direction: 'receive',
 			items: [{ name: 'one.mov', size: 100 }],
 		})
 		emit('history', [ended])
-		expect(sheet()).toMatch(/one\.mov.*Done/)
+		expect(sheet()).toMatch(/Received from Sam.*one\.mov.*Done/)
 		const listed = () =>
 			screen
 				.getAllByText('one.mov')
@@ -728,6 +728,63 @@ describe('History’s places (#592)', () => {
 		expect(listed()).toHaveLength(1)
 		emit('transfers', [{ ...both[0], outcome: { kind: 'completed' } }, both[1]])
 		expect(listed()).toHaveLength(1)
+	})
+
+	it('opens the running transfer from its progress notification', async () => {
+		await showing(
+			[],
+			{
+				listTransfers: async () => [running('one')],
+			} as unknown as Partial<WaftClient>,
+			{ row: 'running' }
+		)
+		expect(screen.getByRole('dialog').textContent).toMatch(/one\.mov.*25%/)
+	})
+
+	it('waits for what a push announced, opens it, and says when nothing came', async () => {
+		// Only these: a faked animation clock stays stuck for the tests after.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		try {
+			const { onEvent, emit } = liveCore()
+			await showing([], { onEvent } as Partial<WaftClient>, {
+				row: 'running',
+				waiting: 'yes',
+			})
+			expect(screen.getByText(/Connecting to get what/)).toBeTruthy()
+			await act(async () => vi.advanceTimersByTime(120_000))
+			expect(screen.getByText(/Nothing arrived yet/)).toBeTruthy()
+			// Too late to open over whatever the person does by now.
+			emit('transfers', [running('late')])
+			expect(screen.queryByRole('dialog')).toBeNull()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('lists an offer put off, and asks again from its row', async () => {
+		await showing([], {
+			questions: async () => ({
+				offers: [
+					{
+						id: 'o1',
+						from: 'sam',
+						items: [{ name: 'beach.mp4', size: 2048 }],
+						sender: null,
+						insteadOf: null,
+						dropFolder: null,
+						declined: false,
+					},
+				],
+				pairRequests: [],
+				conflicts: [],
+			}),
+		} as unknown as Partial<WaftClient>)
+		const needs = place('Needs attention')
+		expect(needs.getByText('Waiting for your answer')).toBeTruthy()
+		expect(needs.getByText(/From Sam/)).toBeTruthy()
+		expect(screen.getAllByRole('status').map((s) => s.textContent)).toContain(
+			'1 needs attention'
+		)
 	})
 
 	it('shows the same places after leaving and coming back', async () => {

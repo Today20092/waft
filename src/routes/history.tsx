@@ -1,10 +1,18 @@
-import { type ReactNode, type Ref, useId, useRef, useState } from 'react'
+import {
+	type ReactNode,
+	type Ref,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { CopyButton } from '@/components/sections/CopyButton'
 import {
 	ExternalLinkTarget,
+	RUNNING,
 	useExternalLinkTarget,
 } from '@/components/sections/ExternalLinks'
 import {
@@ -18,6 +26,7 @@ import {
 	RunningTransfers,
 } from '@/components/sections/RunningTransfers'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { TransferSheet } from '@/components/sections/TransferSheet'
 import { WaitingToSend } from '@/components/sections/WaitingToSend'
 import { useSenderContext } from '@/components/sender/SenderProvider'
 import { Button } from '@/components/ui/button'
@@ -42,6 +51,7 @@ import {
 	useClient,
 	useContacts,
 	useHistory,
+	useNearby,
 	useOutbox,
 	useTransfers,
 } from '@/core'
@@ -64,8 +74,11 @@ import {
 import { isAppLink } from '@/lib/app-link'
 import { saveAgain } from '@/lib/browser-save'
 import {
+	androidFolderOf,
 	asksBeforeStop,
+	formatFileSize,
 	itemsTitle,
+	offerFace,
 	pickId,
 	routeLabel,
 	runningStage,
@@ -144,6 +157,12 @@ function statusOf(
 /** Completed rows shown at first, and added by each Show older: History keeps
  * 500, and every one redraws while a transfer runs. */
 const PAGE = 50
+
+/** How long a tap on "Something is waiting for you" waits for it: as long as
+ * the phone stays awake for a push (WakeWindow). */
+const WAKE_WAIT_MS = 120_000
+/** And a tap on a progress notification: the core lists what runs at once. */
+const SEEK_MS = 5000
 
 /** Made once: making one per row took most of a redraw during a transfer. */
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
@@ -226,7 +245,8 @@ export function HistoryPage() {
 	const client = useClient()
 	const navigate = useNavigate()
 	const outbox = useOutbox().data
-	const { running, waiting, asking, stuck, attention, completed } =
+	const nearby = useNearby().data ?? []
+	const { running, waiting, asking, offers, stuck, attention, completed } =
 		useActivity()
 	const counts = useHistoryActivity()
 	const [shown, setShown] = useState(PAGE)
@@ -237,10 +257,36 @@ export function HistoryPage() {
 	tracker.observe(outbox ?? [])
 	const leftOutbox = (id: string | undefined) => tracker.left(id, outbox ?? [])
 	const transfers = useTransfers()
-	const { state } = useLocation()
+	const { state, key: visit } = useLocation()
 	const [openId, setOpenId] = useRouteDetail(state?.row)
 	const [stopId, setStopId] = useState<string | null>(null)
 	const live = [...running, ...asking]
+	// A tapped progress or "something is waiting" notification names no
+	// transfer: open the one that runs, or the one about to start.
+	const seeking = openId === RUNNING
+	const waited = !!state?.waiting
+	const [gaveUp, setGaveUp] = useState<string>()
+	const wanted = waited ? live.filter((v) => v.direction === 'receive') : live
+	const sole = wanted.length === 1 ? wanted[0]?.id : undefined
+	useEffect(() => {
+		if (!seeking) return
+		if (sole) return setOpenId(sole)
+		const timer = setTimeout(
+			() => {
+				setOpenId(null)
+				if (waited) setGaveUp(visit)
+			},
+			waited ? WAKE_WAIT_MS : SEEK_MS
+		)
+		return () => clearTimeout(timer)
+	}, [seeking, sole, waited, visit, setOpenId])
+	// An offer's own prompt has come: what was waited for is here.
+	const connecting = seeking && waited && !offers.length
+	const waitNote = connecting
+		? t('history.connecting')
+		: gaveUp === visit && !live.length && !offers.length
+			? t('history.nothingCame')
+			: undefined
 	const stopping = live.find((v) => v.id === stopId)
 	const cancel = (id: string) => act(() => client.cancelTransfer(id))
 	const stop = (v: TransferView) =>
@@ -285,6 +331,22 @@ export function HistoryPage() {
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
 	const openText = open && textOf(open)
 	const keptUntil = useKeptDownload(open?.id)
+	// A receive that went well: what it was following, now with a way to open it.
+	const arrived =
+		open?.direction === 'receive' &&
+		open.outcome.kind === 'completed' &&
+		!open.needsAttention &&
+		!openText &&
+		!keptUntil
+	const folder = IS_ANDROID && revealPath ? androidFolderOf(revealPath) : null
+	const revealLabel = t(
+		IS_ANDROID && folder
+			? 'receiveScreen.open'
+			: IS_IOS
+				? 'receiveScreen.showInFiles'
+				: 'history.showInFolder'
+	)
+	const reveal = (path: string) => act(() => client.revealInFolder(path))
 
 	/** What one recipient got; while it waits, where, and on whose desktop. */
 	const recipientText = (rec: HistoryRecord, key: string) => {
@@ -589,7 +651,11 @@ export function HistoryPage() {
 			<p role="status" className="sr-only">
 				{delivery.said}
 			</p>
-			{records && !records.length && !counts.history && !counts.attention ? (
+			{records &&
+			!records.length &&
+			!counts.history &&
+			!counts.attention &&
+			!waitNote ? (
 				<StatusNotice tone="info" title={t('history.empty.title')}>
 					{t('history.empty.description')}
 				</StatusNotice>
@@ -597,7 +663,9 @@ export function HistoryPage() {
 				<div className="flex flex-col gap-8">
 					<Section
 						title={t('history.inProgress')}
-						empty={!counts.history && t('history.inProgressEmpty')}
+						empty={
+							!counts.history && (waitNote ?? t('history.inProgressEmpty'))
+						}
 					>
 						<RunningTransfers transfers={running} {...rows} />
 						{/* The Outbox has no tab (ADR 0014): its sends wait here, below what's
@@ -617,6 +685,40 @@ export function HistoryPage() {
 								v.cancelling ? runningStage(v).status : t('history.conflict')
 							}
 						/>
+						{offers.length > 0 && (
+							<HistoryList
+								groups={[
+									{
+										entries: offers.map((offer): HistoryEntry => {
+											// Only asks again, in the one place that answers.
+											const review = () =>
+												navigate('/history', {
+													replace: true,
+													state: { prompt: `offer:${offer.id}` },
+												})
+											return {
+												id: offer.id,
+												direction: 'in',
+												title: itemsTitle(offer.items),
+												who: offerFace(offer, devices, nearby),
+												when: formatFileSize(
+													offer.items.reduce((sum, i) => sum + i.size, 0)
+												),
+												status: t('incomingRequest.waiting'),
+												onClick: review,
+												actions: [
+													{
+														label: t('devices.askReview'),
+														ariaLabel: `${t('devices.askReview')}: ${itemsTitle(offer.items)}`,
+														onClick: review,
+													},
+												],
+											}
+										}),
+									},
+								]}
+							/>
+						)}
 						<WaitingToSend sends={stuck} titled={false} />
 						{attention.length > 0 && (
 							<HistoryList
@@ -670,7 +772,8 @@ export function HistoryPage() {
 				open={!!open || !!openRunning}
 				onOpenChange={(o) => !o && setOpenId(null)}
 			>
-				<DrawerPopup showBar>
+				{/* Show in folder takes Close's place, so the corner has it. */}
+				<DrawerPopup showBar showCloseButton={arrived && !!folder}>
 					{(open || openRunning) && <ExternalLinkTarget />}
 					{openRunning && (
 						<RunningDetails
@@ -690,7 +793,52 @@ export function HistoryPage() {
 							onClose={() => setOpenId(null)}
 						/>
 					)}
-					{open && (
+					{open && arrived && (
+						<TransferSheet
+							title={t('history.received', {
+								name: peerOf(open, devices, t).name,
+							})}
+							who={peerOf(open, devices, t)}
+							item={itemsTitle(open.items)}
+							value={100}
+							done
+							line={[
+								statusOf(open, t),
+								formatFileSize(open.items.reduce((sum, i) => sum + i.size, 0)),
+								new Date(open.startedAtMs).toLocaleString(undefined, {
+									dateStyle: 'medium',
+									timeStyle: 'short',
+								}),
+							].join(' · ')}
+							actions={
+								<>
+									{folder ? (
+										<Button
+											size="lg"
+											variant="ghost"
+											onClick={() => reveal(folder)}
+										>
+											{t('history.showInFolder')}
+										</Button>
+									) : (
+										<Button
+											size="lg"
+											variant="ghost"
+											onClick={() => setOpenId(null)}
+										>
+											{t('pairing.verification.close')}
+										</Button>
+									)}
+									{revealPath && (
+										<Button size="lg" onClick={() => reveal(revealPath)}>
+											{revealLabel}
+										</Button>
+									)}
+								</>
+							}
+						/>
+					)}
+					{open && !arrived && (
 						<>
 							<DrawerHeader>
 								<DrawerTitle>{itemsTitle(open.items)}</DrawerTitle>
@@ -772,15 +920,9 @@ export function HistoryPage() {
 									<Button
 										size="lg"
 										variant="secondary"
-										onClick={() => act(() => client.revealInFolder(revealPath))}
+										onClick={() => reveal(revealPath)}
 									>
-										{t(
-											IS_ANDROID
-												? 'receiveScreen.open'
-												: IS_IOS
-													? 'receiveScreen.showInFiles'
-													: 'history.showInFolder'
-										)}
+										{revealLabel}
 									</Button>
 								)}
 								{open.needsAttention && (

@@ -289,6 +289,11 @@ export const en = {
 	'incomingRequest.title': '{name} wants to send you files',
 	'incomingRequest.files': { one: '{count} file', other: '{count} files' },
 	'incomingRequest.savesTo': 'Saves to {path}',
+	'incomingRequest.more': {
+		one: '{count} more is waiting',
+		other: '{count} more are waiting',
+	},
+	'incomingRequest.waiting': 'Waiting for your answer',
 	'incomingRequest.declined': 'Declined',
 	'incomingRequest.declinedNote':
 		'You declined {title}. {name} is told in a few seconds.',
@@ -311,6 +316,13 @@ export const en = {
 	'history.stopBody':
 		'It stops now. What’s already saved stays. To finish it, the rest has to be sent again.',
 	'history.stop': 'Stop',
+	'history.hide': 'Hide',
+	'history.receiving': 'Receiving from {name}',
+	'history.sending': 'Sending to {name}',
+	'history.received': 'Received from {name}',
+	'history.connecting': 'Connecting to get what’s waiting for you…',
+	'history.nothingCame':
+		'Nothing arrived yet. It comes by itself once their device is online too.',
 	'history.keepGoing': 'Keep going',
 	'history.loadFailed': "Couldn't load history",
 	'history.empty.title': 'Nothing sent or received yet',
@@ -693,8 +705,10 @@ export const en = {
 	'settingsScreen.hapticsHint':
 		'A buzz when a transfer finishes, fails or is turned down, and when something arrives.',
 	'settingsScreen.wakeByPush': 'Wake by push',
-	'settingsScreen.wakeByPushHint':
-		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files. Off: Waft keeps a “ready to receive” notification instead.',
+	'settingsScreen.wakeByPushOn':
+		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files.',
+	'settingsScreen.wakeByPushOff':
+		'Google isn’t used to wake Waft. It keeps a “ready to receive” notification instead.',
 	'settingsScreen.saveTo': 'Save received files to',
 	'settingsScreen.saveToOther': 'Other folder…',
 	'settingsScreen.permissions': 'Permissions',
@@ -753,7 +767,8 @@ export const en = {
 	'appAccess.mayFetch': 'Fetch from here',
 	'appAccess.folder': 'Save to',
 	'appAccess.askFirst': 'Ask me each time',
-	'appAccess.askFirstHint': 'Off: its files are saved without asking.',
+	'appAccess.askFirstOn': 'Nothing is saved until you accept.',
+	'appAccess.askFirstOff': 'Its files are saved without asking.',
 	'appAccess.lasts': 'Works for',
 	'appAccess.lastsOnce': 'One time, within a day',
 	'appAccess.lastsMonth': '30 days',
