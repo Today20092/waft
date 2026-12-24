@@ -8,7 +8,7 @@
 	},
 	"scripts": {
 		"dev": "wrangler dev",
-		"check": "tsc --noEmit",
+		"check": "tsrs --noEmit",
 		"test": "node --test src/*.test.ts",
 		"migrate": "wrangler d1 migrations apply waft-api --remote",
 		"deploy": "wrangler deploy"
@@ -16,7 +16,7 @@
 	"devDependencies": {
 		"@cloudflare/workers-types": "^5.20261201.1",
 		"@types/node": "^22.20.7",
-		"typescript": "^6.0.3",
+		"tsrs": "^7.1.0",
 		"wrangler": "4.170.0"
 	}
 }
