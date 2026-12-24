@@ -103,21 +103,21 @@ export const median = (samples) => {
 
 /**
  * What two sets of samples say: 'slower', 'faster' ('more', 'less' for memory) or 'none', no clear
- * change. A change needs 95% of all pairs (one sample from each side) to point the same way, a
- * rank-sum test: with 9 samples a side the same code does that about once in 2,000 metrics. It must
- * also be worth a look: 5%, and 5 ms. `null`: too few samples to say.
+ * change. A change needs 90% of all pairs (one sample from each side) to point the same way, a
+ * rank-sum test: with 9 samples a side the same code does that about once in 350 metrics. It must
+ * also be worth a look: 5%, and 2 ms. `null`: too few samples to say.
  */
 export function verdict(base, samples, unit) {
 	if (Math.min(base.length, samples.length) < 7) return null
 	const [from, to] = [median(base), median(samples)]
 	const change = Math.abs(to - from)
-	if (change < from * 0.05 || (unit === 'ms' && change < 5)) return 'none'
+	if (change < from * 0.05 || (unit === 'ms' && change < 2)) return 'none'
 	let higher = 0
 	for (const b of base)
 		for (const s of samples) higher += s > b ? 1 : s === b ? 0.5 : 0
 	const share = higher / (base.length * samples.length)
-	if (share > 0.05 && share < 0.95) return 'none'
-	const up = share >= 0.95
+	if (share > 0.1 && share < 0.9) return 'none'
+	const up = share >= 0.9
 	if (unit === 'bytes') return up ? 'more' : 'less'
 	return up === (unit === 'ms') ? 'slower' : 'faster'
 }

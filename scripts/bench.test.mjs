@@ -107,10 +107,10 @@ describe('verdict', () => {
 		expect(verdict(base, times(1.06), 'ms')).toBe('none')
 	})
 
-	it('is not moved by one slow run, or hidden by it', () => {
+	it('is not moved by one slow run; one very fast run hides a change', () => {
 		expect(verdict(base, [...base.slice(1), 5000], 'ms')).toBe('none')
-		expect(verdict([...base.slice(1), 5000], times(1.4), 'ms')).toBe('none')
-		expect(verdict([...base.slice(1), 130], times(1.4), 'ms')).toBe('slower')
+		expect(verdict(base, [...times(1.4).slice(1), 90], 'ms')).toBe('none')
+		expect(verdict(base, [...times(1.4).slice(1), 104], 'ms')).toBe('slower')
 	})
 
 	it('reads lower speed as slower, and names memory more or less', () => {

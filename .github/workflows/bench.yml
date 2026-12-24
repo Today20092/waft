@@ -51,7 +51,7 @@ jobs:
             const marker = '<!-- waft-bench -->'
             const body = `${marker}\n### Bench\n\n${fs.readFileSync('bench.md', 'utf8')}\n` +
               'Timings are medians of 9 runs a side, taken in turns (lowest to highest in brackets). ' +
-              'Slower or faster means that at least 95% of the pairs of runs agree. Only connection and message counts fail in CI; sizes and timings never do.'
+              'Slower or faster means that at least 90% of the pairs of runs agree. Only connection and message counts fail in CI; sizes and timings never do.'
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: context.issue.number, per_page: 100,
             })

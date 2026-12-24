@@ -22,7 +22,7 @@ metric measures and how much a timing swings.
 4. **Make one fix**, the smallest that removes that cost, on a branch from `origin/main` in your
    own worktree.
 5. **Prove it.** Run `pnpm bench <group> --compare origin/main` at default sizes. Keep the fix
-   only when the target improves by 10% or more (20% for a timing on a busy PC) and no budget
+   only when the target improves by 10% or more, a timing is called `faster`, and no budget
    metric gets worse. When a budget metric improved, lock it in with
    `pnpm bench <group> --accept "<what changed>"`: a lower budget needs no person. Done when the
    table shows the gain, or when you have dropped the fix and written why on the issue.

@@ -19,7 +19,8 @@ better. One command does it all: `pnpm bench` (`scripts/bench.mjs`; its header l
 | Keep growth that is worth its cost                      | `pnpm bench <group> --accept "<reason>"`, commit the budget                           |
 
 Every PR also gets a **Bench** comment (`.github/workflows/bench.yml`): web, counts and net,
-measured on the PR and on its base, side by side.
+measured on the PR and on its base, side by side. A PR that leaves the core as it is gets no
+timings: they could only show noise.
 
 ## What is measured
 
@@ -35,8 +36,8 @@ measured on the PR and on its base, side by side.
 | `start`   | cold start to a working core (web, in Chromium); to a loaded page (desktop)                                                       | trend  | none: run it locally |
 
 A **size** or **budget** metric has a ceiling in `bench/budgets.json`: 10% over its baseline for sizes, the
-baseline itself for counts. A **trend** metric never fails; it is a median, compared with the base
-commit.
+baseline itself for counts. A **trend** metric never fails; it is a median. `--compare` says whether
+it changed, as [below](#did-a-timing-change).
 
 ## Budgets
 
@@ -58,16 +59,29 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
 - The optimiser is a scheduled agent that follows `.claude/skills/waft-optimise/SKILL.md`: one
   measured fix per PR, at most 2 a week, auto-merge on.
 
+## Did a timing change?
+
+`--compare` builds both commits, then runs them in turns, 9 times each (`BENCH_RUNS`), so a slow
+minute on the machine hits both. It calls a timing **slower** or **faster** only when at least 90%
+of all pairs of runs, one from each side, agree, and the medians are 5% and 2 ms apart
+(`verdict` in `scripts/bench.mjs`). Anything else is **no clear change**, whatever the medians say.
+
+- "No clear change" doesn't prove that nothing changed: a small change, or one in a metric that
+  swings a lot (discovery), stays hidden. For those, raise `BENCH_RUNS` on an idle PC.
+- When no file the timings are built from differs, `net` and `wan` are skipped. `--same-code` runs
+  them anyway, to see how much this machine swings.
+
+PROOF
 ## Reading a timing
 
 - `net` runs two Cores in one process on one host, in the `perf` profile (release speed, quick
   link). It shows what the code costs, not what a real network adds. Each sample is a fresh pair
-  of devices; the value is the median of `BENCH_RUNS` (default 3).
-- `net.big_send` and `net.many_files` are also split into three parts, which add up to the
+  of devices; the value is the median of `BENCH_RUNS` (default 3, or 9 a side with `--compare`).
+- `net.big_send` and `net.many_files` are also split into four parts, which add up to the
   total: `.import.ms` (before the offer: the sender lists the files, and reads and hashes them
   only for a link, a code or LocalSend), `.wire.ms` (the offer, the answer
-  and the bytes, until the receiver has them all) and `.save.ms` (the receiver moves the files
-  into its folder and finishes). A slow `.import` or `.save` is the disk or antivirus; a slow
+  and the bytes, until the receiver has them all), `.save.ms` (the receiver moves the files
+  into its folder and finishes) and `.confirm.ms` (the sender hears so and finishes too). A slow `.import` or `.save` is the disk or antivirus; a slow
   `.wire` is the protocol.
 - `net.reconnect.ms` is one device restarting until a tiny send to its contact completes. Like
   discovery, it finds the contact over mDNS, so where multicast doesn't reach it is missing.
@@ -93,7 +107,6 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   sends at most 1 MiB, since 1% loss holds it near 0.8 MiB/s (0.14 before BBR, #418). A 32 MiB
   send is mostly the climb out of slow start, so it understates the windows' gain on a long send. On Windows the bench sets 1 ms
   timers (`timeBeginPeriod`); the default 15.6 ms tick would add up to that to each delay.
-- On a shared CI runner a change under about 20% is noise. On one PC, idle, about 10%.
 - Compare numbers from one machine only. On 2026-12-07 CI's Linux runner sent 256 MiB at 308 MiB/s
   and 10,000 files in 2.5 s; the owner's Windows PC took 80 MiB/s and 21 s for the same code.
   That gap is itself worth chasing (file system or antivirus cost on Windows).
