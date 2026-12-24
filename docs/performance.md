@@ -71,6 +71,19 @@ of all pairs of runs, one from each side, agree, and the medians are 5% and 2 ms
 - When no file the timings are built from differs, `net` and `wan` are skipped. `--same-code` runs
   them anyway, to see how much this machine swings.
 
+Checked on CI's runners on 2026-12-24 (#774). The rule before it read a change over 20%, on medians
+of 3 runs, as real:
+
+| Compared                                        | Rule before        | This rule   |
+| ----------------------------------------------- | ------------------ | ----------- |
+| The same code, in 88 old Bench comments         | 65 raised an alarm |             |
+| The same code, 10 new comparisons               | 10 raised an alarm | none did    |
+| 100 ms added to the end of a receive, 3 of them |                    | 3 caught it |
+
+By resampling those runs, it catches a big send that is 15% slower in about 9 of 10 comparisons.
+`net.reconnect.ms` and `net.many_files.ms` can hide even a 50% change: read the parts of
+`net.many_files` instead.
+
 ## Reading a timing
 
 - `net` runs two Cores in one process on one host, in the `perf` profile (release speed, quick
