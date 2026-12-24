@@ -71,7 +71,6 @@ of all pairs of runs, one from each side, agree, and the medians are 5% and 2 ms
 - When no file the timings are built from differs, `net` and `wan` are skipped. `--same-code` runs
   them anyway, to see how much this machine swings.
 
-PROOF
 ## Reading a timing
 
 - `net` runs two Cores in one process on one host, in the `perf` profile (release speed, quick
