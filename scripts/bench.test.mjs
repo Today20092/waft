@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { accept, compare, failures, median, nearBudget } from './bench.mjs'
+import {
+	accept,
+	compare,
+	failures,
+	median,
+	nearBudget,
+	summary,
+	table,
+	verdict,
+} from './bench.mjs'
 import { regressions } from './bench-nightly.mjs'
 
 const budgets = {
@@ -85,6 +94,66 @@ describe('timings', () => {
 	it('take the median, so one slow run does not move them', () => {
 		expect(median([30, 10, 900])).toBe(30)
 		expect(median([10, 20, 30, 40])).toBe(25)
+	})
+})
+
+describe('verdict', () => {
+	const base = [100, 104, 98, 101, 110, 97, 102, 99, 103]
+	const times = (f) => base.map((v) => v * f)
+
+	it('calls a change only when nearly all runs agree on it', () => {
+		expect(verdict(base, times(1.25), 'ms')).toBe('slower')
+		expect(verdict(base, times(0.75), 'ms')).toBe('faster')
+		expect(verdict(base, times(1.06), 'ms')).toBe('none')
+	})
+
+	it('is not moved by one slow run, or hidden by it', () => {
+		expect(verdict(base, [...base.slice(1), 5000], 'ms')).toBe('none')
+		expect(verdict([...base.slice(1), 5000], times(1.4), 'ms')).toBe('none')
+		expect(verdict([...base.slice(1), 130], times(1.4), 'ms')).toBe('slower')
+	})
+
+	it('reads lower speed as slower, and names memory more or less', () => {
+		expect(verdict(base, times(0.75), 'MiB/s')).toBe('slower')
+		expect(verdict(base, times(1.25), 'bytes')).toBe('more')
+	})
+
+	it('passes over a millisecond, and too few runs', () => {
+		expect(verdict(Array(9).fill(5), Array(9).fill(6), 'ms')).toBe('none')
+		expect(verdict([1, 2, 3], [100, 200, 300], 'ms')).toBeNull()
+	})
+})
+
+describe('the PR comment', () => {
+	const row = (verdict) => ({
+		metric: 'net.discovery.ms',
+		unit: 'ms',
+		value: 33,
+		samples: [20, 33, 60],
+		base: 22,
+		base_samples: [19, 22, 70],
+		vs_base_pct: 49,
+		budget: null,
+		verdict,
+	})
+
+	it('shows no percentage that the runs do not back', () => {
+		const text =
+			summary([row('none')], true, false) + table([row('none')], 'main')
+		expect(text).toContain('no clear change')
+		expect(text).toContain('22 ms (19 ms to 70 ms)')
+		expect(text).not.toContain('%')
+	})
+
+	it('names a clear change first', () => {
+		expect(summary([row('slower')], true, false)).toContain(
+			'`net.discovery.ms` +49% slower'
+		)
+	})
+
+	it('says when the core did not change', () => {
+		expect(summary([], true, true)).toContain('not run')
+		expect(summary([], false, false)).toBe('')
 	})
 })
 
