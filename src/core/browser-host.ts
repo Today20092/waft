@@ -2,7 +2,6 @@
 // in crates/waft-web): decrypted secrets, a way to store them, notifications and
 // a wake lock while transfers run, and the browser's files to send and save.
 
-import { notificationText } from '@/i18n/notification'
 import { type BrowserFolder, browserFile } from '@/lib/browser-files'
 import {
 	type BrowserSink,
@@ -12,11 +11,19 @@ import {
 import { request } from '@/lib/idb'
 import type { Notification as CoreNotification } from './bindings'
 
+/**
+ * What the core says to show for a notification: its words, which open notice
+ * it shows, replaces or closes (`tag`), and where a click leads (`tap`:
+ * `people`, `details:<transfer>` for a History row, or a question's prompt).
+ * From `notify/wording.rs` in the core, as the desktop and Android shell gets it.
+ */
+export type Notice = { tag: string; tap: string; title: string; body: string }
+
 /** The object `WaftCore.start` receives. */
 export type BrowserHost = {
 	secrets: Record<string, Uint8Array>
 	storeSecret(name: string, secret: Uint8Array): void
-	notify(notification: CoreNotification): void
+	notify(notification: CoreNotification, notice: Notice): void
 	keepAlive(active: boolean): void
 	/** A picked or dropped `File` or folder, by the handle in `ItemSource::Browser`. */
 	openFile(handle: number): File | BrowserFolder | undefined
@@ -120,38 +127,6 @@ function createWakeLock() {
 	}
 }
 
-/** Which open notice `note` shows, replaces or closes: one per transfer (or
- * batch of finished ones) and per pair request. */
-function noticeTag(note: Exclude<CoreNotification, { key: 'clear' }>): string {
-	switch (note.key) {
-		case 'myDeviceRequest':
-		case 'myDeviceClosed':
-			return `device:${note.id}`
-		case 'pairRequest':
-		case 'pairClosed':
-			return `pair:${note.id}`
-		case 'received':
-		case 'sent':
-			return `transfer:${note.alert}`
-		default:
-			return `transfer:${note.id}`
-	}
-}
-
-/** The finished transfer whose History row a click on `note` opens. A
- * question needs none: its sheet waits on every screen. */
-function finishedTransfer(note: CoreNotification): string | null {
-	switch (note.key) {
-		case 'received':
-		case 'sent':
-		case 'sendEnded':
-		case 'transferFailed':
-			return note.id
-		default:
-			return null
-	}
-}
-
 /**
  * Secrets that last only while the page is open, like `MemoryStorage` in
  * crates/waft-web: a private window that blocks IndexedDB still receives links,
@@ -243,13 +218,12 @@ export async function createBrowserHost(
 				if (name === DEVICE_KEY) tellDeviceKeyNotSaved()
 			})
 		},
-		notify(note) {
+		notify(note, { tag, tap, title, body }) {
 			if (note.key === 'clear') {
 				for (const notice of shown.values()) notice.close()
 				shown.clear()
 				return
 			}
-			const tag = noticeTag(note)
 			if (
 				note.key === 'offerClosed' ||
 				note.key === 'pairClosed' ||
@@ -262,9 +236,6 @@ export async function createBrowserHost(
 			// Refused, or no such API: the page says it all the same.
 			if (!('Notification' in window) || Notification.permission !== 'granted')
 				return
-			const text = notificationText(note)
-			if (!text) return
-			const { title, body } = text
 			let notice: Notification
 			try {
 				// The same tag replaces a notice in place.
@@ -273,11 +244,12 @@ export async function createBrowserHost(
 				// Chrome on Android has the API but lets only a service worker use it.
 				return
 			}
-			const finished = finishedTransfer(note)
+			// A question needs no link: its sheet waits on every screen.
 			notice.onclick = () => {
 				window.focus()
-				if (note.key === 'myDeviceRequest') openLink?.('waft://people')
-				if (finished) openLink?.(`waft://history#${finished}`)
+				if (tap === 'people') openLink?.('waft://people')
+				if (tap.startsWith('details:'))
+					openLink?.(`waft://history#${tap.slice('details:'.length)}`)
 			}
 			shown.set(tag, notice)
 			notice.onclose = () => {

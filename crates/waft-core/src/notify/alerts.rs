@@ -1,10 +1,10 @@
 //! Which notifications are up, and what to show or take away next. Pure: the
 //! loop in `notify` reads the core's state and hands the result to the platform.
 
+use super::Notification;
 use super::summary::ContentSummary;
 use crate::ContactId;
 use crate::pairing::PairRequestId;
-use crate::platform::Notification;
 use crate::transfer::{Direction, QuestionId, TransferId};
 
 /// What a question's notification is filed under: one each, replaced in place.

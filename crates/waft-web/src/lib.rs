@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use waft_core::{
     BoxFuture, ContactId, ContactKind, Core, CoreError, CoreEvent, DeviceKind, Discoverability,
     FileSink, ItemData, ItemSource, NewAppToken, Notification, Offer, OutboxId, PairRequestId,
-    Platform, ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId,
+    Platform, ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId, wording,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -105,8 +105,24 @@ impl Platform for BrowserPlatform {
     }
 
     fn notify(&self, notification: Notification) {
-        if let Ok(value) = to_js(&notification) {
-            call_host("notify", &[value]);
+        /// What the page shows for it (`Notice` in `src/core/browser-host.ts`).
+        #[derive(Serialize)]
+        struct Notice {
+            tag: String,
+            tap: String,
+            title: String,
+            body: String,
+        }
+        let (tag, tap) = wording::destination(&notification);
+        let (title, body) = wording::text(&notification);
+        let notice = Notice {
+            tag,
+            tap,
+            title,
+            body,
+        };
+        if let (Ok(note), Ok(notice)) = (to_js(&notification), to_js(&notice)) {
+            call_host("notify", &[note, notice]);
         }
     }
 

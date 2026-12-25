@@ -14,10 +14,11 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
+use waft_core::wording::error_text;
 use waft_core::{Contact, ContactKind, Core, HistoryEntry, ItemSource, Recipient, SendItem};
 
 use crate::clipboard::{self, Copied, Refusal};
-use crate::notification_text::{clipboard_refusal, error_text};
+use crate::notification_text::clipboard_refusal;
 
 const USAGE: &str = "\
 Send files, text or the clipboard with Waft.

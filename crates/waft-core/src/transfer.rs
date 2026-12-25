@@ -2967,7 +2967,7 @@ mod tests {
         fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
             Ok(())
         }
-        fn notify(&self, _: crate::platform::Notification) {}
+        fn notify(&self, _: crate::notify::Notification) {}
         fn keep_alive(&self, _: bool) {}
     }
 
@@ -2990,7 +2990,7 @@ mod tests {
         fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
             Ok(())
         }
-        fn notify(&self, _: crate::platform::Notification) {}
+        fn notify(&self, _: crate::notify::Notification) {}
         fn keep_alive(&self, on: bool) {
             if !on {
                 *lock(&self.recorded) = Some(self.history.get(&self.id).is_some());

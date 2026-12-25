@@ -16,8 +16,8 @@ use super::{Content, Delivery, Recipient, RecipientResult, SendItem, TransferId}
 use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::history::HistoryEntry;
+use crate::notify::Notification;
 use crate::outbox::OutboxId;
-use crate::platform::Notification;
 
 /// Where a send's further attempts stand, in its History row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

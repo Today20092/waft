@@ -52,14 +52,15 @@ pub use held::{HeldFor, HeldSend, Holding};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
-pub use notify::{ContentKind, ContentSummary, RunningSummary, TransferPeer};
+pub use notify::{
+    ContentKind, ContentSummary, Notification, RunningSummary, SendAction, TransferPeer, wording,
+};
 pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeStage};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
 pub use platform::{
-    BoxFuture, DeviceKind, Existing, FileSink, ItemData, MemoryStorage, Notification, Platform,
-    SendAction, Storage,
+    BoxFuture, DeviceKind, Existing, FileSink, ItemData, MemoryStorage, Platform, Storage,
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{

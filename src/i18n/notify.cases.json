@@ -1,0 +1,882 @@
+[
+	[
+		{
+			"key": "offerDeclined",
+			"id": "t",
+			"question": ""
+		},
+		"Declined",
+		"The sender is told in a few seconds."
+	],
+	[
+		{
+			"key": "pairRequest",
+			"id": "p",
+			"name": "{name} {count}"
+		},
+		"Pair request",
+		"{name} {count} wants to pair with this device"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "myDevice",
+				"name": "Laptop"
+			},
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Laptop wants to send you 3 items",
+		"12 MB"
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": {
+				"kind": "myDevice",
+				"name": "Laptop"
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"alreadyHere": false
+		},
+		"Photo received from Laptop",
+		"IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "sendEnded",
+			"id": "t",
+			"to": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1,
+				"names": []
+			},
+			"results": [
+				{
+					"delivery": "declined",
+					"items": null
+				}
+			],
+			"action": null
+		},
+		"Declined",
+		"3 videos to Sara"
+	],
+	[
+		{
+			"key": "receiveConflict",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"names": ["a", "b", "c", "d"]
+		},
+		"Sara is sending you 3 videos, and some names are already taken",
+		"a, b and 2 more. The receive waits until you choose."
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "notFound",
+				"what": "why"
+			},
+			"peer": null,
+			"sending": false,
+			"action": null
+		},
+		"Transfer failed",
+		"The why no longer exists."
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Sara wants to send you a photo",
+		"IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"alreadyHere": false
+		},
+		"3 videos received from Sara",
+		"a.mp4, b.mp4 and 1 more · 1.2 GB"
+	],
+	[
+		{
+			"key": "sendEnded",
+			"id": "t",
+			"to": null,
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1,
+				"names": []
+			},
+			"results": [
+				{
+					"delivery": "declined",
+					"items": null
+				},
+				{
+					"delivery": "delivered",
+					"items": null
+				}
+			],
+			"action": null
+		},
+		"1 of 2 delivered",
+		"1 declined · 3 videos"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "filesGone"
+			},
+			"peer": null,
+			"sending": true,
+			"action": "sendAgain"
+		},
+		"Couldn't send",
+		"These files are gone. Pick them again?"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "invalidInput",
+				"reason": "why"
+			},
+			"peer": null,
+			"sending": false,
+			"action": null
+		},
+		"Transfer failed",
+		"Why"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "stranger",
+				"name": "{what} 8"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Someone not in your contacts wants to send you 3 videos",
+		"{what} 8 (not in your contacts) · a.mp4, b.mp4 and 1 more · 1.2 GB"
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": {
+				"kind": "stranger",
+				"name": "Pixel 8"
+			},
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			},
+			"alreadyHere": false
+		},
+		"3 items received from someone not in your contacts",
+		"Pixel 8 (not in your contacts) · 12 MB"
+	],
+	[
+		{
+			"key": "receiveConflict",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "stranger",
+				"name": "Pixel 8"
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"names": ["a"]
+		},
+		"Someone not in your contacts is sending you a photo, and that name is already taken",
+		"Pixel 8 (not in your contacts) · a. The receive waits until you choose."
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "unimplemented",
+				"feature": "why"
+			},
+			"peer": null,
+			"sending": false,
+			"action": null
+		},
+		"Transfer failed",
+		"Why isn't available yet."
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "stranger",
+				"name": null
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Someone nearby wants to send you a photo",
+		"IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": {
+				"kind": "stranger",
+				"name": null
+			},
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			},
+			"alreadyHere": false
+		},
+		"3 items received from someone nearby",
+		"12 MB"
+	],
+	[
+		{
+			"key": "receiveConflict",
+			"id": "t",
+			"question": "",
+			"from": null,
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"names": ["{names}.txt"]
+		},
+		"You're receiving a photo, and that name is already taken",
+		"{names}.txt. The receive waits until you choose."
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "storage",
+				"reason": "why"
+			},
+			"peer": null,
+			"sending": false,
+			"action": null
+		},
+		"Transfer failed",
+		"Couldn't save: why"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"insteadOf": "{who}'s phone",
+			"dropFolder": null
+		},
+		"A send for {who}'s phone is waiting. Take it here instead?",
+		"Photo from Sara · IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": null,
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"alreadyHere": false
+		},
+		"Photo received",
+		"IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "busy"
+			},
+			"peer": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"sending": true,
+			"action": null
+		},
+		"Transfer to Sara failed",
+		"That device is busy with another transfer. Try again soon."
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "network",
+				"reason": "why"
+			},
+			"peer": null,
+			"sending": false,
+			"action": null
+		},
+		"Transfer failed",
+		"Network problem: why"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "",
+			"from": {
+				"kind": "stranger",
+				"name": "Pixel 8"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"insteadOf": null,
+			"dropFolder": "{what}"
+		},
+		"Someone not in your contacts wants to keep sending you files",
+		"Pixel 8 (not in your contacts) · 3 videos from {what}. Open Waft to choose: accepting lets its later files arrive without asking."
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": {
+				"kind": "myDevice",
+				"name": "Laptop"
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"alreadyHere": true
+		},
+		"Already on this device: a photo from Laptop",
+		"IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "busy"
+			},
+			"peer": {
+				"kind": "myDevice",
+				"name": "Laptop"
+			},
+			"sending": false,
+			"action": null
+		},
+		"Transfer from Laptop failed",
+		"That device is busy with another transfer. Try again soon."
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "platform",
+				"reason": "why"
+			},
+			"peer": null,
+			"sending": false,
+			"action": null
+		},
+		"Transfer failed",
+		"Device problem: why"
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": null,
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"alreadyHere": true
+		},
+		"Already on this device: 3 videos",
+		"a.mp4, b.mp4 and 1 more · 1.2 GB"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "busy"
+			},
+			"peer": {
+				"kind": "stranger",
+				"name": "Pixel 8"
+			},
+			"sending": false,
+			"action": null
+		},
+		"Transfer from someone not in your contacts failed",
+		"Pixel 8 (not in your contacts) · That device is busy with another transfer. Try again soon."
+	],
+	[
+		{
+			"key": "sent",
+			"id": "t",
+			"alert": "t",
+			"to": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			}
+		},
+		"3 videos sent to Sara",
+		"a.mp4, b.mp4 and 1 more · 1.2 GB"
+	],
+	[
+		{
+			"key": "sent",
+			"id": "t",
+			"alert": "t",
+			"to": {
+				"kind": "stranger",
+				"name": "Pixel 8"
+			},
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			}
+		},
+		"3 items sent to someone not in your contacts",
+		"Pixel 8 (not in your contacts) · 12 MB"
+	],
+	[
+		{
+			"key": "sent",
+			"id": "t",
+			"alert": "t",
+			"to": null,
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			}
+		},
+		"3 items sent",
+		"12 MB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "myDevice",
+				"name": "Laptop"
+			},
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Laptop wants to send you 3 items",
+		"12 MB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Sara wants to send you a photo",
+		"IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "stranger",
+				"name": "{what} 8"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Someone not in your contacts wants to send you 3 videos",
+		"{what} 8 (not in your contacts) · a.mp4, b.mp4 and 1 more · 1.2 GB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "stranger",
+				"name": null
+			},
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Someone nearby wants to send you 3 items",
+		"12 MB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"insteadOf": "Phone",
+			"dropFolder": null
+		},
+		"A send for Phone is waiting. Take it here instead?",
+		"Photo from Sara · IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "contact",
+				"name": "Sara"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"insteadOf": null,
+			"dropFolder": "Scans"
+		},
+		"Sara wants to keep sending you files",
+		"3 videos from Scans. Open Waft to choose: accepting lets its later files arrive without asking."
+	],
+	[
+		{
+			"key": "receiveConflict",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "stranger",
+				"name": "{what} 8"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"names": ["a", "b", "c"]
+		},
+		"Someone not in your contacts is sending you 3 videos, and some names are already taken",
+		"{what} 8 (not in your contacts) · a, b and 1 more. The receive waits until you choose."
+	],
+	[
+		{
+			"key": "receiveConflict",
+			"id": "t",
+			"question": "q",
+			"from": null,
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			},
+			"names": ["{names}"]
+		},
+		"You're receiving a photo, and that name is already taken",
+		"{names}. The receive waits until you choose."
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": null,
+			"content": {
+				"kind": "mixed",
+				"count": 3,
+				"size": 12582912,
+				"names": []
+			},
+			"alreadyHere": false
+		},
+		"3 items received",
+		"12 MB"
+	],
+	[
+		{
+			"key": "sent",
+			"id": "t",
+			"alert": "t",
+			"to": null,
+			"content": {
+				"kind": "photo",
+				"count": 1,
+				"size": 3355443,
+				"names": ["IMG_2041.jpg"]
+			}
+		},
+		"Photo sent",
+		"IMG_2041.jpg · 3.2 MB"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "busy"
+			},
+			"peer": {
+				"kind": "stranger",
+				"name": "{what} 8"
+			},
+			"sending": true,
+			"action": "sendAgain"
+		},
+		"Transfer to someone not in your contacts failed",
+		"{what} 8 (not in your contacts) · That device is busy with another transfer. Try again soon."
+	],
+	[
+		{
+			"key": "sendEnded",
+			"id": "t",
+			"to": null,
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"results": [
+				{
+					"delivery": "delivered",
+					"items": null
+				},
+				{
+					"delivery": "declined",
+					"items": null
+				}
+			],
+			"action": null
+		},
+		"1 of 2 delivered",
+		"1 declined · 3 videos"
+	],
+	[
+		{
+			"key": "sending",
+			"id": "t",
+			"to": {
+				"kind": "myDevice",
+				"name": "Pixel 8"
+			},
+			"content": {
+				"kind": "video",
+				"count": 3,
+				"size": 1288490189,
+				"names": ["a.mp4", "b.mp4"]
+			},
+			"queued": true,
+			"byApp": true
+		},
+		"Sending 3 videos to Pixel 8",
+		"Asked for by another app · Waits until that device is online · a.mp4, b.mp4 and 1 more · 1.2 GB"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": {
+				"kind": "invalidInput",
+				"reason": ""
+			},
+			"peer": {
+				"kind": "stranger",
+				"name": "Pixel 8"
+			},
+			"sending": false,
+			"action": null
+		},
+		"Transfer from someone not in your contacts failed",
+		"Pixel 8 (not in your contacts)"
+	]
+]

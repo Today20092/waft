@@ -4,13 +4,16 @@
 
 mod alerts;
 mod inbox;
+mod notification;
 mod summary;
+pub mod wording;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use alerts::{Alerts, Batches, Key, Place, Question};
 pub(crate) use inbox::{Inbox, Input, Reader};
+pub use notification::{Notification, SendAction};
 use summary::summarize;
 pub(crate) use summary::summary_of;
 pub use summary::{ContentKind, ContentSummary, TransferPeer};
@@ -20,7 +23,7 @@ use crate::error::CoreError;
 use crate::event::CoreEvent;
 use crate::history::HistoryEntry;
 use crate::outbox::OutboxState;
-use crate::platform::{Notification, SendAction, Storage, load_json, lock, save_json};
+use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
     Delivery, Direction, IncomingOffer, QuestionId, Recipient, RecipientResult, RecipientState,
     TransferChange, TransferEvent, TransferId, TransferOutcome,

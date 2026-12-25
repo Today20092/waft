@@ -2,7 +2,7 @@
 //! Both phone shells and the Mac carry the full action on the notification
 //! itself, so even after process death no lookup in an old action table is
 //! needed.
-use super::{Notification, buttons, notification_text};
+use super::{Notification, buttons, wording};
 
 #[derive(serde::Serialize)]
 pub(crate) struct Notice {
@@ -25,8 +25,8 @@ pub(crate) struct Button {
 
 pub(super) fn notice(note: &Notification) -> Notice {
     use Notification::*;
-    let (tag, tap) = super::destination(note);
-    let (title, body) = notification_text::text(note);
+    let (tag, tap) = wording::destination(note);
+    let (title, body) = wording::text(note);
     let actions = buttons(note)
         .into_iter()
         .flat_map(|(_, actions)| actions)

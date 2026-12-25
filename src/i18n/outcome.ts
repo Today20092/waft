@@ -30,8 +30,8 @@ export function partlySaved(
 
 /**
  * How a send stands, the headline first: `['2 of 3 delivered', '1 declined']`.
- * `outcome_parts` in `src-tauri/src/notification_text.rs` does the same for
- * notifications; `outcomes.cases.json` tests both.
+ * `outcome_parts` in `crates/waft-core/src/notify/wording.rs` does the same
+ * for notifications; `outcomes.cases.json` tests both.
  */
 export function outcomeParts(results: RecipientResult[]): string[] {
 	const items = results.length === 1 ? results[0].items : null

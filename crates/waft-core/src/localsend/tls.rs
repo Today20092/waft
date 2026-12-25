@@ -311,7 +311,7 @@ mod tests {
             crate::platform::lock(&self.0).insert(name.into(), secret.to_vec());
             Ok(())
         }
-        fn notify(&self, _: crate::platform::Notification) {}
+        fn notify(&self, _: crate::notify::Notification) {}
         fn keep_alive(&self, _: bool) {}
     }
 

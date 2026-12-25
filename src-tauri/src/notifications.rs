@@ -12,39 +12,11 @@ use tauri_plugin_notification::{ActionType, NotificationExt};
 mod mac;
 #[cfg(any(mobile, target_os = "macos", test))]
 pub(crate) mod mobile;
-use waft_core::{Core, Notification, QuestionAnswer, QuestionId, TransferId};
+use waft_core::{Core, Notification, QuestionAnswer, QuestionId, TransferId, wording};
 
 use crate::notification_text;
 #[cfg(desktop)]
 use waft_core::PairRequestId;
-
-/// The tag is stable across a batch. Every body tap targets the latest row.
-fn destination(note: &Notification) -> (String, String) {
-    use Notification::*;
-    match note {
-        Clear => (String::new(), String::new()),
-        PairRequest { id, .. } | PairClosed { id } => {
-            (format!("pair:{}", id.0), format!("prompt:pair:{}", id.0))
-        }
-        MyDeviceRequest { id, .. } | MyDeviceClosed { id } => {
-            (format!("device:{}", id.0), "people".into())
-        }
-        Received { alert, id, .. } | Sent { alert, id, .. } => {
-            (format!("transfer:{}", alert.0), format!("details:{}", id.0))
-        }
-        Sending { id, .. } | TransferFailed { id, .. } | SendEnded { id, .. } => {
-            (format!("transfer:{}", id.0), format!("details:{}", id.0))
-        }
-        IncomingOffer { id, .. } | OfferClosed { id } | OfferDeclined { id, .. } => (
-            format!("transfer:{}", id.0),
-            format!("prompt:offer:{}", id.0),
-        ),
-        ReceiveConflict { id, .. } => (
-            format!("transfer:{}", id.0),
-            format!("prompt:conflict:{}", id.0),
-        ),
-    }
-}
 
 /// One queued change per tag. A privacy reset supersedes *all* pending
 /// posts, including results already waiting behind a slow OS call.
@@ -58,7 +30,7 @@ impl Pending {
         if matches!(note, Notification::Clear) {
             *self = Self::default();
         }
-        let (tag, _) = destination(&note);
+        let (tag, _) = wording::destination(&note);
         if self.latest.insert(tag.clone(), note).is_none() {
             self.order.push_back(tag);
         }
@@ -526,12 +498,12 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         }
         _ => {}
     }
-    let (title, body) = notification_text::text(&note);
+    let (title, body) = wording::text(&note);
     let mut builder = notifications
         .builder()
         .title(title)
         .body(body)
-        .extra("waftTap", destination(&note).1);
+        .extra("waftTap", wording::destination(&note).1);
     match &note {
         Notification::IncomingOffer { id, .. }
         | Notification::OfferDeclined { id, .. }
@@ -598,7 +570,7 @@ mod tests {
     fn desktop_body_uses_the_displayed_row_and_question() {
         let id = |s: &str| TransferId(s.into());
         let body = |note| {
-            let (_, tap) = destination(&note);
+            let (_, tap) = wording::destination(&note);
             let done=serde_json::from_value(serde_json::json!({
                 "actionId":"default", "notification":{"id":notification_id("first"),"extra":{"waftTap":tap}}
             })).unwrap();
