@@ -89,11 +89,15 @@ pub(crate) fn hold_limit(now: u64) -> u64 {
 
 /// The most sends a holder keeps at once, however small (#483).
 #[cfg(not(target_family = "wasm"))]
-const MAX_HELD: usize = 500;
+const MAX_HELD: u64 = 500;
 /// What each held send costs beside its files, against the storage limit: its
 /// record and listing, so empty sends can't pile up for free (#483).
 #[cfg(not(target_family = "wasm"))]
 pub(crate) const OVERHEAD: u64 = 64 << 10;
+/// One contact's sends take at most this part (a half) of a holder's space
+/// and count, so there is room left for others (#726).
+#[cfg(not(target_family = "wasm"))]
+const CONTACT_SHARE: u64 = 2;
 /// The most other holders a sender may name for one send.
 const MAX_COPIES: usize = 8;
 
@@ -208,6 +212,9 @@ pub(crate) struct HandOff {
     pub standby: bool,
     pub relay: Option<String>,
     pub push: Option<String>,
+    /// The devices of the contact it is from, which share one
+    /// [`CONTACT_SHARE`]; `None` from one of my own devices.
+    pub contact: Option<Vec<String>>,
 }
 
 pub(crate) struct HeldStore {
@@ -611,10 +618,19 @@ impl HeldStore {
         let cost = |size: u64, header: Option<&crate::seal::Sealed>| {
             size.saturating_add(OVERHEAD + header.map_or(0, crate::seal::Sealed::len))
         };
-        let used: u64 = (items.iter())
-            .map(|r| cost(r.send.size, r.header.as_ref()))
-            .sum();
-        if items.len() >= MAX_HELD || used.saturating_add(cost(size, header.as_ref())) > limit {
+        let new = cost(size, header.as_ref());
+        // Whether the sends `of` picks leave no room in 1/`share` of the space.
+        let full = |share: u64, of: &dyn Fn(&HeldSend) -> bool| {
+            let costs: Vec<u64> = (items.iter().filter(|r| of(&r.send)))
+                .map(|r| cost(r.send.size, r.header.as_ref()))
+                .collect();
+            costs.len() as u64 >= MAX_HELD / share
+                || costs.iter().sum::<u64>().saturating_add(new) > limit / share
+        };
+        let contact = incoming.as_ref().and_then(|h| h.contact.as_ref());
+        if full(1, &|_| true)
+            || contact.is_some_and(|c| full(CONTACT_SHARE, &|h| c.contains(&h.from_device)))
+        {
             return Err(CoreError::invalid("Desktop is full"));
         }
         // Untrusted: few, so a delivery dials no crowd.
@@ -988,6 +1004,7 @@ mod tests {
                 standby: false,
                 relay: None,
                 push: None,
+                contact: None,
             }),
         )
         .unwrap();
@@ -1019,6 +1036,52 @@ mod tests {
         assert!(admit(&s, "c", "laptop", 4 * GB).is_err());
         admit(&s, "c", "laptop", 4 * GB - 2 * OVERHEAD).unwrap();
         assert_eq!(s.used(), 10 * GB - 2 * OVERHEAD);
+    }
+
+    /// One contact fills half of it at most, however many devices they send
+    /// from, so others' sends and my own still fit (#726).
+    #[tokio::test]
+    async fn one_contact_leaves_room_for_others() {
+        fn admit(s: &HeldStore, id: &str, from: &str, contact: &[&str], size: u64) -> bool {
+            let contact = (!contact.is_empty())
+                .then(|| contact.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+            s.admit_record(
+                id.into(),
+                from.into(),
+                "laptop".into(),
+                size,
+                HeldFor::Contacts,
+                7,
+                10 * GB,
+                None,
+                Vec::new(),
+                Some(HandOff {
+                    expires_at_ms: None,
+                    files: Files::new(),
+                    standby: false,
+                    relay: None,
+                    push: None,
+                    contact,
+                }),
+            )
+            .is_ok()
+        }
+        let (s, _) = store();
+        let sam = &["sam-phone", "sam-pc"];
+        assert!(!admit(&s, "a", "sam-phone", sam, 5 * GB));
+        assert!(admit(&s, "a", "sam-phone", sam, 4 * GB));
+        assert!(!admit(&s, "b", "sam-pc", sam, GB));
+        assert!(admit(&s, "c", "kim", &["kim"], 3 * GB));
+        // My own device: only the whole limit.
+        assert!(!admit(&s, "d", "mine", &[], 3 * GB));
+        assert!(admit(&s, "d", "mine", &[], 2 * GB));
+
+        let (s, _) = store();
+        for i in 0..MAX_HELD / CONTACT_SHARE {
+            assert!(admit(&s, &i.to_string(), "sam-pc", sam, 0));
+        }
+        assert!(!admit(&s, "one more", "sam-phone", sam, 0));
+        assert!(admit(&s, "one more", "kim", &["kim"], 0));
     }
 
     /// Empty sends still count against the limit, and against a cap on how
@@ -1195,6 +1258,7 @@ mod tests {
                 standby: false,
                 relay: None,
                 push: None,
+                contact: None,
             }),
         )
         .unwrap();

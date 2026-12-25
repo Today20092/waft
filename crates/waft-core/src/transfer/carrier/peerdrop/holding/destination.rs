@@ -43,6 +43,14 @@ pub(super) fn keeping(
     let settings = inner.settings.get();
     let from = msg.header.sender().to_string();
     let (root, target) = (&msg.id, &msg.target);
+    // A person's devices count as one, or each would bring its own share.
+    let contact = (!inner.group.is_member(&from)).then(|| {
+        let known = inner.contacts.get(&crate::ContactId(from.clone()));
+        let others = known.map(|c| inner.person_devices(&c)).unwrap_or_default();
+        std::iter::once(from.clone())
+            .chain(others.into_iter().map(|d| d.id.0))
+            .collect()
+    });
     held.admit_record(
         root.clone(),
         from.clone(),
@@ -62,6 +70,7 @@ pub(super) fn keeping(
                 .then_some(msg.push)
                 .flatten()
                 .filter(|p| crate::waft_profile::valid_push_id(p)),
+            contact,
         }),
     )
     .map_err(|_| DeclineReason::StorageFull)?;

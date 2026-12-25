@@ -9893,6 +9893,59 @@ async fn a_lost_done_reply_still_holds_and_delivers_once() {
     }
 }
 
+/// The holder kept the send, its "Done" got lost, and then the send was
+/// cancelled: the holder hears it and never delivers it (#726).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_reaches_a_copy_whose_done_was_lost() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let hi = &h.core.inner;
+    use std::sync::atomic::Ordering::SeqCst;
+    hi.lose_hold_done.store(true, SeqCst);
+    let sent = a.core.send(
+        vec![a.file("lost.txt", b"changed my mind")],
+        vec![Recipient::Contact { id: r.id() }],
+    );
+    sent.await.unwrap();
+    h.until(|_| !hi.lose_hold_done.load(SeqCst)).await;
+    assert_eq!(hi.held.list().len(), 1);
+    // No second try tells the sender that it is held.
+    holds(&h, false, false);
+    let queued = |core: &Core| core.outbox()[0].state == OutboxState::Queued;
+    a.until(queued).await;
+
+    let mut a = a.restart().await;
+    a.core.cancel_outbox(&a.core.outbox()[0].id).unwrap();
+    assert_eq!(held_ended(&a, &r.id()).await, TransferOutcome::Cancelled);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Forgetting or blocking a holder takes back what it held, though it is gone
+/// and never answers (#726).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_leaves_a_holder_that_was_forgotten_or_blocked() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let (h_id, r_id) = (h.id(), r.id());
+    let entry = send_held(&mut a, &r_id, "one.txt", b"1").await;
+    h.core.shutdown().await;
+    seen_offline(&a, &h_id).await;
+    a.core.forget_contact(&h_id).unwrap();
+    back_in_queue(&a, &entry).await;
+    let waiting = a.core.outbox().remove(0);
+    assert_eq!(waiting.state, OutboxState::Queued);
+    assert!(waiting.note.is_some());
+
+    // Back after all, it hears that its copy is not wanted.
+    let h = h.restart().await;
+    a.core.inner.tell_cancels();
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A peer that takes a fetch's request and then sends nothing, while QUIC
 /// keeps the connection open, fails the fetch once it stalls (#483).
 #[tokio::test(flavor = "multi_thread")]

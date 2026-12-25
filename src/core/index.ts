@@ -1,4 +1,5 @@
 // The UI's only entry point to the core. Screens import from '@/core'.
+export { onDeviceKeyNotSaved } from './browser-host'
 export {
 	describeError,
 	errorMessage,

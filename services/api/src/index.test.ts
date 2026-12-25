@@ -209,6 +209,43 @@ test('/feedback stops at the global daily cap and at a full queue', async () => 
 	assert.equal(pending(), MAX_PENDING)
 })
 
+const slots = () =>
+	(
+		db.prepare('SELECT SUM(n) AS n FROM feedback_daily').get() as {
+			n: number | null
+		}
+	).n ?? 0
+
+test('/feedback gives the daily slot back when the report was not filed (#726)', async (t) => {
+	const once = db.prepare('INSERT INTO feedback_daily (day, n) VALUES (?, ?)')
+	once.run(dayOf(new Date()), FEEDBACK_PER_DAY - 1)
+	// The queue refuses it.
+	db.exec(
+		"CREATE TRIGGER no_queue BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT, 'queue down'); END"
+	)
+	await assert.rejects(report())
+	assert.equal(slots(), FEEDBACK_PER_DAY - 1)
+
+	// GitHub refuses it, or can't be reached.
+	env.GITHUB_TOKEN = 'token'
+	let answer = async () => new Response('down', { status: 500 })
+	t.mock.method(globalThis, 'fetch', () => answer())
+	assert.equal((await report({ email: 'someone@example.com' })).status, 502)
+	assert.equal(slots(), FEEDBACK_PER_DAY - 1)
+	assert.equal(replies(), 0, 'no address kept for a report nobody has')
+	answer = async () => {
+		throw new Error('unreachable')
+	}
+	assert.equal((await report()).status, 502)
+	assert.equal(slots(), FEEDBACK_PER_DAY - 1)
+
+	// The last slot is still there for the try that works, and then it is used.
+	answer = async () => new Response('{}', { status: 201 })
+	assert.equal((await report()).status, 200)
+	assert.equal(slots(), FEEDBACK_PER_DAY)
+	assert.equal((await report()).status, 429)
+})
+
 const ping = (version: string, platform = 'windows') =>
 	call('/ping', {
 		method: 'POST',

@@ -386,6 +386,7 @@ impl Inner {
                 let removed = Some(HeldOutcome::Removed);
                 self.held
                     .end_soon(crate::held::Which::Device(&entry.id), removed);
+                self.outbox.forget_holder(&ContactId(entry.id));
             }
         }
         if added {

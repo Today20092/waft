@@ -12,7 +12,7 @@ use jni::{JNIEnv, JavaVM};
 use serde::{Deserialize, Serialize};
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{AppHandle, Wry};
-use waft_core::{ContactId, Core, CoreError, ItemSource, SendItem};
+use waft_core::{ContactId, Core, CoreError, FileStorage, ItemSource, SendItem};
 
 use crate::external::ExternalItems;
 use crate::platform::AppPlatform;
@@ -719,6 +719,28 @@ pub fn set_share_targets(contacts: &[waft_core::Contact]) {
     match call::<serde_json::Value>("setShareTargets", targets) {
         Ok(_) => *last = json,
         Err(err) => eprintln!("waft: share targets: {err}"),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Access {
+    uris: Vec<String>,
+}
+
+/// Gives back the access to files and folders picked before this start that
+/// nothing saved needs any more: Android keeps a few hundred an app, then drops
+/// the oldest, which can be the save folder (#726).
+pub fn release_unused_access(storage: &FileStorage) {
+    let release = || {
+        let old: Access = call("oldAccess", serde_json::json!({}))?;
+        let uris = storage.unmentioned(old.uris)?;
+        if !uris.is_empty() {
+            call::<serde_json::Value>("releaseAccess", Access { uris })?;
+        }
+        waft_core::Result::Ok(())
+    };
+    if let Err(err) = release() {
+        eprintln!("waft: unused file access: {err}");
     }
 }
 

@@ -6,6 +6,10 @@ use crate::error::CoreError;
 use crate::held::{HeldOutcome, Receipt};
 use crate::transfer::TransferOutcome;
 
+/// Why a send whose last held copy ended undelivered waits here again.
+pub(crate) const EXPIRED: &str = "The held copy expired, so it waits here again";
+pub(crate) const HOLDER_LOST: &str = "The holder no longer has it, so it waits here again";
+
 /// A holder's word (or the recipient's own receipt) that a held send ended.
 pub(crate) struct Word<'a> {
     pub holder: &'a str,
@@ -151,8 +155,8 @@ pub(crate) fn decide(word: &Word, known: Known) -> (bool, Settle) {
     // The last copy gone undelivered: it waits here again, to be held again
     // or sent direct (#321).
     let requeue = match outcome {
-        HeldOutcome::Expired => Some("The held copy expired, so it waits here again"),
-        HeldOutcome::Removed => Some("The holder no longer has it, so it waits here again"),
+        HeldOutcome::Expired => Some(EXPIRED),
+        HeldOutcome::Removed => Some(HOLDER_LOST),
         _ => None,
     };
     let last = outcome.is_last();
@@ -207,6 +211,7 @@ mod tests {
             files_gone: false,
             not_saved: false,
             past_roots: Vec::new(),
+            maybe_held: Vec::new(),
             delivery: None,
             unsure: None,
             uncounted: true,

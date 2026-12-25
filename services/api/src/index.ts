@@ -9,6 +9,7 @@ import {
 	downloadsByRelease,
 	FEEDBACK_PER_DAY,
 	FETCH_TIMEOUT_MS,
+	type Feedback,
 	fillDays,
 	findReplyToken,
 	type GitHubIssue,
@@ -101,16 +102,24 @@ async function turnstileOk(env: Env, token: string | undefined, ip: string) {
 	return ((await res.json()) as { success?: boolean }).success === true
 }
 
-/** Takes one of today's FEEDBACK_PER_DAY slots; false once they're gone. */
-async function claimFeedbackSlot(env: Env) {
+/** Takes one of `day`'s FEEDBACK_PER_DAY slots; false once they're gone. */
+async function claimFeedbackSlot(env: Env, day: string) {
 	const row = await env.DB.prepare(
 		`INSERT INTO feedback_daily (day, n) VALUES (?1, 1)
 		 ON CONFLICT (day) DO UPDATE SET n = n + 1 WHERE n < ?2
 		 RETURNING n`
 	)
-		.bind(dayOf(new Date()), FEEDBACK_PER_DAY)
+		.bind(day, FEEDBACK_PER_DAY)
 		.first()
 	return row !== null
+}
+
+/** Gives a slot back: its report wasn't filed, so the sender can try again. */
+async function releaseFeedbackSlot(env: Env, day: string) {
+	await env.DB.prepare('UPDATE feedback_daily SET n = n - 1 WHERE day = ?')
+		.bind(day)
+		.run()
+		.catch((e) => console.error('feedback slot not given back', e))
 }
 
 async function feedback(request: Request, env: Env) {
@@ -139,8 +148,20 @@ async function feedback(request: Request, env: Env) {
 		if ((queued?.n ?? 0) >= MAX_PENDING)
 			return json({ error: 'slow_down' }, 429)
 	}
-	if (!(await claimFeedbackSlot(env))) return json({ error: 'slow_down' }, 429)
+	const day = dayOf(new Date())
+	if (!(await claimFeedbackSlot(env, day)))
+		return json({ error: 'slow_down' }, 429)
+	let filed = false
+	try {
+		filed = await fileFeedback(env, f)
+	} finally {
+		if (!filed) await releaseFeedbackSlot(env, day)
+	}
+	return filed ? json({ ok: true }) : json({ error: 'unavailable' }, 502)
+}
 
+/** Files a report as an issue, or queues it; false when GitHub didn't take it. */
+async function fileFeedback(env: Env, f: Feedback): Promise<boolean> {
 	const token = f.email ? crypto.randomUUID() : undefined
 	const issue = issueFor(f, token)
 	const saveReply = token
@@ -158,7 +179,7 @@ async function feedback(request: Request, env: Env) {
 				Date.now()
 			),
 		])
-		return json({ ok: true })
+		return true
 	}
 	// The address is saved before the issue promises a reply, and removed if the issue fails.
 	if (saveReply) await saveReply.run()
@@ -175,9 +196,9 @@ async function feedback(request: Request, env: Env) {
 			await env.DB.prepare('DELETE FROM replies WHERE token = ?')
 				.bind(token)
 				.run()
-		return json({ error: 'unavailable' }, 502)
+		return false
 	}
-	return json({ ok: true })
+	return true
 }
 
 // shortcut: counts carry no ID, so a script on many networks can still inflate /stats past the

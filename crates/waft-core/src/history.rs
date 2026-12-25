@@ -1459,6 +1459,7 @@ mod tests {
             files_gone: false,
             not_saved: false,
             past_roots: Vec::new(),
+            maybe_held: Vec::new(),
             delivery: None,
             unsure: None,
             uncounted: true,

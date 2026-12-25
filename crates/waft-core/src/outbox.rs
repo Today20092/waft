@@ -34,9 +34,9 @@ mod settle;
 const KEY: &str = "outbox";
 const CANCELS_KEY: &str = "outbox-cancels";
 const STALE_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
-/// A cancel is kept this long: past the longest time a holder keeps a send
-/// (30 days), its copy is gone anyway.
-const CANCEL_KEEP_MS: u64 = 31 * 24 * 60 * 60 * 1000;
+/// Past the longest time a holder keeps a send (30 days), its copy is gone: a
+/// cancel for it is forgotten, and a send still held waits here again.
+const COPY_GONE_MS: u64 = 31 * 24 * 60 * 60 * 1000;
 /// How often queued entries are looked at for contacts that are online.
 /// Shorter in tests: the paused clock advances slowly while iroh runs, and
 /// tests that wait for a sweep took ~50 s each on Windows.
@@ -174,7 +174,8 @@ pub struct OutboxEntry {
     pub items: Vec<SendItem>,
     pub state: OutboxState,
     pub created_at_ms: u64,
-    /// When the current 7-day wait started (creation, or the last "keep").
+    /// When the current 7-day wait started (creation, or the last "keep"), or
+    /// a holder took it.
     #[serde(default)]
     pub waiting_since_ms: u64,
     /// Why it isn't held, when a holder refused: "Desktop is full, kept on
@@ -205,6 +206,11 @@ pub struct OutboxEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(skip)]
     pub past_roots: Vec<String>,
+    /// Holders handed a copy that didn't say whether they kept it, with that
+    /// copy's root: a cancel goes to them too (#726).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(skip)]
+    pub maybe_held: Vec<(String, String)>,
     /// The delivery its tries are attempts at, when a send before it began
     /// that one (ADR 0020); else its own id names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,6 +281,7 @@ fn new_entry(
         files_gone: false,
         not_saved: false,
         past_roots: Vec::new(),
+        maybe_held: Vec::new(),
         delivery: None,
         unsure: None,
         uncounted: true,
@@ -319,22 +326,24 @@ pub(crate) struct Outbox {
 /// Save every withdrawal before forgetting the standby. A second crash
 /// between the two writes must neither lose the cancel nor duplicate it.
 fn withdraw_copies(entry: &OutboxEntry, cancels: &mut Vec<PendingCancel>, by_user: bool) {
-    let OutboxState::Held {
+    let mut held: Vec<(&String, &String)> = entry.maybe_held.iter().map(|(h, r)| (h, r)).collect();
+    if let OutboxState::Held {
         holder,
         root,
         copies,
         ..
     } = &entry.state
-    else {
-        return;
-    };
-    for holder in std::iter::once(holder).chain(copies.iter().map(|c| &c.holder)) {
+    {
+        held.push((&holder.0, root));
+        held.extend(copies.iter().map(|c| (&c.holder.0, root)));
+    }
+    for (holder, root) in held {
         if !cancels
             .iter()
-            .any(|c| c.holder == holder.0 && c.root == *root && c.for_device == entry.contact.0)
+            .any(|c| c.holder == *holder && c.root == *root && c.for_device == entry.contact.0)
         {
             cancels.push(PendingCancel {
-                holder: holder.0.clone(),
+                holder: holder.clone(),
                 root: root.clone(),
                 for_device: entry.contact.0.clone(),
                 entry: by_user.then(|| entry.id.clone()),
@@ -343,6 +352,18 @@ fn withdraw_copies(entry: &OutboxEntry, cancels: &mut Vec<PendingCancel>, by_use
             });
         }
     }
+}
+
+/// The entry's last held copy ended without proof of delivery: it waits here
+/// again, saying why, to be held again or sent direct (#321).
+fn wait_again(entry: &mut OutboxEntry, note: String) {
+    if let OutboxState::Held { root, .. } = &entry.state {
+        entry.past_roots.push(root.clone());
+    }
+    entry.state = OutboxState::Queued;
+    entry.note = Some(note);
+    // A fresh week's wait: the copy may have been kept longer.
+    entry.waiting_since_ms = now_ms();
 }
 
 fn answered(outcome: Option<&TransferOutcome>) -> bool {
@@ -361,7 +382,7 @@ impl Outbox {
     ) -> Self {
         let mut entries: Vec<OutboxEntry> = load_json(storage.as_ref(), KEY);
         let mut cancels: Vec<PendingCancel> = load_json(storage.as_ref(), CANCELS_KEY);
-        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS);
+        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < COPY_GONE_MS);
         // History recorded the answer before broadcasting it. A restart can
         // land between those two steps, or before the loop reads the event.
         let mut ended_before = Vec::new();
@@ -379,9 +400,8 @@ impl Outbox {
             };
             let at_ms = history.ended_at(transfer);
             ended_before.push((entry.clone(), outcome, at_ms));
-            if entry.alongside.is_some() {
-                withdraw_copies(entry, &mut cancels, false);
-            } else {
+            withdraw_copies(entry, &mut cancels, false);
+            if entry.alongside.is_none() {
                 history.outbox_ended(entry, transfer);
             }
             false
@@ -448,7 +468,7 @@ impl Outbox {
     pub(crate) fn change_cancels(&self, f: impl FnOnce(&mut Vec<PendingCancel>)) {
         let mut cancels = lock(&self.cancels);
         f(&mut cancels);
-        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS);
+        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < COPY_GONE_MS);
         // shortcut: a failed write keeps the cancel in memory only, told until
         // a restart; the copy then waits for its holder's expiry.
         let _ = save_json(self.storage.as_ref(), CANCELS_KEY, &*cancels);
@@ -458,7 +478,7 @@ impl Outbox {
     pub(crate) fn untold_cancels(&self) -> Vec<PendingCancel> {
         lock(&self.cancels)
             .iter()
-            .filter(|c| !c.told && now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS)
+            .filter(|c| !c.told && now_ms().saturating_sub(c.at_ms) < COPY_GONE_MS)
             .cloned()
             .collect()
     }
@@ -470,6 +490,8 @@ impl Outbox {
                 c.holder == cancel.holder
                     && c.root == cancel.root
                     && c.for_device == cancel.for_device
+                    // Else due again since: the copy may have come after it.
+                    && c.at_ms == cancel.at_ms
             }) {
                 c.told = true;
             }
@@ -674,13 +696,120 @@ impl Outbox {
             if let Some(e) = entries.iter_mut().find(|e| {
                 &e.id == id && matches!(e.state, OutboxState::Queued | OutboxState::Copying { .. })
             }) {
+                if let OutboxState::Held {
+                    holder,
+                    root,
+                    copies,
+                    ..
+                } = &state
+                {
+                    let keeps = |h: &str| holder.0 == h || copies.iter().any(|c| c.holder.0 == h);
+                    e.maybe_held.retain(|(h, r)| r != root || !keeps(h));
+                }
                 e.state = state;
                 e.note = note;
+                // From here, the time a holder can keep it.
+                e.waiting_since_ms = now_ms();
                 held = true;
             }
             Ok(())
         });
         held
+    }
+
+    /// `holder` is about to be handed the copy `root` of `id`: noted first, as
+    /// its answer may never come. False if it was noted before.
+    fn may_hold(&self, id: &OutboxId, holder: EndpointId, root: &str) -> bool {
+        let copy = (holder.to_string(), root.to_owned());
+        let mut new = false;
+        let _ = self.change(|entries| {
+            if let Some(e) = entries.iter_mut().find(|e| &e.id == id)
+                && !e.maybe_held.contains(&copy)
+            {
+                e.maybe_held.push(copy);
+                new = true;
+            }
+            Ok(())
+        });
+        new
+    }
+
+    /// `holder` answered that it didn't keep that copy.
+    fn not_held(&self, id: &OutboxId, holder: EndpointId, root: &str) {
+        let holder = holder.to_string();
+        let _ = self.change(|entries| {
+            if let Some(e) = entries.iter_mut().find(|e| &e.id == id) {
+                e.maybe_held.retain(|(h, r)| *h != holder || r != root);
+            }
+            Ok(())
+        });
+    }
+
+    /// Saves a cancel for each copy a holder has, or may have, of `entry`,
+    /// before the entry leaves the list. Its holders hear it from
+    /// [`Inner::tell_cancels`].
+    fn withdraw(&self, entry: &OutboxEntry, by_user: bool) -> Result<()> {
+        let mut cancels = lock(&self.cancels);
+        let mut next = cancels.clone();
+        withdraw_copies(entry, &mut next, by_user);
+        if next != *cancels {
+            save_json(self.storage.as_ref(), CANCELS_KEY, &next)?;
+            *cancels = next;
+        }
+        Ok(())
+    }
+
+    /// `device` was forgotten or blocked, or left My devices: no send waits
+    /// for it to deliver (#726). It is told to drop its copy, and a send that
+    /// nobody else holds waits here again.
+    pub(crate) fn forget_holder(&self, device: &ContactId) {
+        let held: Vec<(String, String)> = (self.list().into_iter())
+            .filter_map(|e| match e.state {
+                OutboxState::Held {
+                    holder,
+                    root,
+                    copies,
+                    ..
+                } if holder == *device || copies.iter().any(|c| c.holder == *device) => {
+                    Some((root, e.contact.0))
+                }
+                _ => None,
+            })
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        for (root, for_device) in held {
+            self.cancel_copy(device.0.clone(), root.clone(), for_device.clone());
+            let note = settle::HOLDER_LOST.to_owned();
+            if let Err(e) = self.take_held(&device.0, &root, &for_device, false, Some(note), |_| {})
+            {
+                log::warn!("a send still waits for a holder that was removed: {e}");
+            }
+        }
+        self.wake.notify_one();
+    }
+
+    /// Saves a cancel for `holder`'s copy, due again if it was told before: the
+    /// copy may have been kept since.
+    fn cancel_copy(&self, holder: String, root: String, for_device: String) {
+        self.change_cancels(|cancels| {
+            let same = |c: &&mut PendingCancel| {
+                c.holder == holder && c.root == root && c.for_device == for_device
+            };
+            if let Some(c) = cancels.iter_mut().find(same) {
+                (c.told, c.at_ms) = (false, now_ms());
+                return;
+            }
+            cancels.push(PendingCancel {
+                holder,
+                root,
+                for_device,
+                entry: None,
+                told: false,
+                at_ms: now_ms(),
+            });
+        });
     }
 
     /// A try to deliver `id` couldn't connect, or the connection broke.
@@ -840,12 +969,12 @@ impl Outbox {
                 *h = next.holder;
                 *holder_name = next.holder_name;
             } else if let (false, Some(note)) = (last, requeue) {
-                let entry = &mut entries[index];
-                entry.past_roots.push(root.to_owned());
-                entry.state = OutboxState::Queued;
-                entry.note = Some(note);
-                // A fresh week's wait: the copy may have been kept longer.
-                entry.waiting_since_ms = now_ms();
+                // Beside a direct offer: that goes on alone.
+                if entries[index].alongside.is_some() {
+                    entries.remove(index);
+                } else {
+                    wait_again(&mut entries[index], note);
+                }
             } else {
                 ending(&entries[index]);
                 taken = Some(entries.remove(index));
@@ -918,6 +1047,23 @@ impl Outbox {
             }
             Ok(())
         })
+    }
+
+    /// A holder that is gone for good (wiped, or reinstalled under a new key)
+    /// never says how a send ended: once no copy can be left, the send waits
+    /// here again (#726).
+    fn give_up_on_holders(&self) {
+        let now = now_ms();
+        let _ = self.change(|entries| {
+            for e in entries.iter_mut() {
+                if matches!(e.state, OutboxState::Held { .. })
+                    && now >= e.waiting_since_ms.saturating_add(COPY_GONE_MS)
+                {
+                    wait_again(e, settle::EXPIRED.to_owned());
+                }
+            }
+            Ok(())
+        });
     }
 
     /// Marks entries stale after 7 days; returns how many just went stale.
@@ -993,6 +1139,7 @@ impl Outbox {
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
             if dropped {
                 for e in entries.iter().filter(|e| delivering(e)) {
+                    self.withdraw(e, false)?;
                     self.history.outbox_ended(e, transfer);
                     closed = Some(e.clone());
                 }
@@ -1351,14 +1498,9 @@ impl Inner {
         });
         let entry = match ending {
             Some(entry) => entry,
-            None => self.outbox.remove(id, |entry| {
-                if matches!(entry.state, OutboxState::Held { .. }) {
-                    let mut cancels = lock(&self.outbox.cancels);
-                    withdraw_copies(entry, &mut cancels, by_user);
-                    save_json(self.outbox.storage.as_ref(), CANCELS_KEY, &*cancels)?;
-                }
-                Ok(())
-            })?,
+            None => self
+                .outbox
+                .remove(id, |entry| self.outbox.withdraw(entry, by_user))?,
         };
         let to = Recipient::Contact {
             id: entry.contact.clone(),
@@ -1380,6 +1522,7 @@ impl Inner {
         if by_user && entry.state == OutboxState::Stale {
             self.count_delivery(&entry, None, now_ms());
         }
+        self.tell_cancels();
         let delivery = entry.delivery().to_owned();
         match entry.state {
             // The running transfer's own end gives History its row. Asked
@@ -1389,7 +1532,6 @@ impl Inner {
                 return Ok(());
             }
             OutboxState::Held { .. } => {
-                self.tell_cancels();
                 if by_user {
                     let outcome = TransferOutcome::Cancelled;
                     self.record_held_end(entry.id, delivery, entry.items, to, true, outcome);
@@ -1664,10 +1806,8 @@ impl Inner {
                 push,
                 standby: false,
             };
-            match self
-                .hand_off(holder, &content, for_device, ask, copied)
-                .await
-            {
+            let answer = self.hand_copy(&entry.id, holder, &content, for_device, ask, copied);
+            match answer.await {
                 Ok(HandOff::Held) => {
                     waking |= taken.is_empty() && pushed;
                     taken.push((holder, name));
@@ -1746,6 +1886,35 @@ impl Inner {
         Ok(())
     }
 
+    /// Hands a copy of `entry` to `holder`. The entry says so first: the
+    /// answer can get lost, or this app closed, after the holder kept it, and a
+    /// cancel must still reach that copy (#726).
+    async fn hand_copy(
+        self: &Arc<Self>,
+        entry: &OutboxId,
+        holder: EndpointId,
+        content: &Content,
+        for_device: EndpointId,
+        ask: HoldAsk,
+        copied: impl Fn(u64),
+    ) -> Result<HandOff> {
+        let root = content.root.to_string();
+        let new = self.outbox.may_hold(entry, holder, &root);
+        let answer = (self.hand_off(holder, content, for_device, ask, copied)).await;
+        match &answer {
+            Ok(HandOff::Refused | HandOff::Full) if new => {
+                self.outbox.not_held(entry, holder, &root);
+            }
+            // Cancelled or delivered meanwhile: that cancel may have come
+            // before the copy.
+            Err(_) if self.outbox.get(entry).is_none() => {
+                self.cancel_held(holder, root, for_device.to_string());
+            }
+            _ => {}
+        }
+        answer
+    }
+
     /// Copies `transfer`'s send to `contact` to my own `holder`, beside its
     /// direct offer still waiting for an answer (ADR 0013, "take sends right
     /// away"). The holder keeps it unoffered while this device is online; an
@@ -1787,7 +1956,7 @@ impl Inner {
                 log::debug!("a copy beside a direct offer wasn't held: {e}");
                 // Still beside its offer: that goes on alone. Detached: queued.
                 match this.outbox.get(&entry.id) {
-                    Some(e) if e.alongside.is_some() => drop(this.outbox.cancel(&e.id)),
+                    Some(e) if e.alongside.is_some() => drop(this.cancel_queued(&e.id, false)),
                     Some(e) => this.outbox.not_copied(&e.id),
                     None => {}
                 }
@@ -1828,7 +1997,8 @@ impl Inner {
             standby: true,
         };
         let copied = |done| self.outbox.copied(id, done);
-        let answer = (self.hand_off(holder, &content, for_device, ask, copied)).await?;
+        let answer = self.hand_copy(id, holder, &content, for_device, ask, copied);
+        let answer = answer.await?;
         if answer != HandOff::Held {
             return Err(CoreError::network("the holder didn't take it"));
         }
@@ -1950,15 +2120,7 @@ impl Inner {
         root: String,
         for_device: String,
     ) {
-        let cancel = PendingCancel {
-            holder: holder.to_string(),
-            root,
-            for_device,
-            entry: None,
-            told: false,
-            at_ms: now_ms(),
-        };
-        self.outbox.change_cancels(|cancels| cancels.push(cancel));
+        (self.outbox).cancel_copy(holder.to_string(), root, for_device);
         self.tell_cancels();
     }
 
@@ -2154,6 +2316,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
                 this.end_alongside(entry, outcome.as_ref());
             }
         }
+        this.outbox.give_up_on_holders();
         this.usage.count_stale(this.outbox.mark_stale());
         for entry in this.outbox.take_overdue() {
             this.count_delivery(&entry, None, now_ms());
@@ -2812,6 +2975,38 @@ mod tests {
         folders.set_paused("f", false).unwrap();
         outbox.cancel(&entry.id).unwrap();
         assert_eq!(status(), DropFolderStatus::UpToDate);
+    }
+
+    /// A holder that is gone for good never answers: past the longest time it
+    /// could keep the send, it waits here again (#726).
+    #[test]
+    fn a_send_stops_waiting_for_a_holder_that_never_answers() {
+        let storage = Arc::new(MemoryStorage::default());
+        let load = || Outbox::load(storage.clone(), EventBus::new(), no_folders(), no_history());
+        let outbox = load();
+        let id = (outbox.enqueue(ContactId("c".into()), vec![item()], None))
+            .unwrap()
+            .id;
+        let held = OutboxState::Held {
+            holder: ContactId("h".into()),
+            holder_name: "Old PC".into(),
+            root: "r".into(),
+            copies: Vec::new(),
+        };
+        assert!(outbox.set_held(&id, held.clone(), None));
+        let held_for = |ms: u64| {
+            let mut entries = outbox.list();
+            entries[0].waiting_since_ms = now_ms() - ms;
+            save_json(storage.as_ref(), KEY, &entries).unwrap();
+            let outbox = load();
+            outbox.give_up_on_holders();
+            outbox.get(&id).unwrap()
+        };
+        assert_eq!(held_for(COPY_GONE_MS - 60_000).state, held);
+        let entry = held_for(COPY_GONE_MS);
+        assert_eq!(entry.state, OutboxState::Queued);
+        assert_eq!(entry.note.as_deref(), Some(settle::EXPIRED));
+        assert_eq!(entry.past_roots, ["r"], "a late receipt still counts");
     }
 
     /// Kept twice, a send closes once: when delivered, or when both copies ended.

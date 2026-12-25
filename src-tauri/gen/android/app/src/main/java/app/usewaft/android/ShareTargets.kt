@@ -3,6 +3,7 @@ package app.usewaft.android
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.UriPermission
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.IntentCompat
@@ -22,6 +25,14 @@ import org.json.JSONObject
 // Direct Share shortcut ids and category (res/xml/shortcuts.xml).
 private const val SHARE_PREFIX = "contact:"
 private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
+
+/**
+ * How many of `files` just picked to keep access to. Android keeps 512 an app
+ * (128 before Android 11) and drops the oldest, so more would push out the
+ * `folders` Waft saves to and sends from (#726).
+ */
+internal fun accessToKeep(files: Int, folders: Int, sdk: Int): Int =
+  ((if (sdk >= Build.VERSION_CODES.R) 512 else 128) - folders).coerceIn(0, files)
 
 /** What another app handed Waft. */
 internal sealed interface Shared {
@@ -42,6 +53,9 @@ internal sealed interface Shared {
  * targets in Android's share sheet.
  */
 internal class ShareTargets(private val app: Context) {
+  /** Access taken after this may be for files picked just now, which nothing has saved yet. */
+  private val startedAt = System.currentTimeMillis()
+
   /** What `intent` shares, or null when it shares nothing. Marks it handled. */
   fun read(intent: Intent?): Shared? {
     val data = intent?.data
@@ -89,14 +103,36 @@ internal class ShareTargets(private val app: Context) {
    * whose provider refuses is left out.
    */
   fun describeAll(uris: List<Uri>): JSONArray {
-    uris.forEach(::keepAccess)
+    val folders = app.contentResolver.persistedUriPermissions.filter { DocumentsContract.isTreeUri(it.uri) }
+    val files = accessToKeep(uris.size, folders.size, Build.VERSION.SDK_INT)
+    // Taken again, a folder is the newest: Android drops the oldest at its limit.
+    if (files > 0) folders.forEach { keepAccess(it.uri, modes(it)) }
+    uris.take(files).forEach { keepAccess(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     return JSONArray(uris.mapNotNull(::describe))
   }
 
-  /** Read access to `uri` across restarts, where its provider grants that. */
-  private fun keepAccess(uri: Uri) {
+  /** The files and folders Waft had lasting access to before it started. */
+  fun oldAccess(): List<String> = old().map { it.uri.toString() }
+
+  /** Gives back the access to `uris`, unless it was taken again since. */
+  fun releaseAccess(uris: Set<String>) = old().filter { it.uri.toString() in uris }.forEach {
     try {
-      app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      app.contentResolver.releasePersistableUriPermission(it.uri, modes(it))
+    } catch (_: SecurityException) {
+      // Gone already.
+    }
+  }
+
+  private fun old() = app.contentResolver.persistedUriPermissions.filter { it.persistedTime < startedAt }
+
+  private fun modes(access: UriPermission): Int =
+    (if (access.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+      (if (access.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+
+  /** Access to `uri` across restarts, where its provider grants that. */
+  private fun keepAccess(uri: Uri, modes: Int) {
+    try {
+      app.contentResolver.takePersistableUriPermission(uri, modes)
     } catch (_: SecurityException) {
       // Not persistable (most shares, older photo picker): readable while the app runs.
     }

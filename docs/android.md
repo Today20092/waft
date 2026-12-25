@@ -88,6 +88,8 @@ When no service runs (nobody may send to this phone, or Wake by push is on), And
 - **Android hands the old intent back** when it recreates a killed Waft. `MainActivity` drops it, or a favourite would get the same files twice.
 - **Share sheet icons are 108 dp of art with the middle 72 dp shown.** The whole picture goes in that middle.
 
+Android keeps lasting access to at most 512 files and folders an app (128 before Android 11), then drops the oldest without a word. So Waft renews its folders before it keeps newly picked files, and at each start gives back what no saved document mentions (`release_unused_access` in `android.rs`, #726). To see them: `adb shell dumpsys activity permissions`.
+
 To test a share with adb, pass the file as `-d` too, or Android grants no read access: `am start -a android.intent.action.SEND -t image/jpeg -d <uri> --eu android.intent.extra.STREAM <uri> --grant-read-uri-permission -n <package>/app.usewaft.android.MainActivity`. Add `--es android.intent.extra.shortcut.ID contact:<id>` for a favourite. Several files need a real app such as Files.
 
 ## Transfer notifications

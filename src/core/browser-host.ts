@@ -167,6 +167,27 @@ function memorySecretStore() {
 	}
 }
 
+/** The core's name for it (`DEVICE_KEY` in crates/waft-core/src/net.rs). */
+const DEVICE_KEY = 'device-key'
+let deviceKeyNotSaved = false
+const deviceKeyListeners = new Set<() => void>()
+
+function tellDeviceKeyNotSaved() {
+	deviceKeyNotSaved = true
+	for (const listener of deviceKeyListeners) listener()
+}
+
+/**
+ * Hears that this browser didn't save the device key, so the page is a new device once
+ * it closes (#726). Heard at once when it already happened: that can be before
+ * the first screen shows.
+ */
+export function onDeviceKeyNotSaved(listener: () => void): () => void {
+	deviceKeyListeners.add(listener)
+	if (deviceKeyNotSaved) listener()
+	return () => void deviceKeyListeners.delete(listener)
+}
+
 async function secretStore() {
 	try {
 		const store = await openSecretStore()
@@ -176,6 +197,7 @@ async function secretStore() {
 			"Couldn't open IndexedDB; keys last until the tab closes",
 			error
 		)
+		tellDeviceKeyNotSaved()
 		return { store: memorySecretStore(), secrets: {} }
 	}
 }
@@ -218,6 +240,7 @@ export async function createBrowserHost(
 		storeSecret(name, secret) {
 			secrets.store(name, secret).catch((error) => {
 				console.error(`Couldn't save the ${name} secret`, error)
+				if (name === DEVICE_KEY) tellDeviceKeyNotSaved()
 			})
 		},
 		notify(note) {

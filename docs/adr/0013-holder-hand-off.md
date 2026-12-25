@@ -165,3 +165,19 @@ A busy recipient could save 500 more sends before a second holder came back. A s
 - My devices shares fingerprints of saves and declines (ADR 0017). A save identifies the delivery, a decline identifies the attempt, and a send addressed to individual devices includes the target in each key. Only the device that received the file can sign for it.
 - A first send to a contact goes out before its files are read, so it carries no `plain` (#758). The recipient, and their other devices, then know a held copy of it by its delivery alone. A send that goes on after a pause reads the files first and names `plain`, as a holder may have delivered its copy meanwhile.
 - An answer can arrive while another device is asking. It closes that question. If the devices cannot reach each other, they can still ask independently until they sync.
+
+## Addendum: holders that vanish, unheard answers and a fair share (2026-12-24)
+
+An audit found three ways a send or a holder could get stuck (#726).
+
+- **A holder that never answers again:** a holder that was wiped or reinstalled can't say how a send ended, so the send said "Held" for ever. The sender now takes it back into its queue 31 days after the holder took it, when no holder can still have a copy. A receipt that comes later still counts.
+- **A holder you remove:** forgetting or blocking a holder, or taking it out of My devices, ends its copies at once. It is told to drop them, and a send nobody else holds goes back into the queue.
+- **A hand-off whose answer got lost:** the holder may have the copy although the sender never heard "done". The sender now saves who it handed which copy to before it asks (`OutboxEntry.maybe_held`), so a cancel reaches that copy too. Only a clear refusal forgets it.
+- **A fair share:** the sends of one contact, all their devices together, take at most half of a holder's room and half of the sends it may keep. A send over that is refused as "full", which every version understands. The owner's own devices have no such limit.
+
+Not changed: a decline still counts on the holder's word alone. A holder that lies can end a send as declined.
+
+Consequences:
+
+- One contact can't hand over a send larger than half the room. It waits on their device instead.
+- A person who removes a holder may send a file twice when the holder had just delivered it. The recipient keeps one.

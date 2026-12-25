@@ -104,7 +104,13 @@ The sender answers once it has the end. A holder that gets no answer tells it ag
 ## What a holder does
 
 - It holds only for peers it knows and chose to hold for, and only up to the room it set aside. A full holder refuses new sends; it never drops one it holds to make room.
+- One contact's sends, from all their devices together, take at most half of that room and half of the number of sends it keeps. More is refused as full.
 - It stops offering and copying a send at its local expiry or the shared deadline, whichever comes first, and reports `expired`.
 - It never learns file names or contents: it keeps the header and the ciphertext as they came.
+
+## What a sender does
+
+- It sends `x-hold-cancel` also to a holder whose answer to a hand-off never came, as that holder may have kept the copy.
+- It stops waiting for a holder 31 days after the hand-off, past the longest time a holder keeps a send, and offers the send again.
 
 A peer without `x-hold` sends only while the recipient is online, as before.
