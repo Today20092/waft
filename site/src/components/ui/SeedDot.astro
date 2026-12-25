@@ -1,0 +1,32 @@
+---
+import type { State } from '@/data/features'
+
+// A seed's body, drawn the same on the flower, in the filters and in the lists: the fill says
+// where a feature stands, so colour is never the only cue. The colours are in global.css (.seed-*).
+interface Props {
+	state: State
+	/** Inside another SVG, only the shapes. */
+	bare?: boolean
+}
+const { state, bare = false } = Astro.props
+---
+
+{
+	bare ? (
+		<g class={`seed-dot seed-${state}`}>
+			<circle class="body" r="5.5" />
+			{state === 'building' && <path class="half" d="M0 5.5a5.5 5.5 0 0 0 0-11z" />}
+			{state === 'next' && <circle class="rim" r="9" />}
+		</g>
+	) : (
+		<svg class="dot" viewBox="-10 -10 20 20" width="20" height="20" aria-hidden="true" focusable="false">
+			<Astro.self state={state} bare />
+		</svg>
+	)
+}
+
+<style>
+	.dot {
+		flex: none;
+	}
+</style>

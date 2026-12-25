@@ -8,6 +8,20 @@ export async function getReleases() {
 		.sort((a, b) => a.order - b.order)
 }
 
+/** The releases as a reader sees them: each stable one with the test versions that led to it.
+ * Test versions newer than the last stable release stand on their own. */
+export async function getTimeline() {
+	const timeline: { release: Entry; tests: Entry[] }[] = []
+	for (const release of await getReleases()) {
+		const last = timeline.at(-1)
+		if (release.prerelease && last && !last.release.prerelease)
+			last.tests.push(release)
+		else timeline.push({ release, tests: [] })
+	}
+	return timeline
+}
+type Entry = Awaited<ReturnType<typeof getReleases>>[number]
+
 /** The newest release that has files to download. */
 export async function getLatestRelease() {
 	return (await getReleases()).find((r) => hasDownloads(r.downloads))

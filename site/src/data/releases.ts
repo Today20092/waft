@@ -63,7 +63,7 @@ export const hasDownloads = (downloads: Release['downloads']) =>
 export const releasesApi = `${site.releases.replace('github.com/', 'api.github.com/repos/')}`
 
 export async function fetchReleases(token?: string): Promise<Release[]> {
-	const res = await fetch(`${releasesApi}?per_page=30`, {
+	const res = await fetch(`${releasesApi}?per_page=100`, {
 		headers: {
 			Accept: 'application/vnd.github+json',
 			...(token ? { Authorization: `Bearer ${token}` } : {}),

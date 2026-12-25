@@ -1,0 +1,45 @@
+---
+// The home page's way in to /features: the same flower, as a picture.
+import Dandelion from '@/components/Dandelion.astro'
+import Icon from '@/components/ui/Icon.astro'
+import { getFeatures } from '@/data/featureCollection'
+
+const features = await getFeatures()
+const today = features.filter((f) => f.state === 'shipped').length
+const ideas = features.filter((f) => f.state === 'idea').length
+---
+
+<section class="wide section teaser" aria-labelledby="everything">
+	<a class="picture" href="/features" aria-label="Explore the features"><Dandelion features={features} /></a>
+	<div class="section-head">
+		<h2 id="everything">See everything Waft does</h2>
+		<p class="text-muted-foreground">
+			Each seed is one feature. {today} are on the flower today, {features.length - today - ideas} more are on the way, and {ideas} are still ideas.
+		</p>
+		<a class="button" href="/features">Explore the features <Icon name="ArrowRight" /></a>
+	</div>
+</section>
+
+<style>
+	.teaser {
+		display: grid;
+		gap: 1.5rem;
+		align-items: center;
+		@media (min-width: 56rem) {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+			gap: 4rem;
+		}
+	}
+	.picture {
+		display: block;
+		width: 100%;
+		max-width: 32rem;
+		margin-inline: auto;
+	}
+	.section-head {
+		margin: 0;
+	}
+	.button {
+		margin-top: 1.75rem;
+	}
+</style>

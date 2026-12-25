@@ -431,3 +431,36 @@
 		}
 	}
 }
+
+/* A feature's seed, by where it stands (ui/SeedDot). Every outline reaches 3:1 on the page. */
+@layer components {
+	.seed-dot {
+		.body {
+			fill: var(--tint, var(--success-foreground));
+		}
+		.rim {
+			fill: none;
+			stroke: var(--tint, var(--success-foreground));
+			stroke-width: 1.8;
+		}
+		&:is(.seed-building, .seed-planned, .seed-idea) .body {
+			fill: var(--background);
+			stroke-width: 2;
+		}
+		&.seed-building .body {
+			stroke: var(--on-caution);
+		}
+		.half {
+			fill: var(--warning);
+			stroke: var(--on-caution);
+			stroke-width: 1;
+		}
+		&.seed-planned .body {
+			stroke: var(--primary);
+		}
+		&.seed-idea .body {
+			stroke: var(--muted-foreground);
+			stroke-dasharray: 2.4 2;
+		}
+	}
+}

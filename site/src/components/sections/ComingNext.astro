@@ -1,64 +1,36 @@
 ---
-// What's being built and planned, read from GitHub (src/data/board.ts) so it
-// never needs a site edit: move a card's label on GitHub and this follows.
+// What is being built and planned, in the same words as the Features page (data/features.ts).
+// The live board, with everyone's ideas and votes, is /ideas.
 import Icon from '@/components/ui/Icon.astro'
+import SeedDot from '@/components/ui/SeedDot.astro'
+import { getFeatures } from '@/data/featureCollection'
+import { states } from '@/data/features'
+
+const features = await getFeatures()
+const coming = (['next', 'building', 'planned'] as const)
+	.map((state) => ({ state, items: features.filter((f) => f.state === state) }))
+	.filter(({ items }) => items.length)
 ---
 
 <section class="panel next" aria-labelledby="coming-next">
 	<h2 id="coming-next">Coming next</h2>
-	<ul data-coming>
-		<li class="text-muted-foreground">Loading…</li>
-	</ul>
-	<a class="text-link" href="/ideas" data-coming-more>
-		<span>See the whole board</span>
+	{
+		coming.map(({ state, items }) => (
+			<>
+				<h3><SeedDot state={state} />{states[state]}</h3>
+				<ul>
+					{items.map((f) => (
+						<li><a href={`/features#${f.slug}`}>{f.name}</a></li>
+					))}
+				</ul>
+			</>
+		))
+	}
+	<a class="text-link" href="/ideas">
+		Vote or suggest an idea
 		<Icon name="ArrowRight" />
 	</a>
 </section>
-
-<script>
-	import { loadBoard } from '@/data/board'
-
-	// Commitments only; what people asked for lives on the board, counted in the link.
-	const status = [
-		['building', 'Building', 'chip chip-fresh'],
-		['planned', 'Planned', 'chip'],
-	] as const
-
-	for (const list of document.querySelectorAll<HTMLElement>('[data-coming]'))
-		loadBoard()
-			.then((board) => {
-				const items = status.flatMap(([key, label, chipClass]) => board[key].map((card) => ({ card, label, chipClass })))
-				const more = list.parentElement?.querySelector('[data-coming-more] span')
-				const total = items.length + board.heard.length
-				if (more && total) more.textContent = `See all ${total} ideas, vote or suggest one`
-				if (!items.length) {
-					const li = document.createElement('li')
-					li.className = 'text-muted-foreground'
-					li.textContent = 'Nothing scheduled right now. Tell us what you need on the board.'
-					list.replaceChildren(li)
-					return
-				}
-				list.replaceChildren(
-					...items.map(({ card, label, chipClass }) => {
-						const li = document.createElement('li')
-						const link = document.createElement('a')
-						link.href = card.url
-						link.textContent = card.title
-						const chip = document.createElement('span')
-						chip.className = chipClass
-						chip.textContent = label
-						li.append(chip, link)
-						return li
-					}),
-				)
-			})
-			.catch(() => {
-				const li = document.createElement('li')
-				li.className = 'text-muted-foreground'
-				li.textContent = "Couldn't load. The board has everything."
-				list.replaceChildren(li)
-			})
-</script>
 
 <style>
 	.next {
@@ -67,40 +39,36 @@ import Icon from '@/components/ui/Icon.astro'
 	h2 {
 		font-size: 1.125rem;
 		font-weight: 800;
-		margin: 0 0 1rem;
+		margin: 0;
+	}
+	h3 {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		margin: 1.25rem 0 0.25rem -0.25rem;
+		font-size: 0.9375rem;
+		font-weight: 700;
 	}
 	ul {
 		list-style: none;
-		margin: 0 0 1.25rem;
-		padding: 0;
-		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
-		gap: 1rem 2rem;
+		margin: 0;
+		padding: 0 0 0 1.5rem;
 	}
-	/* Built by the script, so :global reaches the items it adds. */
-	ul :global(li) {
-		display: grid;
-		justify-items: start;
-		align-content: start;
-		gap: 0.3rem;
-		font-size: 0.9375rem;
-		line-height: 1.45;
-	}
-	/* Planned gets an outline: the default chip fill matches this panel. */
-	ul :global(.chip:not(.chip-fresh)) {
-		background: none;
-		box-shadow: inset 0 0 0 1px var(--card-edge);
-	}
-	ul :global(a) {
+	li a {
+		display: block;
+		padding-block: 0.25rem;
 		color: var(--foreground);
-		font-weight: 700;
-		text-decoration-color: var(--card-edge);
-		text-underline-offset: 0.2em;
-	}
-	ul :global(a:hover) {
-		text-decoration-color: currentColor;
+		font-size: 0.9375rem;
+		line-height: 1.4;
+		text-decoration: none;
+		&:hover {
+			color: var(--primary);
+			text-decoration: underline;
+		}
 	}
 	.text-link {
+		color: var(--on-primary-tint);
+		margin-top: 1.25rem;
 		font-size: 0.9375rem;
 	}
 </style>
