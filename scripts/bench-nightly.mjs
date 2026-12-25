@@ -108,14 +108,10 @@ function main(argv) {
 			commit,
 			minutes: Math.round((Date.now() - started) / 6000) / 10,
 			timings: Object.fromEntries(
-				results
-					.filter((r) => r.samples)
-					.map((r) => [r.metric, r.value])
+				results.filter((r) => r.samples).map((r) => [r.metric, r.value])
 			),
 			budgets: Object.fromEntries(
-				results
-					.filter((r) => !r.samples)
-					.map((r) => [r.metric, r.value])
+				results.filter((r) => !r.samples).map((r) => [r.metric, r.value])
 			),
 		}
 		console.log(`Night ${night.date} at ${commit}: ${night.minutes} min.`)
