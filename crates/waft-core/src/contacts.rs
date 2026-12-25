@@ -1306,6 +1306,7 @@ impl Inner {
         self.contacts.drop_link(peer);
         self.transfers.cancel_with(peer);
         self.outbox.forget_unsure(id);
+        self.outbox.forget_holder(id);
     }
 }
 

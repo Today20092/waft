@@ -9893,6 +9893,88 @@ async fn a_lost_done_reply_still_holds_and_delivers_once() {
     }
 }
 
+/// The holder kept the send, its "Done" got lost, and then the send was
+/// cancelled: the holder hears it and never delivers it (#726).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_reaches_a_copy_whose_done_was_lost() {
+    let (a, h, r) = holder_and_offline_contact().await;
+    let hi = &h.core.inner;
+    use std::sync::atomic::Ordering::SeqCst;
+    hi.lose_hold_done.store(true, SeqCst);
+    let sent = a.core.send(
+        vec![a.file("lost.txt", b"changed my mind")],
+        vec![Recipient::Contact { id: r.id() }],
+    );
+    sent.await.unwrap();
+    h.until(|_| !hi.lose_hold_done.load(SeqCst)).await;
+    assert_eq!(hi.held.list().len(), 1);
+    // No second try tells the sender that it is held.
+    holds(&h, false, false);
+    let queued = |core: &Core| core.outbox()[0].state == OutboxState::Queued;
+    a.until(queued).await;
+
+    let a = a.restart().await;
+    a.core.cancel_outbox(&a.core.outbox()[0].id).unwrap();
+    assert_eq!(held_ended(&a, &r.id()).await, TransferOutcome::Cancelled);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A holder that is off for good never says what became of a send. Removing it
+/// takes the send back, and it hears so if it does return (#726).
+async fn removing_takes_back(mine: bool, remove: impl FnOnce(&Core, &ContactId)) {
+    let (mut a, h) = paired().await;
+    // Mine, it holds for My devices only, or as a person it would be handed it again.
+    holds(&h, true, !mine);
+    if mine {
+        make_mine(&a, &h).await;
+    }
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds || c.holds_for_contacts))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let entry = send_held(&mut a, &r_id, "one.txt", b"1").await;
+    h.core.shutdown().await;
+    seen_offline(&a, &h_id).await;
+
+    remove(&a.core, &h_id);
+    back_in_queue(&a, &entry).await;
+    let waiting = a.core.outbox().remove(0);
+    assert_eq!(waiting.state, OutboxState::Queued);
+    assert!(waiting.note.is_some());
+
+    let h = h.restart().await;
+    a.core.inner.tell_cancels();
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_my_holder_takes_back_what_it_held() {
+    removing_takes_back(true, |core, h| {
+        core.set_contact_kind(h, ContactKind::Person).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_a_contact_takes_back_what_they_held() {
+    removing_takes_back(false, |core, h| core.forget_contact(h).unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocking_a_contact_takes_back_what_they_held() {
+    removing_takes_back(false, |core, h| core.set_contact_blocked(h, true).unwrap()).await;
+}
+
 /// A peer that takes a fetch's request and then sends nothing, while QUIC
 /// keeps the connection open, fails the fetch once it stalls (#483).
 #[tokio::test(flavor = "multi_thread")]

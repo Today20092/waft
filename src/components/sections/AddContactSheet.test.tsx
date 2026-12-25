@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CoreEvent } from '@/core'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { AddContactSheet } from './AddContactSheet'
@@ -147,6 +148,71 @@ describe('Nearby with someone to show', () => {
 		expect(screen.queryByText(/Phone/)).not.toBeNull()
 		// Older devices send no kind, which reads as a computer.
 		expect(screen.queryByText(/Computer/)).not.toBeNull()
+	})
+})
+
+// #726: contacts also come from my other devices, or through another contact.
+describe('Contacts that arrive while adding my device', () => {
+	afterEach(cleanup)
+
+	const person = (id: string, name: string) => ({ id, name, kind: 'person' })
+
+	async function adding(extra: Partial<WaftClient> = {}) {
+		const listeners = new Set<(event: CoreEvent) => void>()
+		const setContactKind = vi.fn(async () => {})
+		const client = {
+			onEvent: (listener: (event: CoreEvent) => void) => {
+				listeners.add(listener)
+				return () => listeners.delete(listener)
+			},
+			listContacts: async () => [],
+			createInviteLink: async () => ({ url: 'waft://pair#abc', code: '' }),
+			setContactKind,
+			...extra,
+		} as unknown as WaftClient
+		render(
+			<CoreProvider client={client}>
+				<AddContactSheet open mine onOpenChange={() => {}} />
+			</CoreProvider>
+		)
+		await act(async () => {})
+		const emit = (kind: string, data: unknown) =>
+			act(async () => {
+				for (const l of listeners) l({ kind, data } as CoreEvent)
+			})
+		return { emit, setContactKind }
+	}
+
+	it('makes only the device that paired here mine', async () => {
+		const { emit, setContactKind } = await adding()
+		await emit('contacts', [person('sam', 'Sam')])
+		expect(setContactKind).not.toHaveBeenCalled()
+		expect(screen.queryByText(/Sam/)).toBeNull()
+
+		await emit('pairRequest', { deviceId: 'laptop', incoming: true })
+		await emit('contacts', [
+			person('sam', 'Sam'),
+			person('kim', 'Kim'),
+			person('laptop', 'Laptop'),
+		])
+		expect(setContactKind.mock.calls).toEqual([['laptop', 'myDevice']])
+		expect(screen.queryAllByText(/Laptop/)).not.toHaveLength(0)
+	})
+
+	it('makes the device whose link was entered here mine', async () => {
+		const { emit, setContactKind } = await adding({
+			pairByLink: async () => person('laptop', 'Laptop'),
+		} as never)
+		// The list hears of it before pairing answers.
+		await emit('contacts', [person('kim', 'Kim'), person('laptop', 'Laptop')])
+		expect(setContactKind).not.toHaveBeenCalled()
+		fireEvent.change(
+			screen.getByRole('textbox', { name: 'Enter their code or link' }),
+			{ target: { value: 'waft://pair#xyz' } }
+		)
+		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+		await act(async () => {})
+		expect(setContactKind.mock.calls).toEqual([['laptop', 'myDevice']])
 	})
 })
 

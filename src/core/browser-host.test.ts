@@ -4,7 +4,10 @@ import { createBrowserHost, createLeaveGuard } from './browser-host'
 
 // Every IndexedDB request resolves with its `result` at once.
 vi.mock('@/lib/idb', () => ({
-	request: (req: { result: unknown }) => Promise.resolve(req.result),
+	request: async (req: { result?: unknown; error?: unknown }) => {
+		if (req.error) throw req.error
+		return req.result
+	},
 }))
 
 afterEach(() => {
@@ -191,4 +194,42 @@ test('Hide names closes old questions and the latest result in each batch', asyn
 	host.notify({ key: 'clear' })
 	expect(shown[0].close).toHaveBeenCalledOnce()
 	expect(shown[2].close).toHaveBeenCalledOnce()
+})
+
+// #726: a private window without IndexedDB, or full storage, only logged it.
+test('a device key that is not saved is heard, also by a later listener', async () => {
+	vi.spyOn(console, 'warn').mockImplementation(() => {})
+	vi.spyOn(console, 'error').mockImplementation(() => {})
+	const failed = { error: new DOMException('refused', 'QuotaExceededError') }
+	const key = await crypto.subtle.generateKey(
+		{ name: 'AES-GCM', length: 256 },
+		false,
+		['encrypt', 'decrypt']
+	)
+	const store = {
+		get: () => ({ result: key }),
+		getAllKeys: () => ({ result: [] }),
+		getAll: () => ({ result: [] }),
+		put: () => failed,
+	}
+	const db = { transaction: () => ({ objectStore: () => store }) }
+
+	for (const opened of [{ result: db }, failed]) {
+		vi.resetModules()
+		const page = await import('./browser-host')
+		vi.stubGlobal('indexedDB', { open: () => opened })
+		const host = await page.createBrowserHost()
+		const early = vi.fn()
+		page.onDeviceKeyNotSaved(early)
+		if ('result' in opened) {
+			host.storeSecret('localsend-key', new Uint8Array(32))
+			await vi.waitFor(() => expect(console.error).toHaveBeenCalledTimes(1))
+			expect(early).not.toHaveBeenCalled()
+			host.storeSecret('device-key', new Uint8Array(32))
+		}
+		await vi.waitFor(() => expect(early).toHaveBeenCalled())
+		const late = vi.fn()
+		page.onDeviceKeyNotSaved(late)
+		expect(late).toHaveBeenCalled()
+	}
 })

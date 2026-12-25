@@ -900,6 +900,8 @@ pub fn run() {
             let answers = Arc::new(std::sync::OnceLock::new());
             #[cfg(desktop)]
             notifications::answer_from_notifications(app.handle(), answers.clone());
+            #[cfg(target_os = "android")]
+            let saved = storage.clone();
             let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
             {
                 Ok(core) => Arc::new(core),
@@ -933,6 +935,8 @@ pub fn run() {
             {
                 let settings = core.settings();
                 android::set_push(settings.wake_by_push, settings.notifications);
+                // Reads every saved document: not before the first screen.
+                std::thread::spawn(move || android::release_unused_access(&saved));
             }
             usage::spawn(core.clone());
             #[cfg(desktop)]

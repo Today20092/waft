@@ -2,6 +2,7 @@ import { MotionConfig } from 'motion/react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { NavCounts } from '@/components/layouts/AppNav'
+import { BrowserKeyNotice } from '@/components/sections/BrowserKeyNotice'
 import { CoreFailed, CoreLoading } from '@/components/sections/CoreBoot'
 import { CorePrompts } from '@/components/sections/CorePrompts'
 import { CrashPrompt } from '@/components/sections/CrashPrompt'
@@ -79,6 +80,7 @@ export function RootLayout() {
 					<ToastProvider position="top-center">
 						<ThemeSync />
 						<EventSounds />
+						<BrowserKeyNotice />
 						<KeepFocusInView />
 						{/* One default spring for every motion component; reduced motion keeps fades, drops movement. */}
 						<MotionConfig transition={spring.snappy} reducedMotion="user">

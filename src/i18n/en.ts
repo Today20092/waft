@@ -77,6 +77,10 @@ export const en = {
 	'browserRelay.body':
 		'In a browser, transfers always go through a relay, which only sees encrypted data. They may be slower than in the Waft app.',
 	'browserRelay.dismiss': 'Got it',
+	// The browser didn't save this device's key (#726)
+	'browserKeys.title': "This browser can't remember this device",
+	'browserKeys.body':
+		'When this tab closes or reloads, Waft becomes a new device and your contacts have to add it again. Try a normal window instead of a private one, or free up storage.',
 	// A share or request link opened in a browser (#481)
 	'browserLink.downloadTitle': 'Browser downloads are slower',
 	'browserLink.uploadTitle': 'Browser uploads are slower',

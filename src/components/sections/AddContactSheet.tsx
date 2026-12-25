@@ -16,6 +16,7 @@ import {
 	type InviteLink,
 	useClient,
 	useContacts,
+	useCoreEvents,
 	useNearby,
 	useNearbyUnavailable,
 	usePairWaiting,
@@ -52,6 +53,14 @@ export function AddContactSheet({
 	const [tab, setTab] = useState<Tab>('qr')
 	const [added, setAdded] = useState<string | null>(null)
 	const known = useRef<Set<string> | null>(null)
+	// Devices that paired here while the sheet is open, from either side.
+	const [paired, setPaired] = useState<ReadonlySet<string>>(new Set())
+	const pairedWith = (id: string) => setPaired((ids) => new Set(ids).add(id))
+	useCoreEvents((event) => {
+		if (!open) return
+		if (event.kind === 'pairRequest' || event.kind === 'pairWaiting')
+			pairedWith(event.data.deviceId)
+	})
 	const client = useClient()
 	const contacts = useContacts().data
 	const devices = contacts ?? []
@@ -84,6 +93,7 @@ export function AddContactSheet({
 			setInvite(null)
 			known.current = null
 			setAdded(null)
+			setPaired(new Set())
 			return
 		}
 		// The invite link is the QR code; its short code is for typing in person.
@@ -100,29 +110,32 @@ export function AddContactSheet({
 		return () => clearTimeout(timer)
 	}, [open, invite, makeInvite])
 
-	// A device that appears while the sheet is open is the one just added. The
-	// snapshot waits for the list to load, or every loaded contact would look new
-	// (and, with `mine`, become my device).
+	// A new contact that paired here is the one just added. Others can arrive
+	// meanwhile, synced from my other devices or introduced by a contact: they
+	// weren't added here, and with `mine` must not be asked to be my device (#726).
 	useEffect(() => {
 		if (!open || !contacts) return
 		if (!known.current) {
 			known.current = new Set(contacts.map((d) => d.id))
 			return
 		}
-		const fresh = contacts.find((d) => !known.current?.has(d.id))
+		const fresh = contacts.find(
+			(d) => !known.current?.has(d.id) && paired.has(d.id)
+		)
 		if (!fresh) return
 		known.current.add(fresh.id)
 		setAdded(fresh.id)
 		if (mine) void client.setContactKind(fresh.id, 'myDevice').catch(() => {})
-	}, [open, contacts, mine, client])
+	}, [open, contacts, paired, mine, client])
 
 	const addedDevice = devices.find((d) => d.id === added)
 
 	// Shared by the code and link fields: a link carries its own address, a code is looked up.
 	const pairWith = async (entered: string) => {
-		await (inviteKind(entered) === 'link'
+		const contact = await (inviteKind(entered) === 'link'
 			? client.pairByLink(entered)
 			: client.pairByCode(entered))
+		pairedWith(contact.id)
 	}
 
 	const qr = (

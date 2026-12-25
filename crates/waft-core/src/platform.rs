@@ -441,6 +441,24 @@ impl FileStorage {
         }
         Ok(self.dir.join(format!("{key}.json")))
     }
+
+    /// Those of `values` that nothing saved here mentions, so nothing needs
+    /// them: a file or folder permission to give back (#726). An error when
+    /// any document can't be read, as it may mention one.
+    pub fn unmentioned(&self, mut values: Vec<String>) -> Result<Vec<String>> {
+        for file in std::fs::read_dir(&self.dir).map_err(CoreError::storage)? {
+            let path = file.map_err(CoreError::storage)?.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let saved = std::fs::read_to_string(&path).map_err(CoreError::storage)?;
+            values.retain(|value| {
+                let json = serde_json::Value::from(value.as_str()).to_string();
+                !saved.contains(json.trim_matches('"'))
+            });
+        }
+        Ok(values)
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -563,6 +581,22 @@ mod tests {
             Some("{\"a\":1}")
         );
         assert!(storage.save("../escape", "x").is_err());
+    }
+
+    /// A folder's permission is needed by its own setting, and by each file in it.
+    #[test]
+    fn unmentioned_leaves_out_what_a_document_still_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FileStorage::new(dir.path()).unwrap();
+        let picked = |id: &str| format!("content://docs/tree/primary%3A{id}");
+        save_json(&storage, "settings", &picked("Waft")).unwrap();
+        let received = format!("{}/document/a.jpg", picked("Photos"));
+        save_json(&storage, "history", &vec![received]).unwrap();
+        let all = ["Waft", "Old", "Photos"].map(picked).to_vec();
+        assert_eq!(storage.unmentioned(all.clone()).unwrap(), [picked("Old")]);
+        // Can't be read: anything may be in use.
+        std::fs::write(dir.path().join("contacts.json"), [0xff]).unwrap();
+        assert!(storage.unmentioned(all).is_err());
     }
 
     #[test]

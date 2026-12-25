@@ -31,6 +31,7 @@ import app.tauri.PermissionState
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -282,6 +283,18 @@ class WaftPlugin(first: Activity) : Plugin(first) {
   fun usedShareTargets(invoke: Invoke) {
     val ids = invoke.getArgs().getJSONArray("ids")
     shares.used((0 until ids.length()).map(ids::getString))
+    invoke.resolve()
+  }
+
+  @Command
+  fun oldAccess(invoke: Invoke) {
+    invoke.resolve(JSObject().put("uris", JSONArray(shares.oldAccess())))
+  }
+
+  @Command
+  fun releaseAccess(invoke: Invoke) {
+    val uris = invoke.getArgs().getJSONArray("uris")
+    shares.releaseAccess((0 until uris.length()).map(uris::getString).toSet())
     invoke.resolve()
   }
 
