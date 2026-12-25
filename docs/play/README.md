@@ -73,7 +73,7 @@ If Play asks for a video, record the phone showing "Waft is ready to receive" in
 
 ### Permissions
 
-No restricted permissions (no SMS, call log, location or all-files access). `ACCESS_LOCAL_NETWORK` and `CHANGE_WIFI_MULTICAST_STATE` find devices on the same Wi-Fi.
+No restricted permissions (no SMS, call log, location or all-files access). `ACCESS_LOCAL_NETWORK` and `CHANGE_WIFI_MULTICAST_STATE` find devices on the same Wi-Fi. `CAMERA` scans a pairing code, only after the user taps the scan button; frames are read on the phone and never stored or sent, so the data-safety form stays the same.
 
 ## Tester invite
 

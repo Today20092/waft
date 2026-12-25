@@ -626,6 +626,20 @@ export const en = {
 	'contacts.add.tryNewCode':
 		'Each code works once. Ask them for a new one, then try again.',
 	'contacts.add.added': '{name} added',
+	'contacts.scan.title': 'Scan their code',
+	'contacts.scan.description':
+		'On their device, open Add a contact and point your camera at the code.',
+	'contacts.scan.view': 'Camera',
+	'contacts.scan.enterInstead': 'Enter the code instead',
+	'contacts.scan.other': "That isn't a Waft pairing code.",
+	'contacts.scan.own':
+		"That's this device's own code. Scan the one on the other device.",
+	'contacts.scan.denied': "Waft can't use the camera",
+	'contacts.scan.deniedHelp':
+		"Allow the camera for Waft in your phone's settings, or enter the code instead.",
+	'contacts.scan.failed': "The camera didn't open",
+	'contacts.scan.failedHelp':
+		'Another app may be using it. Close that app and try again, or enter the code instead.',
 	'externalLink.pairTitle': 'Pair with this invite?',
 	'externalLink.pairBody':
 		"Only pair with someone you know. They'll see when this device is online and can send you files.",

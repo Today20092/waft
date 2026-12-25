@@ -8,6 +8,9 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<!-- Scanning a pairing code (src/lib/scan.ts). -->
+	<key>NSCameraUsageDescription</key>
+	<string>Waft uses the camera to scan the pairing code on another device. Nothing is recorded or sent.</string>
 	<!-- waft://pair# and waft://receive# links (a scanned QR code, a tapped link), as on Android. -->
 	<key>CFBundleURLTypes</key>
 	<array>

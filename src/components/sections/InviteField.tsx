@@ -1,4 +1,4 @@
-import { ClipboardTextIcon } from '@phosphor-icons/react'
+import { ClipboardTextIcon, ScanIcon } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { TextShimmer } from '@/components/motion/text-shimmer'
@@ -7,7 +7,9 @@ import { Input } from '@/components/ui/input'
 import { errorMessage } from '@/core'
 import { useTranslation } from '@/i18n'
 import { clipboardInvite, formatInvite, inviteKind } from '@/lib/invite'
+import { CAN_SCAN } from '@/lib/scan'
 import { cn } from '@/lib/utils'
+import { ScanSheet } from './ScanSheet'
 
 /** After this long, say what the other device needs to keep doing. */
 const SLOW_MS = 6_000
@@ -16,7 +18,7 @@ type Note = { tone: 'muted' | 'error'; text: string; detail?: string }
 
 /**
  * Where a pairing code or invite link goes in. Shapes a code as it's typed
- * (417-apple-river-stone), offers Paste while empty, fills in a copied code or link
+ * (417-apple-river-stone), offers Paste (and on phones the camera) while empty, fills in a copied code or link
  * when it shows or the app comes back, and says what's happening while it
  * pairs and what to do if it fails, right under the field.
  */
@@ -35,6 +37,7 @@ export function InviteField({
 	const [busy, setBusy] = useState(false)
 	const [slow, setSlow] = useState(false)
 	const [note, setNote] = useState<Note | null>(null)
+	const [scanning, setScanning] = useState(false)
 	// The listeners below outlive renders; they read the latest through refs.
 	const state = useRef({ value, busy, exclude })
 	state.current = { value, busy, exclude }
@@ -142,17 +145,43 @@ export function InviteField({
 						{t('contacts.add.join')}
 					</Button>
 				) : (
-					<Button
-						type="button"
-						variant="outline"
-						className="min-w-24 rounded-full"
-						onClick={() => void paste()}
-					>
-						<ClipboardTextIcon />
-						{t('contacts.add.paste')}
-					</Button>
+					<>
+						{CAN_SCAN && (
+							<Button
+								type="button"
+								variant="outline"
+								size="icon"
+								className="rounded-full"
+								aria-label={t('contacts.scan.title')}
+								onClick={() => setScanning(true)}
+							>
+								<ScanIcon />
+							</Button>
+						)}
+						<Button
+							type="button"
+							variant="outline"
+							className={cn('rounded-full', !CAN_SCAN && 'min-w-24')}
+							onClick={() => void paste()}
+						>
+							<ClipboardTextIcon />
+							{t('contacts.add.paste')}
+						</Button>
+					</>
 				)}
 			</form>
+			{CAN_SCAN && (
+				<ScanSheet
+					open={scanning}
+					onClose={() => setScanning(false)}
+					onScan={(link) => {
+						setScanning(false)
+						setValue(link)
+						void pair(link)
+					}}
+					exclude={exclude}
+				/>
+			)}
 			<div id={noteId} aria-live="polite" className="min-h-10 px-3 text-sm">
 				<AnimatePresence mode="wait" initial={false}>
 					{busy ? (

@@ -40,7 +40,7 @@ The next time you open Waft after your first transfer, it asks once whether to s
 
 ## Permissions on Android
 
-Waft asks for access to the local network (to find nearby devices), notifications (to tell you about incoming files) and, when you choose to, files and photos you pick to send. It runs a background service only while it's set to stay reachable.
+Waft asks for access to the local network (to find nearby devices), notifications (to tell you about incoming files) and, when you choose to, files and photos you pick to send, and the camera when you scan a pairing code. Waft reads the code on your phone: no picture is saved or sent. It runs a background service only while it's set to stay reachable.
 
 ## Waking Waft on Android
 
