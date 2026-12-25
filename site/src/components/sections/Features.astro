@@ -351,6 +351,11 @@ const status = (f: Feature) =>
 		> div {
 			grid-area: 1 / 1 / 2 / -1;
 		}
+		@media (max-width: 55.99rem) {
+			> [data-card-intro] {
+				padding-right: 6.5rem;
+			}
+		}
 		/* Room for the arrows beside the link, or under the text when there is none. */
 		:global(.about .text-link) {
 			max-width: calc(100% - 6.5rem);
