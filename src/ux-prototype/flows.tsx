@@ -41,6 +41,7 @@ import {
 	DeclinedOffer,
 	IncomingRequestDetails,
 } from '@/components/sections/IncomingRequestSheet'
+import { LogText } from '@/components/sections/LogSheet'
 import { MenuPanel } from '@/components/sections/MenuPanel'
 import { NearbyFallback } from '@/components/sections/NearbyFallback'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
@@ -966,6 +967,57 @@ const updateStepsScreen = (android: boolean) => (
 		</div>
 	</ScreenShell>
 )
+const sampleLog = `Waft 0.17.0 on android (aarch64)
+2026-12-24 9:55:01.8 -05:00:00 INFO  waft_lib: started as device <key>
+2026-12-24 9:55:03.1 -05:00:00 INFO  waft_lib::updater: couldn't check for updates: error sending request
+2026-12-24 9:56:40.2 -05:00:00 WARN  waft_core::faces: couldn't save this device's animal: <path>
+2026-12-24 9:57:12.4 -05:00:00 WARN  iroh::protocol: Ignoring connection: accepting failed
+  (repeated 12 more times)`
+const shareLogSheet = (
+	state: string,
+	props: ComponentProps<typeof LogText>,
+	action = 'Share'
+) => (
+	<SheetPreview title="Share log" behind={sendIdle}>
+		<p className="text-muted-foreground text-sm">
+			This is all that gets shared. File paths, keys and addresses are left out.
+		</p>
+		<div data-steady={`log: ${state}`} className="flex min-h-0 flex-col">
+			<LogText {...props} />
+		</div>
+		<div className="flex gap-2 *:flex-1 *:rounded-full">
+			{S('Close')}
+			<Button size="lg" disabled={props.log === null}>
+				{action}
+			</Button>
+		</div>
+	</SheetPreview>
+)
+const shareLogStates: Flow['states'] = [
+	{
+		id: 'share-log',
+		label: 'Share log (Android)',
+		screen: shareLogSheet('shown', { log: sampleLog }),
+	},
+	{
+		id: 'share-log-desktop',
+		label: 'Share log (computer)',
+		screen: shareLogSheet('copy', { log: sampleLog }, 'Copy'),
+	},
+	{
+		id: 'share-log-reading',
+		label: 'Share log, being read',
+		screen: shareLogSheet('reading', { log: null }),
+	},
+	{
+		id: 'share-log-unreadable',
+		label: 'Share log, couldn’t read it',
+		screen: shareLogSheet('unreadable', {
+			log: null,
+			problem: "Couldn't read the log. Close this, then open it again.",
+		}),
+	},
+]
 const whatsNewFlow: Flow = {
 	id: 'whats-new',
 	title: 'What’s new',
@@ -3230,6 +3282,7 @@ export const flows: Flow[] = [
 					</ScreenShell>
 				),
 			},
+			...shareLogStates,
 			{
 				id: 'usage-ask',
 				label: 'Share whether sends work (next launch, on Send)',

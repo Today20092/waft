@@ -17,6 +17,7 @@ mod firewall;
 mod hotspot;
 #[cfg(target_os = "ios")]
 mod ios;
+mod log_share;
 mod notification_text;
 mod notifications;
 mod panel;
@@ -508,7 +509,7 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
     }
 }
 
-/// Opens the phone's share sheet with `text` (a link to send someone).
+/// Opens the phone's share sheet with `text` (a link to send someone, the log).
 #[tauri::command]
 #[specta::specta]
 async fn share_text(text: String) -> Result<()> {
@@ -661,6 +662,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             autostart::set_open_at_login,
             crash::pending_crash,
             crash::dismiss_crash,
+            log_share::recent_log,
         ])
         .events(collect_events![
             CoreUpdate,

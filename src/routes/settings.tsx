@@ -5,6 +5,7 @@ import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { useFeedback } from '@/components/sections/FeedbackSheet'
 import { holdingSummary } from '@/components/sections/HoldingSettings'
+import { LogSheet } from '@/components/sections/LogSheet'
 import { OfflineNetworkSheet } from '@/components/sections/OfflineNetworkSheet'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
@@ -159,16 +160,16 @@ function About({
 	onAutomatic: (on: boolean) => void
 }) {
 	const { t } = useTranslation()
-	const [update, checkNow] = useUpdate()
+	const [update, checkNow, failed] = useUpdate()
 	const openWhatsNew = useWhatsNew()
 	const client = useClient()
-	const [check, setCheck] = useState<UpdateCheck>('idle')
+	const [check, setCheck] = useState<Exclude<UpdateCheck, 'failed'>>('idle')
 	const [installing, setInstalling] = useState(false)
 	const lookNow = () => {
 		setCheck('checking')
 		checkNow().then(
 			() => setCheck('done'),
-			() => setCheck('failed')
+			() => setCheck('idle')
 		)
 	}
 	const apply = () => {
@@ -198,10 +199,10 @@ function About({
 				version={version}
 				update={update}
 				automatic={automatic ?? false}
-				check={check}
+				check={failed && check !== 'checking' ? 'failed' : check}
 				installing={installing}
-				// Desktop always; a phone only once its first check answered (a Play install never does).
-				offered={IS_TAURI && (!IS_MOBILE || update !== null)}
+				// Desktop always; a phone only once its first check answered or failed (a Play install does neither).
+				offered={IS_TAURI && (!IS_MOBILE || update !== null || failed)}
 				onCheck={lookNow}
 				onApply={apply}
 			/>
@@ -281,6 +282,7 @@ export function SettingsPage() {
 	const openAtLogin = useOpenAtLoginSetting()
 	const openFeedback = useFeedback()
 	const [seeingUsage, setSeeingUsage] = useState(false)
+	const [sharingLog, setSharingLog] = useState(false)
 	const [offline, setOffline] = useState(false)
 
 	const patch = (value: SettingsPatch) =>
@@ -543,9 +545,16 @@ export function SettingsPage() {
 							value: '',
 							onClick: () => openFeedback(),
 						},
-						// The web app never sends the count.
+						// The web app keeps no log, and never sends the count.
 						...(IS_TAURI
 							? ([
+									{
+										kind: 'value',
+										label: t('settingsScreen.shareLog'),
+										description: t('settingsScreen.shareLogHint'),
+										value: '',
+										onClick: () => setSharingLog(true),
+									},
 									{
 										kind: 'toggle',
 										label: t('usage.setting'),
@@ -563,6 +572,7 @@ export function SettingsPage() {
 							: []),
 					]}
 				/>
+				<LogSheet open={sharingLog} onClose={() => setSharingLog(false)} />
 				<UsageSheet open={seeingUsage} onClose={() => setSeeingUsage(false)} />
 			</Group>
 			<Group label={t('settingsScreen.about')}>

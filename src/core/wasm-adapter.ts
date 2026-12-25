@@ -83,6 +83,8 @@ export const browserShell = {
 	// Crash notes come from the native shell; the page has none.
 	pendingCrash: async () => null,
 	dismissCrash: async () => {},
+	// The log is a file of the native app.
+	recentLog: () => unavailable('sharing the log'),
 } satisfies Partial<WaftClient>
 
 let started: Promise<WaftClient> | undefined

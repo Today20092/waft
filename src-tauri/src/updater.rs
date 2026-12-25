@@ -293,7 +293,9 @@ mod android {
         {
             return Ok(info);
         }
-        let info = ask(app).await?;
+        let info = ask(app)
+            .await
+            .inspect_err(|e| log::info!("couldn't check for updates: {e}"))?;
         *lock(&CHECKED) = Some(Checked {
             at: Instant::now(),
             info: info.clone(),

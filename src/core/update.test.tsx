@@ -12,8 +12,8 @@ vi.mock('@/lib/platform', async (original) => ({
 
 const found = (version: string) => ({ version }) as unknown as UpdateInfo
 
-function setup() {
-	const checkForUpdate = vi.fn(async () => found('1.0.0'))
+function setup(check = async () => found('1.0.0')) {
+	const checkForUpdate = vi.fn(check)
 	let tell: (info: UpdateInfo) => void = () => {}
 	const client = {
 		onUpdate: (listener: (info: UpdateInfo) => void) => {
@@ -39,5 +39,21 @@ describe('useUpdate', () => {
 		// The shell checked again (Android: back on screen after 6 hours).
 		await act(async () => tell(found('1.1.0')))
 		expect(result.current[0]?.version).toBe('1.1.0')
+	})
+
+	it('says a check failed until one answers', async () => {
+		const { checkForUpdate, result, tell } = setup(async () => {
+			throw new Error('offline')
+		})
+		await act(async () => {})
+		expect(result.current[2]).toBe(true)
+
+		await act(async () => tell(found('1.1.0')))
+		expect(result.current[2]).toBe(false)
+		await act(async () => {
+			await expect(result.current[1]()).rejects.toThrow('offline')
+		})
+		expect(checkForUpdate).toHaveBeenLastCalledWith(true)
+		expect(result.current[2]).toBe(true)
 	})
 })

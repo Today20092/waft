@@ -1,6 +1,6 @@
 import { CheckIcon, CopyIcon } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useState } from 'react'
+import { type ComponentProps, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { SteadyLabel } from '@/components/ui/steady-label'
 import { useTranslation } from '@/i18n'
@@ -10,7 +10,14 @@ import { spring } from '@/lib/motion'
  * Copies `text` and says so on the button itself, where the person is looking,
  * instead of a toast elsewhere on screen.
  */
-export function CopyButton({ text, label }: { text: string; label?: string }) {
+export function CopyButton({
+	text,
+	label,
+	...button
+}: {
+	text: string
+	label?: string
+} & Pick<ComponentProps<typeof Button>, 'size' | 'variant' | 'disabled'>) {
 	const { t } = useTranslation()
 	const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
 	useEffect(() => {
@@ -28,6 +35,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
 		<Button
 			size="sm"
 			variant="outline"
+			{...button}
 			onClick={() =>
 				navigator.clipboard.writeText(text).then(
 					() => setState('copied'),
