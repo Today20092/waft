@@ -16,7 +16,7 @@ export type PanelActivity =
 	| { kind: 'asking' | 'moving'; view: TransferView; percent: number }
 	/** They want to send something here, and nobody answered yet. */
 	| { kind: 'offered'; view: TransferView }
-	| { kind: 'done' | 'declined' | 'failed'; view: TransferView }
+	| { kind: 'done' | 'declined' | 'noAnswer' | 'failed'; view: TransferView }
 	| { kind: 'waiting'; entry: OutboxEntry }
 
 export interface PanelPerson {
@@ -102,6 +102,11 @@ function activityWith(
 		if (states.includes('declined')) return { kind: 'declined', view }
 		// The Outbox has it now.
 		if (states.includes('queued')) return null
+		const unanswered = keys.some((key) => {
+			const state = view.states[key]
+			return state?.kind === 'failed' && state.error.kind === 'noAnswer'
+		})
+		if (unanswered) return { kind: 'noAnswer', view }
 		return {
 			kind: view.outcome?.kind === 'completed' ? 'done' : 'failed',
 			view,

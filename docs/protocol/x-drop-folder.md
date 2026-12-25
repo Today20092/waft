@@ -34,6 +34,6 @@ The receiver answers with `{"type": "x-drop-folder"}` once it has kept the folde
 
 ## What the sender does
 
-- A `decline` with `user_declined` of a folder's delivery means the person said no: the sender stops sending from that folder until its owner starts it again. Any other refusal, such as `busy`, leaves the folder sending.
+- A `decline` with `user_declined` of a folder's delivery means the person said no: the sender stops sending from that folder until its owner starts it again. Any other refusal, such as `busy` or `no_answer`, leaves the folder sending.
 
 A peer without `x-drop-folder` gets the files alone, and asks about each delivery as about any other.

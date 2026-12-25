@@ -163,6 +163,9 @@ pub(crate) fn decide(word: &Word, known: Known) -> (bool, Settle) {
     let outcome = match outcome {
         HeldOutcome::Delivered => TransferOutcome::Completed,
         HeldOutcome::Declined => TransferOutcome::Declined,
+        HeldOutcome::NoAnswer => TransferOutcome::Failed {
+            error: CoreError::NoAnswer,
+        },
         // Not a "no": the recipient's Waft can't open what an older one sealed.
         HeldOutcome::Outdated => TransferOutcome::Failed {
             error: CoreError::invalid(

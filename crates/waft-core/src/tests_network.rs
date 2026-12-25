@@ -1021,6 +1021,87 @@ async fn send_again_reaches_only_the_recipient_who_declined() {
     }
 }
 
+fn nobody_answered() -> TransferOutcome {
+    TransferOutcome::Failed {
+        error: CoreError::NoAnswer,
+    }
+}
+
+/// How long the person at `d` has to answer an offer.
+fn answers_within(d: &Device, time: Duration) {
+    *crate::platform::lock(&d.core.inner.transfers.prompt_wait) = time;
+}
+
+/// Nobody answering is not a no (#773): the sender hears which, and Send again
+/// asks once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_nobody_answers_was_not_declined() {
+    let (mut a, mut b) = paired().await;
+    answers_within(&a, Duration::from_millis(300));
+    let to_a = Recipient::Contact { id: a.id() };
+    let file = b.file("later.txt", b"later");
+    let sent = b.core.send_one(vec![file], to_a.clone()).await.unwrap();
+    let offer = a.offered().await;
+    assert_eq!(b.finished(&sent).await, nobody_answered());
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::NoAnswer);
+    let row = row_of(&b.core, &sent);
+    assert!(row.needs_attention);
+    assert_eq!(row.missed, vec![to_a]);
+    // Nobody here said no either, and the question is gone.
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Cancelled);
+    assert!(a.core.questions().offers.is_empty());
+
+    answers_within(&a, WAIT);
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+    let offer = a.offered().await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("later.txt"), b"later");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// The Outbox doesn't ask someone again by itself (#773).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_send_nobody_answers_leaves_the_outbox() {
+    let (mut a, b) = paired().await;
+    answers_within(&a, Duration::from_millis(300));
+    let file = b.file("queued.txt", b"queued");
+    b.core.enqueue(a.id(), vec![file]).unwrap();
+    offered(&mut a).await;
+    b.until(|core| core.outbox().is_empty()).await;
+    // Its row stays, to send it again from.
+    let row = &b.core.history()[0];
+    assert_eq!(row.outcome, nobody_answered());
+    assert_eq!(row.missed, vec![Recipient::Contact { id: a.id() }]);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Nor does a holder with a copy kept beside the offer (#773).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_beside_an_offer_nobody_answers_is_dropped() {
+    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+    // Long enough for the copy to reach its holder first.
+    answers_within(&r, Duration::from_secs(5));
+    let items = vec![a.file("beside.txt", b"beside")];
+    let to_r = Recipient::Contact { id: r.id() };
+    let sent = a.core.send_one(items, to_r).await.unwrap();
+    r.offered().await;
+    held_alongside(&a, &sent).await;
+    assert_eq!(a.finished(&sent).await, nobody_answered());
+    a.until(|core| core.outbox().is_empty()).await;
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(got_of(&a.core, &sent, &r.id()), Delivery::NoAnswer);
+    assert!(r.core.questions().offers.is_empty(), "asked again");
+
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 fn row_of(core: &Core, id: &TransferId) -> crate::HistoryEntry {
     (core.history().into_iter())
         .find(|h| h.id == *id)
@@ -6387,6 +6468,61 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
     c.core.shutdown().await;
 }
 
+/// A holder hears that nobody answered, and doesn't take it for a break to
+/// offer the send again after (#773).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_offer_nobody_answers_ends_unanswered() {
+    let (mut a, h) = paired().await;
+    let mut r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    answers_within(&r, Duration::from_millis(300));
+    let r_key = net::parse_id(&r.id().0).unwrap();
+    let ai = &a.core.inner;
+    let content = ai.import(&[a.file("x.txt", b"x")]).await.unwrap();
+    let content = ai.seal_content(&content, &[r_key]).await.unwrap();
+    let (root, size, sealed) = (content.root, content.total, content.sealed.clone().unwrap());
+    keep_for_offer(&a, &h, &r, &content).await;
+    let (hi, target) = (&h.core.inner, r.id());
+    let offering = hi.on_hold_link(r_key, |_, session| {
+        let (header, target) = (sealed.clone(), &target.0);
+        async move {
+            hi.offer_held(&session, root, size, header, target, std::future::pending())
+                .await
+        }
+    });
+    let (outcome, _) = tokio::join!(offering, r.offered());
+    assert!(
+        matches!(outcome, Ok((crate::held::HeldOutcome::NoAnswer, None))),
+        "{outcome:?}"
+    );
+
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The sender of a held send that nobody answered hears just that (#773).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_held_send_says_so_on_the_sender() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let entry = send_held(&mut a, &r_id, "held.txt", b"held").await;
+    let OutboxState::Held { root, .. } = entry.state.clone() else {
+        unreachable!()
+    };
+    let which = crate::held::Which::For(&root, &r_id.0);
+    (h.core.inner.held)
+        .end(which, Some(crate::held::HeldOutcome::NoAnswer))
+        .await
+        .unwrap();
+    h.core.inner.held.wake.notify_one();
+    assert_eq!(held_ended(&a, &r_id).await, nobody_answered());
+    assert!(a.core.outbox().is_empty());
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A recipient can't pass a sealed send on as the sender's (#352): Bravo,
 /// sealed a send by Alpha, wraps its header key again for Charlie, who trusts
 /// Alpha, and offers it as held. The signed header doesn't name Charlie, so
@@ -11323,6 +11459,32 @@ async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
     })
     .await;
     assert!(!b.core.drop_folders()[0].declined);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Only a person's no pauses a Drop folder (#773).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_nobody_answers_stays_active() {
+    let (mut a, b) = paired().await;
+    answers_within(&a, Duration::from_millis(300));
+    let dir = drop_folder(&b, &a.id()).await;
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Cancelled);
+    b.until(|core| core.history().first().map(|h| &h.outcome) == Some(&nobody_answered()))
+        .await;
+    assert!(!b.core.drop_folders()[0].declined);
+
+    // So the next file is offered, without Try again.
+    answers_within(&a, WAIT);
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.items[0].name, "two.txt");
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
 
     a.core.shutdown().await;
     b.core.shutdown().await;

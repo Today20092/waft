@@ -29,6 +29,10 @@ export function cueFor(event: CoreEvent, mySend = false): Cue | null {
 		case 'completed':
 			return { sound: 'done', haptic: 'success' }
 		case 'failed':
+			// Nobody answered yet: like a no, a warning.
+			if (outcome.error.kind === 'noAnswer')
+				return { sound: 'failed', haptic: 'warning' }
+			return { sound: 'failed', haptic: 'error' }
 		case 'heldRemoved':
 			return { sound: 'failed', haptic: 'error' }
 		case 'declined':

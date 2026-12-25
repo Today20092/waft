@@ -53,6 +53,9 @@ pub enum CoreError {
     /// have saved the files or not.
     #[error("the delivery wasn't confirmed")]
     Unconfirmed,
+    /// The other device asked, and nobody there said yes or no in time (#773).
+    #[error("nobody answered yet")]
+    NoAnswer,
     /// Cancelled after some of the items were saved: the rest weren't.
     #[error("the transfer was cancelled")]
     Cancelled,

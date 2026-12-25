@@ -16,6 +16,7 @@ pub(crate) use summary::summary_of;
 pub use summary::{ContentKind, ContentSummary, TransferPeer};
 
 use crate::Inner;
+use crate::error::CoreError;
 use crate::event::CoreEvent;
 use crate::history::HistoryEntry;
 use crate::outbox::OutboxState;
@@ -378,8 +379,12 @@ pub(crate) async fn run_notifications(
                         let retried = lock(&this.transfers.retried).remove(&id);
                         let sender = senders.remove(&id);
                         running.remove(&id).and_then(|(direction, content, peer)| {
-                            // The Outbox tries again by itself, and shows so.
-                            if retried && matches!(outcome, TransferOutcome::Failed { .. }) {
+                            // The Outbox tries again by itself, and shows so;
+                            // but it asks nobody twice.
+                            if retried
+                                && matches!(&outcome, TransferOutcome::Failed { error }
+                                    if *error != CoreError::NoAnswer)
+                            {
                                 return None;
                             }
                             let row = this.history.get(&id);

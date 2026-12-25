@@ -112,6 +112,12 @@ describe('a decline', () => {
 		})
 		cues(transfer({ kind: 'started', direction: 'send' }))
 		expect(cues(declined)).toEqual({ sound: 'failed', haptic: 'warning' })
+		// Nobody answering is no error either (#773).
+		const unanswered = transfer({
+			kind: 'finished',
+			outcome: { kind: 'failed', error: { kind: 'noAnswer' } },
+		})
+		expect(cues(unanswered)).toEqual({ sound: 'failed', haptic: 'warning' })
 		cues(transfer({ kind: 'started', direction: 'receive' }))
 		expect(cues(declined)).toBeNull()
 	})

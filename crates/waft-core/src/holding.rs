@@ -306,8 +306,9 @@ impl Inner {
                     None => {}
                 }
                 match ended {
-                    // "Leave it for my phone": that device isn't asked again.
-                    Ok((HeldOutcome::Declined, _)) if other => {
+                    // "Leave it for my phone", or nobody there: that device
+                    // isn't asked again.
+                    Ok((HeldOutcome::Declined | HeldOutcome::NoAnswer, _)) if other => {
                         self.held.skip_device(&held.id, &held.for_device, &device);
                         ended = Err(CoreError::network("left for the device it is for"));
                     }

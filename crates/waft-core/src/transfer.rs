@@ -100,12 +100,16 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 const SINK_CHUNK: usize = 1 << 20;
 /// Offers waiting for the user, in all and from one device.
 const MAX_OFFERS_WAITING: usize = 8;
-/// How long a send waits on a person at the other end to answer an offer, or
-/// between progress reports, before giving up.
+/// How long a person here has to answer an offer; then its sender hears that
+/// nobody answered (#773).
+const PROMPT_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long a holder waits for the person at the other end to answer. Longer
+/// than [`PROMPT_WAIT`], so that their device says first that nobody did.
+/// Direct sends wait as long: it is PeerDrop's own default.
 const ANSWER_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(5)
 } else {
-    Duration::from_secs(10 * 60)
+    Duration::from_secs(11 * 60)
 };
 const MAX_OFFERS_PER_DEVICE: usize = 2;
 /// The most request links open at once (#483).
@@ -473,6 +477,9 @@ pub(crate) struct Transfers {
     /// Tests set the undo window; it is none unless they do.
     #[cfg(test)]
     pub(crate) undo_window: Mutex<Duration>,
+    /// Tests shorten how long a person here has to answer.
+    #[cfg(test)]
+    pub(crate) prompt_wait: Mutex<Duration>,
     /// Tests say how much every disk has free.
     #[cfg(test)]
     pub(crate) free: Mutex<Option<u64>>,
@@ -567,6 +574,8 @@ impl Transfers {
             #[cfg(test)]
             undo_window: Mutex::new(Duration::ZERO),
             #[cfg(test)]
+            prompt_wait: Mutex::new(PROMPT_WAIT),
+            #[cfg(test)]
             free: Mutex::default(),
         }
     }
@@ -644,6 +653,13 @@ impl Transfers {
         return *lock(&self.undo_window);
         #[cfg(not(test))]
         UNDO_WINDOW
+    }
+
+    fn prompt_wait(&self) -> Duration {
+        #[cfg(test)]
+        return *lock(&self.prompt_wait);
+        #[cfg(not(test))]
+        PROMPT_WAIT
     }
 
     /// The Outbox wants the app kept running while a queued send waits for its
@@ -1425,11 +1441,16 @@ impl Inner {
                         }
                         // The Outbox keeps it and says so; a row saying it
                         // failed would be wrong (#466, #591).
-                        // Their cancel partway is an end, which nothing else would tell.
+                        // Their cancel partway is an end, which nothing else would
+                        // tell, and so is nobody answering (#773).
                         Err(end @ (End::Unreachable(_) | End::Failed(_) | End::Partial(..)))
                             if retry
                                 && !*cancel.borrow()
-                                && !matches!(end, End::Partial(CoreError::Cancelled, _)) =>
+                                && !matches!(
+                                    end,
+                                    End::Partial(CoreError::Cancelled, _)
+                                        | End::Failed(CoreError::NoAnswer)
+                                ) =>
                         {
                             inner.history.forget(task_id);
                             Err(end)
@@ -1668,7 +1689,10 @@ impl Inner {
             }
             // Every byte had gone out, or their device says why: an edit since
             // has no part in it.
-            Err(End::Failed(error)) if error == CoreError::Unconfirmed || error == not_saved() => {
+            Err(End::Failed(error))
+                if matches!(error, CoreError::Unconfirmed | CoreError::NoAnswer)
+                    || error == not_saved() =>
+            {
                 Err(End::Failed(error))
             }
             // A file edited mid-send fails every receiver: say which.

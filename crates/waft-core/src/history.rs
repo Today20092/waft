@@ -94,7 +94,11 @@ pub struct HistoryEntry {
 /// rather than someone having chosen it. An unused link running out is calm.
 fn wants_attention(to: &Recipient, result: &RecipientResult) -> bool {
     match result.delivery {
-        Delivery::Partial | Delivery::Unconfirmed | Delivery::Failed | Delivery::Removed => true,
+        Delivery::Partial
+        | Delivery::Unconfirmed
+        | Delivery::NoAnswer
+        | Delivery::Failed
+        | Delivery::Removed => true,
         Delivery::Expired => matches!(to, Recipient::Contact { .. }),
         _ => false,
     }
@@ -284,6 +288,14 @@ impl HistoryEntry {
             .all(|r| r.delivery == Delivery::Declined)
         {
             self.outcome = TransferOutcome::Declined;
+        } else if self
+            .results
+            .values()
+            .all(|r| r.delivery == Delivery::NoAnswer)
+        {
+            self.outcome = TransferOutcome::Failed {
+                error: CoreError::NoAnswer,
+            };
         }
     }
 
@@ -1029,6 +1041,9 @@ impl History {
             if let Some(result) = row.results.get(&recipient_key(&to)) {
                 return match result.delivery {
                     Delivery::Declined => Some(TransferOutcome::Declined),
+                    Delivery::NoAnswer => Some(TransferOutcome::Failed {
+                        error: CoreError::NoAnswer,
+                    }),
                     Delivery::Cancelled => Some(TransferOutcome::Cancelled),
                     d if d.arrived() => Some(TransferOutcome::Completed),
                     _ => None,

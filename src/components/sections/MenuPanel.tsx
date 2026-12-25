@@ -320,6 +320,8 @@ function usePersonStatus({ to, devices, activity }: PanelPerson) {
 			text: t(receiving ? 'panel.received' : 'panel.sent', { what }),
 			tone: 'text-success-foreground',
 		}
+	if (kind === 'noAnswer')
+		return { text: t('outcome.noAnswer'), tone: 'text-warning-foreground' }
 	return {
 		text: t(
 			kind === 'declined'

@@ -239,6 +239,7 @@ fn pair_error(error: peerdrop::Error) -> CoreError {
     use peerdrop::Error as E;
     match error {
         E::Declined(DeclineReason::UserDeclined) => declined(),
+        E::Declined(DeclineReason::NoAnswer) => CoreError::NoAnswer,
         E::Connection(_) | E::Timeout => CoreError::network("the device stopped answering"),
         E::Unsupported(_) => CoreError::invalid("that device can't pair with Waft"),
         E::State(e) => CoreError::storage(e),

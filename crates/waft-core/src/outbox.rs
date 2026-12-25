@@ -366,10 +366,19 @@ fn wait_again(entry: &mut OutboxEntry, note: String) {
     entry.waiting_since_ms = now_ms();
 }
 
+/// Nothing tries it again by itself. Someone who was asked and didn't answer
+/// counts: another try would ask them again (#773).
 fn answered(outcome: Option<&TransferOutcome>) -> bool {
     matches!(
         outcome,
-        Some(TransferOutcome::Completed | TransferOutcome::Declined | TransferOutcome::Cancelled)
+        Some(
+            TransferOutcome::Completed
+                | TransferOutcome::Declined
+                | TransferOutcome::Cancelled
+                | TransferOutcome::Failed {
+                    error: CoreError::NoAnswer
+                }
+        )
     )
 }
 
@@ -1120,8 +1129,8 @@ impl Outbox {
         });
     }
 
-    /// A delivery finished: drop the entry when done, declined or cancelled
-    /// (by the user, from History), else queue it again and count a failed
+    /// A delivery finished: drop the entry when done, declined, not answered or
+    /// cancelled (by the user, from History), else queue it again and count a failed
     /// connection as a miss; any other failure starts the count again. One
     /// their device couldn't save waits for the user instead (#590). Returns
     /// the entry it dropped.
@@ -2033,6 +2042,11 @@ impl Inner {
                     RecipientState::Waiting => return self.copy_right_away(&event.id, id),
                     RecipientState::Done => Some(&TransferOutcome::Completed),
                     RecipientState::Declined => Some(&TransferOutcome::Declined),
+                    RecipientState::Failed {
+                        error: CoreError::NoAnswer,
+                    } => Some(&TransferOutcome::Failed {
+                        error: CoreError::NoAnswer,
+                    }),
                     RecipientState::Failed { .. } | RecipientState::Partial { .. } => None,
                     _ => return,
                 };
@@ -3282,8 +3296,15 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_or_cancelled_delivery_is_dropped_not_retried() {
-        for outcome in [TransferOutcome::Declined, TransferOutcome::Cancelled] {
+    fn a_declined_unanswered_or_cancelled_delivery_is_dropped_not_retried() {
+        let no_answer = TransferOutcome::Failed {
+            error: CoreError::NoAnswer,
+        };
+        for outcome in [
+            TransferOutcome::Declined,
+            no_answer,
+            TransferOutcome::Cancelled,
+        ] {
             let outbox = Outbox::load(
                 Arc::new(MemoryStorage::default()),
                 EventBus::new(),

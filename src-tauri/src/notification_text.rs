@@ -344,6 +344,7 @@ pub fn error_text(error: &CoreError) -> String {
         CoreError::FilesChanged => ("filesChanged", none),
         CoreError::LinkExpired => ("linkExpired", none),
         CoreError::Unconfirmed => ("unconfirmed", none),
+        CoreError::NoAnswer => ("noAnswer", none),
         CoreError::Cancelled => ("cancelled", none),
     };
     let body = t(&format!("error.{key}"));

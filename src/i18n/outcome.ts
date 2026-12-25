@@ -69,7 +69,9 @@ export function outcomeTone(results: RecipientResult[]) {
 		results.every((r) => kinds.includes(r.delivery))
 	if (all(ARRIVED)) return 'success'
 	if (all([...ARRIVED, ...CALM])) return 'muted'
-	return all([...ARRIVED, ...CALM, 'unconfirmed']) ? 'warning' : 'error'
+	return all([...ARRIVED, ...CALM, 'unconfirmed', 'noAnswer'])
+		? 'warning'
+		: 'error'
 }
 
 const ARRIVED: Delivery[] = [
@@ -105,6 +107,7 @@ const ORDER = [
 	'held',
 	'unconfirmed',
 	'declined',
+	'noAnswer',
 	'failed',
 	'expired',
 	'removed',

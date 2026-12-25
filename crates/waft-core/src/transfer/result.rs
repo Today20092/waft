@@ -41,6 +41,8 @@ pub enum Delivery {
     /// Everything was sent, but the last reply never came: it may have arrived.
     Unconfirmed,
     Declined,
+    /// Their device asked, and nobody said yes or no in time (#773).
+    NoAnswer,
     Failed,
     Expired,
     /// The holder dropped it before it was delivered.
@@ -174,6 +176,7 @@ pub(crate) fn result(
         (Some(RecipientState::Partial { items, .. }), _) => return (*items).into(),
         (Some(RecipientState::Failed { error }), _) => match error {
             CoreError::Unconfirmed => Delivery::Unconfirmed,
+            CoreError::NoAnswer => Delivery::NoAnswer,
             CoreError::LinkExpired if *recipient == Recipient::Link => Delivery::Expired,
             _ => Delivery::Failed,
         },
@@ -194,6 +197,12 @@ pub(crate) fn result(
         (_, Some(TransferOutcome::Cancelled)) => Delivery::Cancelled,
         (_, Some(TransferOutcome::Expired | TransferOutcome::HeldExpired)) => Delivery::Expired,
         (_, Some(TransferOutcome::HeldRemoved)) => Delivery::Removed,
+        (
+            _,
+            Some(TransferOutcome::Failed {
+                error: CoreError::NoAnswer,
+            }),
+        ) => Delivery::NoAnswer,
         (_, Some(TransferOutcome::Failed { .. })) => Delivery::Failed,
     };
     delivery.into()

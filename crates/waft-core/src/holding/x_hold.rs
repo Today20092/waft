@@ -67,7 +67,8 @@ fn outcome_name(outcome: HeldOutcome, outdated: bool) -> &'static str {
     match outcome {
         _ if outdated => "outdated",
         HeldOutcome::Delivered => "delivered",
-        HeldOutcome::Declined => "declined",
+        // With `no_answer` beside it, which an older Waft doesn't read.
+        HeldOutcome::Declined | HeldOutcome::NoAnswer => "declined",
         HeldOutcome::Expired => "expired",
         HeldOutcome::Removed => "removed",
         HeldOutcome::Outdated => "outdated",
@@ -117,6 +118,9 @@ pub(crate) fn message(request: &HoldRequest) -> Option<(&'static str, Map<String
                 "for": for_device,
                 "outcome": outcome_name(*outcome, *outdated),
             });
+            if *outcome == HeldOutcome::NoAnswer {
+                body["no_answer"] = json!(true);
+            }
             if let Some(r) = receipt {
                 body["receipt"] = json!({ "by": r.by.to_string(), "sig": hex(&r.sig) });
             }
@@ -141,6 +145,9 @@ pub(crate) fn request(kind: &str, body: &Map<String, Value>) -> Option<HoldReque
         X_HOLD_ENDED => {
             let (outcome, outdated) = match text("outcome")?.as_str() {
                 "delivered" => (HeldOutcome::Delivered, false),
+                "declined" if body.get("no_answer") == Some(&json!(true)) => {
+                    (HeldOutcome::NoAnswer, false)
+                }
                 "declined" => (HeldOutcome::Declined, false),
                 "expired" => (HeldOutcome::Expired, false),
                 "removed" => (HeldOutcome::Removed, false),
@@ -261,6 +268,7 @@ mod tests {
             (HeldOutcome::Delivered, false),
             (HeldOutcome::Declined, false),
             (HeldOutcome::Declined, true),
+            (HeldOutcome::NoAnswer, false),
             (HeldOutcome::Expired, false),
             (HeldOutcome::Removed, false),
         ] {
