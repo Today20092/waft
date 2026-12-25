@@ -1,0 +1,728 @@
+---
+// One change in a release, as a picture with a short title (data/pictures.ts). The drawing is
+// decorative: the title and the release's own notes say the same in words. Bars are real text.
+import FileGlyph from '@/components/ui/FileGlyph.astro'
+import Icon from '@/components/ui/Icon.astro'
+import type { Picture } from '@/data/pictures'
+import { site } from '@/data/site'
+
+interface Props {
+	picture: Picture
+}
+const { picture: p } = Astro.props
+const animals = import.meta.glob<{ default: ImageMetadata }>('../../../src/assets/waftlings/*.webp', { eager: true })
+const animal = (name: string) => {
+	const file = animals[`../../../src/assets/waftlings/${name}.webp`]
+	if (!file) throw new Error(`data/pictures.ts: there is no animal called ${name}`)
+	return file.default.src
+}
+const number = new Intl.NumberFormat('en-GB')
+---
+
+<figure class:list={['picture surface', `is-${p.kind}`]}>
+	{
+		p.kind === 'bars' ? (
+			<div class="stage">
+				{p.rows.map(({ label, before, after, unit }) => {
+					const longest = Math.max(before, after)
+					return (
+						<dl>
+							<dt>{label}</dt>
+							{([['Before', before], ['Now', after]] as const).map(([when, value]) => (
+								<dd class={when.toLowerCase()}>
+									<span class="when">{when}</span>
+									<span class="track">
+										<span class="bar" style={`--size:${(100 * value) / longest}%`} />
+										<span class="value">
+											{number.format(value)} {unit}
+										</span>
+									</span>
+								</dd>
+							))}
+						</dl>
+					)
+				})}
+			</div>
+		) : (
+			<div class="stage" aria-hidden="true">
+				{p.kind === 'route' &&
+					p.stops.map((stop, i) => (
+						<>
+							{i > 0 && (
+								<span class:list={['way', { back: p.back }]}>
+									<FileGlyph color="var(--primary)" />
+								</span>
+							)}
+							<span class:list={['stop', { away: stop.away }]}>
+								<span class:list={['disc', { many: stop.devices }]}>
+									{stop.face && <img src={animal(stop.face)} width="128" height="128" alt="" loading="lazy" />}
+									{stop.icon && <Icon name={stop.icon} weight="duotone" />}
+									{stop.devices?.map((name) => <Icon name={name} weight="duotone" />)}
+									{stop.badge && (
+										<span class="badge">
+											<Icon name={stop.badge} />
+										</span>
+									)}
+								</span>
+								<span class="label">{stop.label}</span>
+							</span>
+						</>
+					))}
+				{p.kind === 'menu' && (
+					<>
+						<FileGlyph class="picked" instance={p.title} />
+						<ul class="sheet">
+							{p.items.map((item, i) => (
+								<li class:list={{ on: i === p.items.length - 1 }}>
+									{item}
+									{p.submenu && i === p.items.length - 1 && <Icon name="ArrowRight" />}
+								</li>
+							))}
+						</ul>
+						{p.submenu && (
+							<ul class="sheet submenu">
+								<li class="on">{p.submenu}</li>
+							</ul>
+						)}
+					</>
+				)}
+				{p.kind === 'notice' && (
+					<div class="sheet">
+						<div class="row">
+							{p.face ? <img src={animal(p.face)} width="128" height="128" alt="" loading="lazy" /> : <Icon name="Bell" weight="duotone" />}
+							<span>
+								<b>{p.heading}</b>
+								<small>{p.text}</small>
+							</span>
+							{p.progress && <b>{p.progress}%</b>}
+						</div>
+						{p.progress && (
+							<span class="track">
+								<span class="bar" style={`--size:${p.progress}%`} />
+							</span>
+						)}
+						{p.buttons && (
+							<div class="row">
+								{p.buttons.map((name) => (
+									<span class="press">{name}</span>
+								))}
+							</div>
+						)}
+					</div>
+				)}
+				{p.kind === 'people' && (
+					<ul class="sheet">
+						{p.rows.map(({ face, name, got }) => (
+							<li class="row">
+								<img src={animal(face)} width="128" height="128" alt="" loading="lazy" />
+								<b>{name}</b>
+								{got ? <Icon name="CheckCircle" weight="duotone" class="good" /> : <span class="press">Retry</span>}
+							</li>
+						))}
+					</ul>
+				)}
+				{p.kind === 'panel' && (
+					<>
+						<div class="menubar">
+							<img src="/mark-color.svg" width="20" height="20" alt="" />
+							<Icon name="WifiHigh" />
+							<span>9:41</span>
+						</div>
+						<ul class="sheet">
+							{p.rows.map(({ face, name, online }, i) => (
+								<li class:list={['row', { drop: i === 0 }]}>
+									<img src={animal(face)} width="128" height="128" alt="" loading="lazy" />
+									<b>{name}</b>
+									{i === 0 ? <FileGlyph color="var(--primary)" /> : <span class:list={['dot', { online }]} />}
+								</li>
+							))}
+						</ul>
+					</>
+				)}
+				{p.kind === 'faces' && p.faces.map((face) => <img src={animal(face)} width="128" height="128" alt="" loading="lazy" />)}
+				{p.kind === 'code' && p.parts.map((part) => <span class="press">{part}</span>)}
+				{p.kind === 'terminal' && (
+					<div class="screen">
+						{p.lines.map((line) => (
+							<code>
+								<i>$</i> {line}
+							</code>
+						))}
+						<code class="good">
+							<Icon name="Check" /> Sent
+						</code>
+					</div>
+				)}
+				{p.kind === 'access' && (
+					<ul class="sheet">
+						{p.rows.map(([icon, text]) => (
+							<li class="row">
+								<Icon name={icon} weight="duotone" />
+								<b>{text}</b>
+								<span class="switch" />
+							</li>
+						))}
+					</ul>
+				)}
+				{p.kind === 'icons' &&
+					p.icons.map(([icon, name]) => (
+						<span class="stop">
+							<Icon name={icon} weight="duotone" />
+							<span class="label">{name}</span>
+						</span>
+					))}
+				{p.kind === 'map' && (
+					<div class="orbit">
+						<span class="disc">
+							<Icon name="Laptop" weight="duotone" />
+						</span>
+						{p.faces.map((face, i) => (
+							<img src={animal(face)} width="128" height="128" alt="" loading="lazy" style={`--turn:${(360 * i) / p.faces.length - 90}deg`} />
+						))}
+					</div>
+				)}
+				{p.kind === 'resume' && (
+					<div class="pieces">
+						<span class="bar" />
+						<span class="disc">
+							<Icon name="CloudSlash" weight="duotone" />
+						</span>
+						<span class="bar rest" />
+						<Icon name="CheckCircle" weight="duotone" class="good" />
+					</div>
+				)}
+				{p.kind === 'countdown' && (
+					<>
+						<svg class="ring-count" viewBox="0 0 64 64" aria-hidden="true">
+							<circle cx="32" cy="32" r="28" />
+							<circle class="left" cx="32" cy="32" r="28" pathLength="100" />
+							<text x="32" y="40">3</text>
+						</svg>
+						<span class="press">Send now</span>
+					</>
+				)}
+			</div>
+		)
+	}
+	<figcaption>
+		{p.feature ? <a href={`/features#${p.feature}`}>{p.title}</a> : p.title}
+		{
+			p.kind === 'bars' && (
+				<small>
+					{p.note} Measurements:{' '}
+					{p.prs.map((pr, i) => (
+						<>
+							{i > 0 && ', '}
+							<a href={`${site.repo}/pull/${pr}`}>#{pr}</a>
+						</>
+					))}
+				</small>
+			)
+		}
+	</figcaption>
+</figure>
+
+<style>
+	.picture {
+		display: grid;
+		grid-template-rows: 1fr auto;
+		margin: 0;
+		overflow: hidden;
+		line-height: 1.35;
+	}
+	.stage {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		min-height: 10rem;
+		padding: 1.25rem;
+		background: var(--surface-tint);
+		font-size: 0.875rem;
+	}
+	ul,
+	dl,
+	dd {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	img {
+		width: 2rem;
+		height: 2rem;
+		border-radius: 50%;
+	}
+	small {
+		display: block;
+		color: var(--muted-foreground);
+	}
+	.good {
+		color: var(--success-foreground);
+	}
+	figcaption {
+		padding: 0.8rem 1.1rem 0.9rem;
+		font-weight: 700;
+		text-wrap: balance;
+		> a {
+			color: var(--foreground);
+			text-decoration: none;
+			&:hover {
+				color: var(--primary);
+				text-decoration: underline;
+			}
+		}
+		small {
+			display: block;
+			margin-top: 0.2rem;
+			color: var(--muted-foreground);
+			font-size: 0.8125rem;
+			font-weight: 400;
+		}
+	}
+
+	/* Shared pieces */
+	.sheet {
+		flex: 1;
+		max-width: 15rem;
+		padding: 0.5rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-xl);
+		background: var(--card);
+	}
+	.orbit {
+		position: relative;
+		display: grid;
+		place-items: center;
+		width: 9.5rem;
+		aspect-ratio: 1;
+		border: 2px solid color-mix(in oklab, var(--primary) 35%, transparent);
+		border-radius: 50%;
+		> img {
+			position: absolute;
+			width: 2.5rem;
+			height: 2.5rem;
+			transform: rotate(var(--turn)) translate(4.75rem) rotate(calc(-1 * var(--turn)));
+		}
+	}
+
+
+	.row {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		padding: 0.3rem 0.4rem;
+		> :nth-child(2) {
+			flex: 1;
+		}
+		.icon {
+			font-size: 1.5rem;
+		}
+		.icon:not(.good) {
+			color: var(--primary);
+		}
+	}
+	.press {
+		padding: 0.3rem 0.9rem;
+		text-align: center;
+		border-radius: 999px;
+		background: var(--primary);
+		color: var(--primary-foreground);
+		font-weight: 700;
+		& + .press {
+			background: var(--muted);
+			color: var(--foreground);
+		}
+	}
+	.track {
+		display: block;
+		flex: 1;
+	}
+	.bar {
+		display: block;
+		width: var(--size);
+		min-width: 0.25rem;
+		height: 0.6rem;
+		border-radius: 999px;
+		background: var(--brand-mint);
+		transform-origin: left;
+	}
+	.disc {
+		position: relative;
+		display: grid;
+		place-items: center;
+		width: 3.75rem;
+		height: 3.75rem;
+		border: 2px solid var(--primary);
+		border-radius: 50%;
+		background: var(--card);
+		color: var(--primary);
+		font-size: 1.9rem;
+		img {
+			width: 100%;
+			height: 100%;
+		}
+	}
+	.label {
+		color: var(--foreground);
+		font-size: 0.8125rem;
+		font-weight: 600;
+		text-align: center;
+	}
+
+	/* Before and now */
+	.is-bars .stage {
+		display: grid;
+		gap: 1.1rem;
+		align-content: center;
+		justify-content: stretch;
+	}
+	dt {
+		margin-bottom: 0.3rem;
+		font-weight: 700;
+	}
+	dd {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+	}
+	.when {
+		width: 3.1rem;
+		color: var(--muted-foreground);
+	}
+	dd .track {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		/* Room for the number after the longest bar. */
+		padding-right: 5.5rem;
+	}
+	dd .bar {
+		flex: none;
+		height: 0.9rem;
+	}
+	.value {
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+	.before .bar {
+		background: color-mix(in oklab, var(--muted-foreground) 45%, var(--background));
+	}
+	.now {
+		.bar {
+			background: var(--success-foreground);
+		}
+		.value {
+			font-weight: 800;
+		}
+	}
+
+	/* From one place to another */
+	.stop {
+		display: grid;
+		justify-items: center;
+		gap: 0.4rem;
+		min-width: 4rem;
+	}
+	.is-route .stage {
+		align-items: center;
+	}
+	.many {
+		display: flex;
+		width: auto;
+		padding-inline: 0.8rem;
+		border-radius: 999px;
+		gap: 0.3rem;
+		.icon:not(:first-child) {
+			opacity: 0.45;
+			font-size: 1.5rem;
+		}
+	}
+	.badge {
+		position: absolute;
+		right: -0.4rem;
+		bottom: -0.3rem;
+		display: grid;
+		place-items: center;
+		width: 1.6rem;
+		height: 1.6rem;
+		border-radius: 50%;
+		background: var(--foreground);
+		color: var(--background);
+		font-size: 0.95rem;
+	}
+	.away {
+		.disc {
+			border-style: dashed;
+			border-color: var(--muted-foreground);
+			color: var(--muted-foreground);
+		}
+		img {
+			opacity: 0.55;
+			filter: grayscale(1);
+		}
+	}
+	.way {
+		position: relative;
+		flex: 1;
+		min-width: 1.75rem;
+		max-width: 6rem;
+		height: 3px;
+		margin-bottom: 1.6rem;
+		border-radius: 999px;
+		background: var(--brand-gradient);
+		/* Which way the file goes. */
+		&::after,
+		&.back::before {
+			content: '';
+			position: absolute;
+			right: 0;
+			top: 50%;
+			width: 0.55rem;
+			height: 0.55rem;
+			border: solid var(--brand-mint);
+			border-width: 3px 3px 0 0;
+			transform: translateY(-50%) rotate(45deg);
+		}
+		&.back::before {
+			right: auto;
+			left: 0;
+			border-color: var(--brand-periwinkle);
+			transform: translateY(-50%) rotate(-135deg);
+		}
+		.file {
+			position: absolute;
+			left: calc(50% - 0.9rem);
+			bottom: 0.4rem;
+			width: 1.8rem;
+		}
+	}
+
+	/* Menus */
+	.picked {
+		width: 3.5rem;
+		padding: 0.3rem;
+		border-radius: var(--radius-lg);
+		background: var(--primary-tint);
+	}
+	.is-menu .sheet {
+		flex: none;
+		align-self: center;
+		padding: 0.35rem;
+		li {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 0.75rem;
+			padding: 0.25rem 0.6rem;
+			border-radius: var(--radius-md);
+			white-space: nowrap;
+		}
+		.on {
+			background: var(--primary);
+			color: var(--primary-foreground);
+			font-weight: 700;
+		}
+	}
+	.is-menu .submenu {
+		align-self: center;
+		margin: 3.4rem 0 0 -0.6rem;
+	}
+
+	.is-notice .track {
+		margin: 0.4rem;
+		border-radius: 999px;
+		background: var(--muted);
+	}
+
+	/* The Mac menu bar and its panel */
+	.is-panel .stage {
+		flex-direction: column;
+		padding: 0 1.25rem 1.25rem;
+		background: linear-gradient(var(--primary-tint), var(--surface-tint));
+	}
+	.menubar {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 0.75rem;
+		align-self: stretch;
+		margin-inline: -1.25rem;
+		padding: 0.3rem 0.9rem;
+		background: var(--card);
+		font-size: 0.8125rem;
+		font-weight: 600;
+		img {
+			box-sizing: content-box;
+			width: 1.1rem;
+			height: 1.1rem;
+			padding: 0.15rem 0.4rem;
+			border-radius: var(--radius-sm);
+			background: var(--primary-tint);
+		}
+	}
+	.is-panel .sheet {
+		flex: none;
+		align-self: flex-end;
+		width: 100%;
+	}
+	.drop {
+		border-radius: var(--radius-lg);
+		background: var(--primary-tint);
+		outline: 2px dashed var(--primary);
+		.file {
+			width: 1.6rem;
+		}
+	}
+	.dot {
+		width: 0.7rem;
+		height: 0.7rem;
+		border: 2px solid var(--muted-foreground);
+		border-radius: 50%;
+	}
+	.online {
+		border-color: var(--success-foreground);
+		background: var(--success-foreground);
+	}
+
+	.is-faces .stage {
+		display: grid;
+		grid-template-columns: repeat(5, minmax(0, 3.25rem));
+		align-content: center;
+		img {
+			width: 100%;
+			height: auto;
+		}
+	}
+	.is-code .stage {
+		flex-wrap: wrap;
+		align-content: center;
+		padding-inline: 0.5rem;
+		gap: 0.3rem;
+		.press {
+			padding-inline: 0.7rem;
+			font-size: 0.9375rem;
+			background: var(--card);
+			color: var(--foreground);
+			box-shadow: inset 0 0 0 2px var(--primary);
+			&:first-child {
+				background: var(--primary);
+				color: var(--primary-foreground);
+			}
+		}
+	}
+
+	.screen {
+		border: 1px solid var(--border);
+		display: grid;
+		gap: 0.5rem;
+		width: 100%;
+		padding: 1rem;
+		border-radius: var(--radius-lg);
+		background: var(--brand-ink);
+		color: var(--brand-paper);
+		font-size: 0.8125rem;
+		i,
+		.good {
+			color: var(--brand-mint);
+		}
+	}
+	.switch {
+		width: 2rem;
+		height: 1.15rem;
+		border-radius: 999px;
+		background: radial-gradient(circle at calc(100% - 0.575rem) 50%, var(--card) 0.4rem, transparent 0.42rem) var(--primary);
+	}
+
+	.is-icons .stage {
+		gap: 0.25rem;
+		.stop {
+			flex: 1;
+			min-width: 0;
+			color: var(--primary);
+			font-size: 2rem;
+		}
+		.label {
+			font-size: 0.75rem;
+		}
+	}
+
+	.is-map .stage {
+		padding-block: 1.75rem;
+	}
+
+	.pieces {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		width: 100%;
+		.bar {
+			flex: 3;
+			height: 0.9rem;
+			background: var(--primary);
+		}
+		.rest {
+			flex: 2;
+			background: var(--brand-mint);
+		}
+		.disc {
+			width: 2.75rem;
+			height: 2.75rem;
+			border: 2px dashed var(--warning);
+			color: var(--foreground);
+			font-size: 1.4rem;
+		}
+		.good {
+			font-size: 2rem;
+		}
+	}
+	.ring-count {
+		width: 6rem;
+		fill: none;
+		stroke: var(--secondary);
+		stroke-width: 5;
+		.left {
+			stroke: var(--primary);
+			stroke-dasharray: 60 100;
+			stroke-linecap: round;
+			transform: rotate(-90deg);
+			transform-origin: center;
+		}
+		text {
+			fill: var(--foreground);
+			stroke: none;
+			font-size: 1.4rem;
+			font-weight: 800;
+			text-anchor: middle;
+		}
+	}
+	.is-countdown .stage {
+		gap: 1.25rem;
+	}
+
+	/* The bars grow and the file travels as the picture scrolls in; elsewhere they are just there. */
+	@media (prefers-reduced-motion: no-preference) {
+		@supports (animation-timeline: view()) {
+			.stage .bar {
+				animation: grow linear both;
+				animation-timeline: view();
+				animation-range: entry 0% cover 25%;
+			}
+			.way .file {
+				animation: travel linear both;
+				animation-timeline: view();
+				animation-range: entry 0% cover 35%;
+			}
+		}
+	}
+	@keyframes grow {
+		from {
+			transform: scaleX(0);
+		}
+	}
+	@keyframes travel {
+		from {
+			left: 0;
+			opacity: 0;
+		}
+	}
+</style>

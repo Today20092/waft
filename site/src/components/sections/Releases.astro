@@ -1,9 +1,11 @@
 ---
+import Picture from '@/components/Picture.astro'
 import ReleaseGarden from '@/components/ReleaseGarden.astro'
 import Icon from '@/components/ui/Icon.astro'
 import Note from '@/components/ui/Note.astro'
 import SeedDot from '@/components/ui/SeedDot.astro'
 import { getFeatures } from '@/data/featureCollection'
+import { pictures } from '@/data/pictures'
 import { getTimeline, releaseDate } from '@/data/releaseCollection'
 
 // The releases as a row of dandelions to jump from, then the timeline, with whatever the page
@@ -20,7 +22,10 @@ const anchor = (version: string) => `v${version}`
 	<ol class="timeline" aria-label="Releases">
 		{
 			timeline.map(({ release: r, tests }) => {
-				const seeds = features.filter((f) => f.since === r.version)
+				const shown = pictures[r.version] ?? []
+				// The pictures name their own features; the rest keep a seed.
+				const seeds = features.filter((f) => f.since === r.version && !shown.some((p) => p.feature === f.slug))
+				const Words = shown.length ? 'details' : 'div'
 				return (
 					<li id={anchor(r.version)} class:list={{ newest: r === newest }}>
 						<article aria-labelledby={`${anchor(r.version)}-title`}>
@@ -37,6 +42,11 @@ const anchor = (version: string) => `v${version}`
 									{releaseDate.format(r.date)}
 								</time>
 							</header>
+							{shown.length > 0 && (
+								<div class="pictures">
+									{shown.map((picture) => <Picture picture={picture} />)}
+								</div>
+							)}
 							{seeds.length > 0 && (
 								<ul class="seeds" aria-label={`Features new in ${r.version}`}>
 									{seeds.map((f) => (
@@ -49,17 +59,25 @@ const anchor = (version: string) => `v${version}`
 									))}
 								</ul>
 							)}
-							<ul class="notes">
-								{r.notes.length > 0 ? r.notes.map((note) => <li><Note line={note} /></li>) : r.fixes.length === 0 && <li>Fixes and improvements.</li>}
-							</ul>
-							{r.fixes.length > 0 && (
-								<>
-									<h3 class="fixes">Fixes</h3>
-									<ul class="notes">
-										{r.fixes.map((fix) => <li><Note line={fix} /></li>)}
-									</ul>
-								</>
-							)}
+							<Words class="words">
+								{shown.length > 0 && (
+									<summary>
+										Read the notes{r.fixes.length > 0 && ` and ${r.fixes.length} ${r.fixes.length === 1 ? 'fix' : 'fixes'}`}
+										<span class="sr-only"> for {r.version}</span>
+									</summary>
+								)}
+								<ul class="notes">
+									{r.notes.length > 0 ? r.notes.map((note) => <li><Note line={note} /></li>) : r.fixes.length === 0 && <li>Fixes and improvements.</li>}
+								</ul>
+								{r.fixes.length > 0 && (
+									<>
+										<h3 class="fixes">Fixes</h3>
+										<ul class="notes">
+											{r.fixes.map((fix) => <li><Note line={fix} /></li>)}
+										</ul>
+									</>
+								)}
+							</Words>
 							<a class="text-link" href={r.url}>
 								Downloads and full notes<span class="sr-only"> for {r.version}</span>
 								<Icon name="ArrowUpRight" />
@@ -146,12 +164,26 @@ const anchor = (version: string) => `v${version}`
 			}
 		}
 	}
+	/* Two across, and the one left over takes the whole row. */
+	.pictures {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 1rem;
+		margin-top: 1.25rem;
+		> :global(.picture) {
+			flex: 1 1 min(100%, 17rem);
+		}
+		> :global(.is-bars) {
+			flex-basis: 100%;
+		}
+	}
+	.words,
 	.tests {
 		margin-top: 0.75rem;
 		font-size: 0.9375rem;
 		summary {
 			width: fit-content;
-			padding-block: 0.4rem;
+			padding-block: 0.5rem;
 			color: var(--muted-foreground);
 			font-weight: 600;
 			cursor: pointer;
@@ -159,6 +191,8 @@ const anchor = (version: string) => `v${version}`
 				color: var(--foreground);
 			}
 		}
+	}
+	.tests {
 		section {
 			margin-top: 1rem;
 		}

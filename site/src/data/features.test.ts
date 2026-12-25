@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import type { Board } from './board.ts'
 import { placeSeeds, view } from './dandelion.ts'
 import { entries, resolveFeatures } from './features.ts'
+import { pictures } from './pictures.ts'
 
 const emptyBoard: Board = {
 	heard: [],
@@ -68,4 +69,24 @@ test('seeds stay on the drawing and far enough apart to tap', () => {
 				)
 		}
 	}
+})
+
+test('every version with a new feature has pictures, and each speedup shows a gain', () => {
+	const since = new Map(entries.map((e) => [e.slug, e.since]))
+	for (const version of new Set(since.values()))
+		assert.ok(
+			!version || pictures[version]?.length,
+			`${version}: add it to pictures.ts`
+		)
+	for (const [version, list] of Object.entries(pictures))
+		for (const p of list) {
+			if (p.feature) assert.equal(since.get(p.feature), version, p.title)
+			assert.ok(p.title.split(' ').length <= 8, `${p.title}: too long`)
+			if (p.kind === 'bars')
+				for (const { before, after, unit, label } of p.rows)
+					assert.ok(
+						unit.endsWith('/s') ? after > before : after < before,
+						label
+					)
+		}
 })
