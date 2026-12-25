@@ -17,8 +17,8 @@ sha2 = "0.10"
 data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
-# The open protocol (ADR 0022), pinned to a commit until its v2 release (#651).
-peerdrop = { git = "https://github.com/Today20092/peerdrop", rev = "ebd8462e11ab77f5f76e1aa379230df4001e2d89" }
+# The open protocol (ADR 0022), at a release. Dependabot opens the PR for the next one.
+peerdrop = { git = "https://github.com/Today20092/peerdrop", tag = "v0.1.0" }
 n0-future = "0.3"
 serde.workspace = true
 serde_json.workspace = true
