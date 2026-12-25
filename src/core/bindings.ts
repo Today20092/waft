@@ -1417,7 +1417,10 @@ export type OutboxEntry_Deserialize = {
 	items: SendItem_Deserialize[],
 	state: OutboxState_Deserialize,
 	createdAtMs: number,
-	/**  When the current 7-day wait started (creation, or the last "keep"). */
+	/**
+	 *  When the current 7-day wait started (creation, or the last "keep"), or
+	 *  a holder took it.
+	 */
 	waitingSinceMs?: number,
 	/**
 	 *  Why it isn't held, when a holder refused: "Desktop is full, kept on
@@ -1452,7 +1455,10 @@ export type OutboxEntry_Serialize = {
 	items: SendItem_Serialize[],
 	state: OutboxState_Serialize,
 	createdAtMs: number,
-	/**  When the current 7-day wait started (creation, or the last "keep"). */
+	/**
+	 *  When the current 7-day wait started (creation, or the last "keep"), or
+	 *  a holder took it.
+	 */
 	waitingSinceMs: number,
 	/**
 	 *  Why it isn't held, when a holder refused: "Desktop is full, kept on

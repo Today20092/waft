@@ -731,13 +731,13 @@ struct Access {
 /// nothing saved needs any more: Android keeps a few hundred an app, then drops
 /// the oldest, which can be the save folder (#726).
 pub fn release_unused_access(storage: &FileStorage) {
-    let release = || {
+    let release = || -> waft_core::Result<()> {
         let old: Access = call("oldAccess", serde_json::json!({}))?;
         let uris = storage.unmentioned(old.uris)?;
         if !uris.is_empty() {
             call::<serde_json::Value>("releaseAccess", Access { uris })?;
         }
-        waft_core::Result::Ok(())
+        Ok(())
     };
     if let Err(err) = release() {
         eprintln!("waft: unused file access: {err}");
