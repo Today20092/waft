@@ -16,9 +16,14 @@ async function client(browser: Browser): Promise<Page> {
 		const w = window as {
 			showSaveFilePicker?: unknown
 			showDirectoryPicker?: unknown
+			copied?: string
 		}
 		delete w.showSaveFilePicker
 		delete w.showDirectoryPicker
+		// Headless browsers share no clipboard: keep what Copy link copies.
+		navigator.clipboard.writeText = async (text) => {
+			w.copied = text
+		}
 	})
 	// As Safari does: it refuses the certificate of a host name ending in a dot (#695).
 	const dotted = /^(https|wss):\/\/[^/]+\.(:\d+)?\//
@@ -42,11 +47,14 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 
 	// Opened right after page load: the core waits for the relay before showing a link (#192).
 	await host.getByRole('button', { name: 'Add a contact' }).click()
-	const link =
-		(await host
-			.getByRole('dialog')
-			.getByText(/^https:\/\/usewaft\.app\/pair#/)
-			.textContent({ timeout: 30_000 })) ?? ''
+	await host
+		.getByRole('dialog')
+		.getByRole('button', { name: 'Copy link' })
+		.click({ timeout: 30_000 })
+	const link = await host.evaluate(
+		() => (window as { copied?: string }).copied ?? ''
+	)
+	expect(link).toMatch(/^https:\/\/usewaft\.app\/pair#/)
 	expect(addrs(link), 'the invite link has no relay address').not.toEqual([])
 
 	await joiner.getByRole('button', { name: 'Add a contact' }).click()
