@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
+import { withActivity } from '@/lib/activity-fixture'
 import { SenderProvider, useSenderContext } from './SenderProvider'
 
 vi.mock('@/lib/platform', async (original) => ({
@@ -40,7 +41,7 @@ async function open(path: string) {
 	}
 	render(
 		<MemoryRouter initialEntries={[path]}>
-			<CoreProvider client={client as unknown as WaftClient}>
+			<CoreProvider client={withActivity(client) as unknown as WaftClient}>
 				<TransfersProvider>
 					<SenderProvider>
 						<Routes>

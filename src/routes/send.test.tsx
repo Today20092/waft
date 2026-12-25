@@ -13,6 +13,7 @@ import type {
 	TransferStatus,
 } from '@/core/types'
 import { t } from '@/i18n'
+import { withActivity } from '@/lib/activity-fixture'
 import { waitingStatus } from '@/lib/send-lifecycle'
 import { SendPage } from './send'
 
@@ -79,7 +80,7 @@ async function openSend(shell: Partial<WaftClient>) {
 	} as unknown as WaftClient
 	render(
 		<MemoryRouter>
-			<CoreProvider client={client}>
+			<CoreProvider client={withActivity(client)}>
 				<TransfersProvider>
 					<SenderProvider>
 						<SendPage />
@@ -372,7 +373,7 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
-				<CoreProvider client={client}>
+				<CoreProvider client={withActivity(client)}>
 					<TransfersProvider>
 						<SenderProvider>
 							<SendPage />
@@ -461,7 +462,7 @@ describe('a person with two devices (#129)', () => {
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
-				<CoreProvider client={client}>
+				<CoreProvider client={withActivity(client)}>
 					<TransfersProvider>
 						<SenderProvider>
 							<SendPage />
@@ -576,6 +577,24 @@ describe('the Sending screen', () => {
 			data: state ? [{ ...entry, state, wake }] : [],
 		}) as unknown as CoreEvent
 
+	/** The core's word that the entry left the Outbox, and its last try: its
+	 * own id when none ran. */
+	const left = (transfer = entry.id) =>
+		({
+			kind: 'activity',
+			data: [
+				{
+					id: entry.id,
+					to: sam,
+					place: 'left',
+					transfer,
+					outbox: entry.id,
+					standby: null,
+					history: null,
+				},
+			],
+		}) as CoreEvent
+
 	/** The core's record of how a held send ended, under the entry's id. */
 	const heldEnd = (outcome: object, delivery: Delivery) =>
 		({
@@ -627,6 +646,8 @@ describe('the Sending screen', () => {
 		expect(text(/Cancelled/)).toBeNull()
 		send.emit(outbox(null))
 		expect(text(/Cancelled/)).toBeNull()
+		send.emit(left())
+		expect(text(/Cancelled/)).toBeNull()
 		expect(text(/^Delivered$/)).not.toBeNull()
 		expect(screen.getByRole('heading', { name: 'Sent' })).toBeTruthy()
 	})
@@ -646,6 +667,7 @@ describe('the Sending screen', () => {
 		)
 		send.emit(heldEnd(outcome, ended))
 		send.emit(outbox(null))
+		send.emit(left())
 		expect(text(words)).not.toBeNull()
 	})
 
@@ -755,7 +777,8 @@ describe('the Sending screen', () => {
 	})
 
 	it('follows a recipient the core moved to the Outbox (#584)', async () => {
-		const send = await sending()
+		// The core says where each recipient is; this one says it by hand.
+		const send = await sending({ listActivity: async () => [] })
 		send.publish({
 			states: { 'contact:sam': { kind: 'queued', entry: 'o1' } },
 			results: got('queued'),
@@ -765,6 +788,21 @@ describe('the Sending screen', () => {
 			screen.getByRole('heading', { name: 'Waiting to send' })
 		).toBeTruthy()
 		send.emit(outbox({ kind: 'queued' }))
+		// Its row is the send's, found by the transfer the screen was given.
+		send.emit({
+			kind: 'activity',
+			data: [
+				{
+					id: 't1',
+					to: sam,
+					place: 'waiting',
+					transfer: null,
+					outbox: 'o1',
+					standby: null,
+					history: null,
+				},
+			],
+		})
 		expect(
 			text(/^Sam is online\. Waft keeps trying to send it\.$/)
 		).not.toBeNull()
@@ -854,18 +892,18 @@ describe('the Sending screen', () => {
 			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
 		)
 		send.emit(outbox(null))
+		send.emit(left())
 		expect(text(/^Cancelled$/)).not.toBeNull()
 	})
 
-	it('follows a send delivered between two renders to how it ended', async () => {
+	it('shows how a send ended from its last try, once its entry has left', async () => {
 		const send = await queued()
 		send.emit(outbox({ kind: 'queued' }))
-		// Delivering by its own try, then done and gone, before React renders.
-		act(() => {
-			send.emit(outbox({ kind: 'delivering', transfer: 't1' }))
-			send.emit(outbox(null))
-		})
+		// Delivered by its own try and gone before this screen drew either: the
+		// core saw both lists and says which try it was.
 		send.deliver()
+		send.emit(outbox(null))
+		send.emit(left('t1'))
 		expect(text(/Cancelled/)).toBeNull()
 		expect(text(/^Delivered$/)).not.toBeNull()
 	})
@@ -1205,7 +1243,7 @@ describe('a Wormhole code share', () => {
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
-				<CoreProvider client={client}>
+				<CoreProvider client={withActivity(client)}>
 					<TransfersProvider>
 						<SenderProvider>
 							<SendPage />
@@ -1281,7 +1319,7 @@ describe('a link share', () => {
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
-				<CoreProvider client={client}>
+				<CoreProvider client={withActivity(client)}>
 					<TransfersProvider>
 						<SenderProvider>
 							<SendPage />
@@ -1406,7 +1444,7 @@ describe('changing what to send', () => {
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
-				<CoreProvider client={client}>
+				<CoreProvider client={withActivity(client)}>
 					<TransfersProvider>
 						<SenderProvider>
 							<SendPage />

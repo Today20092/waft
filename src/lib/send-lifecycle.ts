@@ -1,13 +1,11 @@
-// A send's life once it leaves the selection: the Outbox entries waiting for
-// offline contacts, followed across the lists the core sends, and what their
-// rows on Send and in History's "Waiting to send" say. Pure: no React, no DOM.
+// A send's life once it leaves the selection: what the rows of the Outbox
+// entries waiting for offline contacts say, on Send and in History's "Waiting
+// to send". Pure: no React, no DOM.
 
 import type {
 	Contact,
 	DeviceKind,
 	OutboxEntry,
-	OutboxId,
-	TransferId,
 	TransferStatus,
 	WakeStage,
 } from '@/core'
@@ -26,77 +24,6 @@ export const wasTaken = (share?: TransferStatus) =>
 		share.states.wormhole?.kind === 'transferring' ||
 		share.outcome?.kind === 'completed' ||
 		share.results.link?.delivery === 'served')
-
-/** A row that follows the Outbox entry its send waits in. */
-export interface Following {
-	outbox?: OutboxId
-	transfer?: TransferId
-	/** The entry left the Outbox. */
-	gone?: boolean
-}
-
-/**
- * Follows the Outbox entries sends queued. An entry only counts as gone once
- * it was seen: the list can lag the send that queued it. Fed every list the
- * core sends, not just the one rendered, it keeps each entry's last delivery
- * try: a send delivered fast can queue, deliver and leave between two renders.
- */
-export class OutboxTracker {
-	private readonly seen = new Set<OutboxId>()
-	private readonly tries = new Map<OutboxId, TransferId>()
-	/** What the core listed last: the rendered list can be the one before. */
-	private latest: OutboxEntry[] = []
-
-	/** Takes in a list the core sent. */
-	observe(entries: OutboxEntry[]): void {
-		this.latest = entries
-		for (const e of entries) {
-			this.seen.add(e.id)
-			if (e.state.kind === 'delivering') this.tries.set(e.id, e.state.transfer)
-			else this.tries.delete(e.id)
-		}
-	}
-
-	/** Whether `id` was seen and isn't in `entries`, the list shown now. */
-	left(id: OutboxId | undefined, entries: OutboxEntry[]): boolean {
-		this.see(entries)
-		const listed = (e: OutboxEntry) => e.id === id
-		return (
-			!!id &&
-			this.seen.has(id) &&
-			!entries.some(listed) &&
-			!this.latest.some(listed)
-		)
-	}
-
-	/**
-	 * `row` following its entry in `entries`: the entry's own transfer while it
-	 * delivers; once gone, its last try, or for a held send the end the core
-	 * recorded under the entry's id. `row` itself when nothing changed.
-	 */
-	follow<R extends Following>(row: R, entries: OutboxEntry[]): R {
-		const id = row.outbox
-		const gone = this.left(id, entries)
-		if (!id || row.gone || !this.seen.has(id)) return row
-		const state = entries.find((e) => e.id === id)?.state
-		if (!state && !gone) return row
-		const next: R = !state
-			? {
-					...row,
-					gone: true,
-					transfer: row.transfer ?? this.tries.get(id) ?? id,
-				}
-			: {
-					...row,
-					transfer: state.kind === 'delivering' ? state.transfer : undefined,
-				}
-		return next.transfer === row.transfer && next.gone === row.gone ? row : next
-	}
-
-	private see(entries: OutboxEntry[]) {
-		for (const e of entries) this.seen.add(e.id)
-	}
-}
 
 /** What one Outbox entry's row says, on Send and in "Waiting to send". */
 export interface OutboxRow {

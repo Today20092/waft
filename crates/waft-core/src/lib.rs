@@ -4,6 +4,7 @@
 //! Modules: Transfer, Contacts, Nearby, Outbox, History, Settings. Seams:
 //! [`Platform`] and [`Storage`], with one adapter per platform.
 
+mod activity;
 mod app_tokens;
 mod blobs;
 mod contacts;
@@ -42,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
+pub use activity::{Place, Placed};
 pub use app_tokens::{AppAccess, AppToken, AppTokenLink, NewAppToken};
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
@@ -233,6 +235,7 @@ impl Core {
             events,
             platform,
         });
+        (inner.events).loaded(inner.outbox.list(), inner.history.list());
         inner.held.sweep_orphans().await;
         #[cfg(not(target_family = "wasm"))]
         {
@@ -329,6 +332,7 @@ impl Core {
             CoreEvent::DropFolders(self.drop_folders()),
             CoreEvent::DropFolderPending(self.drop_folder_pending()),
             CoreEvent::History(self.history()),
+            CoreEvent::Activity(self.activity()),
             CoreEvent::Held(self.inner.held.list()),
         ]
     }
@@ -854,6 +858,13 @@ impl Core {
 
     pub fn history(&self) -> Vec<HistoryEntry> {
         self.inner.history.list()
+    }
+
+    /// Where each send and receive is now: one row for each recipient, joined
+    /// from Transfers, the Outbox and History (`activity`). Sent whole as
+    /// `CoreEvent::Activity` whenever it changes.
+    pub fn activity(&self) -> Vec<Placed> {
+        self.inner.events.activity()
     }
 
     /// What a feedback report may attach: recent error kinds and how recent

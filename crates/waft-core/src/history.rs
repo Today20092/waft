@@ -346,7 +346,7 @@ fn attempts_queued(row: &mut HistoryEntry, outbox: &[OutboxEntry]) -> bool {
 }
 
 /// Where the row that counts for `id` is (see [`History::origin`]).
-fn origin_of(entries: &[HistoryEntry], id: &TransferId) -> Option<usize> {
+pub(crate) fn origin_of(entries: &[HistoryEntry], id: &TransferId) -> Option<usize> {
     let retried = |id| entries.iter().position(|e| e.retries.rows.contains(id));
     let queued =
         || (entries.iter()).position(|e| e.id != *id && e.queued.iter().any(|(_, q)| q.0 == id.0));

@@ -1,22 +1,68 @@
-// Where History shows each transfer: in progress, needing attention, or
-// completed. The core's live transfers, Outbox and records overlap (a queued
-// send is in all three while it goes out), so this picks one place for each
-// delivery. Pure: no React, no DOM.
+// What the screens read from the core's Activity: where each send and receive
+// is now. The core decides the place (`crates/waft-core/src/activity.rs`);
+// this only looks up the record each row names. Pure: no React, no DOM.
 
 import {
 	type HistoryEntry,
 	type IncomingOffer,
 	type OutboxEntry,
-	type ReceiveConflict,
+	type OutboxId,
+	type Place,
+	type Placed,
+	type Recipient,
 	recipientKey,
+	type TransferId,
 	type Transfers,
 	type TransferView,
 } from '@/core'
 
 /** Sends waiting in the Outbox. A standby copy beside a direct offer belongs
- * to the Sending screen, so it isn't one (ADR 0013). */
-export const waitingSends = (outbox: OutboxEntry[] | undefined) =>
-	(outbox ?? []).filter((e) => !e.alongside)
+ * to the Sending screen, so the core gives it no row of its own (ADR 0013). */
+export function waitingSends(
+	placed: Placed[] | undefined,
+	outbox: OutboxEntry[] | undefined
+): OutboxEntry[] {
+	const sends = new Set(
+		placed?.flatMap((p) => (p.outbox && p.place !== 'left' ? [p.outbox] : []))
+	)
+	return (outbox ?? []).filter((e) => sends.has(e.id))
+}
+
+/** One recipient of a send a screen started, by what the core gave for it. */
+export interface Following {
+	recipient: Recipient
+	outbox?: OutboxId
+	transfer?: TransferId
+	/** The entry left the Outbox. */
+	gone?: boolean
+	/** The standby copy a holder keeps beside its offer (ADR 0013). */
+	standby?: OutboxId
+}
+
+/**
+ * `row` as the core places it now: in the Outbox entry that took it over, on
+ * that entry's transfer while it delivers, and once the entry is gone on its
+ * last try. `row` itself while the core lists nothing for it yet.
+ */
+export function follow<R extends Following>(row: R, placed: Placed[]): R {
+	const key = recipientKey(row.recipient)
+	const id = row.outbox ?? row.transfer
+	const found =
+		(row.outbox && placed.find((p) => p.outbox === row.outbox)) ||
+		placed.find((p) => p.id === id && recipientKey(p.to) === key)
+	if (!found) return row
+	return {
+		...row,
+		transfer: found.transfer ?? undefined,
+		outbox: found.outbox ?? undefined,
+		gone: found.place === 'left' || undefined,
+		standby: found.standby ?? undefined,
+	}
+}
+
+/** Whether Outbox entry `id` was listed and has left. */
+export const leftOutbox = (placed: Placed[], id: OutboxId | undefined) =>
+	!!id && placed.some((p) => p.outbox === id && p.place === 'left')
 
 export interface Activity {
 	running: TransferView[]
@@ -32,64 +78,54 @@ export interface Activity {
 	completed: HistoryEntry[]
 }
 
-export function placeActivity({
+/** The record each placed row names, by where History shows it. */
+export function activityOf({
+	placed = [],
 	transfers,
-	outbox,
+	outbox = [],
 	records = [],
-	conflicts = [],
 	offers = [],
 }: {
+	placed?: Placed[]
 	transfers: Transfers
 	outbox?: OutboxEntry[]
 	records?: HistoryEntry[]
-	conflicts?: ReceiveConflict[]
 	offers?: IncomingOffer[]
 }): Activity {
-	// A record and its transfer's last event can come in either order.
-	const recorded = new Set(records.map((r) => r.id))
-	const live = Object.values(transfers)
-		.filter((v) => !v.outcome && !recorded.has(v.id))
-		.sort((a, b) => b.startedAtMs - a.startedAtMs)
-	const asks = new Set(conflicts.map((c) => c.transfer))
-	// An entry going out now shows as its transfer, with its progress.
-	const queue = waitingSends(outbox).filter(
-		({ id, state }) =>
-			!recorded.has(id) &&
-			!(
-				state.kind === 'delivering' &&
-				(recorded.has(state.transfer) ||
-					live.some((v) => v.id === state.transfer))
+	const at = (place: Place) => placed.filter((p) => p.place === place)
+	const views = (place: Place) =>
+		[...new Set(at(place).map((p) => p.transfer))]
+			.flatMap((id) => transfers[id ?? ''] ?? [])
+			.sort((a, b) => b.startedAtMs - a.startedAtMs)
+	const entries = (place: Place) =>
+		at(place).flatMap((p) => outbox.find((e) => e.id === p.outbox) ?? [])
+	const byId = new Map(records.map((r) => [r.id, r]))
+	const rows = (place: Place) => {
+		const about = new Map<string, Set<string>>()
+		for (const { history, to } of at(place)) {
+			if (!history) continue
+			const keys = about.get(history) ?? new Set()
+			about.set(history, keys.add(recipientKey(to)))
+		}
+		return [...about].flatMap(([id, keys]) => {
+			const r = byId.get(id)
+			if (!r) return []
+			// Whoever is under way has a row of their own: this one is about the rest.
+			const recipients = r.recipients.filter((to) => keys.has(recipientKey(to)))
+			if (recipients.length === r.recipients.length) return [r]
+			const results = Object.fromEntries(
+				Object.entries(r.results).filter(([key]) => keys.has(key))
 			)
-	)
-	const waits = new Set(outbox?.map((e) => e.id))
-	// Rows recording how a queued recipient, or another attempt, ended: the
-	// send they came from says it.
-	const ends = new Set(
-		records.flatMap((r) => [...r.queued.map(([, id]) => id), ...r.retries.rows])
-	)
-	const rows = records.flatMap((r) => {
-		if (ends.has(r.id)) return []
-		const away = new Set(
-			[
-				...r.queued.filter(([, id]) => waits.has(id)).map(([to]) => to),
-				...r.retries.running,
-			].map(recipientKey)
-		)
-		if (!away.size) return [r]
-		// Whoever still waits, or is being tried again, is in progress; the row is about the rest.
-		const recipients = r.recipients.filter((to) => !away.has(recipientKey(to)))
-		const results = Object.fromEntries(
-			Object.entries(r.results).filter(([key]) => !away.has(key))
-		)
-		return recipients.length ? [{ ...r, recipients, results }] : []
-	})
+			return [{ ...r, recipients, results }]
+		})
+	}
 	return {
-		running: live.filter((v) => !asks.has(v.id)),
-		waiting: queue.filter((e) => e.state.kind !== 'stale'),
-		asking: live.filter((v) => asks.has(v.id)),
+		running: views('running'),
+		waiting: entries('waiting'),
+		asking: views('asking'),
 		offers: offers.filter((o) => !o.declined),
-		stuck: queue.filter((e) => e.state.kind === 'stale'),
-		attention: rows.filter((r) => r.needsAttention),
-		completed: rows.filter((r) => !r.needsAttention),
+		stuck: entries('stuck'),
+		attention: rows('attention'),
+		completed: rows('completed'),
 	}
 }

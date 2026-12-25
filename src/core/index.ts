@@ -26,6 +26,7 @@ export {
 	useNearby,
 	useNearbyUnavailable,
 	useOutbox,
+	usePlaced,
 	useSettings,
 	useUpdate,
 } from './react'

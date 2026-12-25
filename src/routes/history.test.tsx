@@ -25,7 +25,9 @@ import type {
 	Recipient,
 	Route,
 	TransferOutcome,
+	TransferStatus,
 } from '@/core/types'
+import { placedFrom, withActivity } from '@/lib/activity-fixture'
 import { HistoryPage } from './history'
 
 const sam = { kind: 'contact', id: 'sam' } as const
@@ -101,7 +103,7 @@ async function showing(
 	} as unknown as WaftClient
 	render(
 		<MemoryRouter initialEntries={[{ pathname: '/history', state }]}>
-			<CoreProvider client={client}>
+			<CoreProvider client={withActivity(client)}>
 				<TransfersProvider>
 					<SenderProvider>
 						<ExternalLinks>
@@ -500,11 +502,11 @@ describe('History rows', () => {
 		expect(screen.getByRole('status').textContent).toBe('{"sendTo":["ana"]}')
 	})
 
-	it('stops saying it waits once a send again leaves the Outbox', async () => {
+	it('stops saying it waits once the core says a send again left the Outbox', async () => {
 		const listeners = new Set<(e: CoreEvent) => void>()
-		const emit = (data: object[]) =>
+		const emit = (data: object[], kind = 'outbox') =>
 			act(() => {
-				for (const l of listeners) l({ kind: 'outbox', data } as CoreEvent)
+				for (const l of listeners) l({ kind, data } as CoreEvent)
 			})
 		const resend = vi.fn(async () => ({
 			transfer: null,
@@ -541,7 +543,16 @@ describe('History rows', () => {
 		emit([])
 		expect(status('two.txt')).toMatch(/Sent again/)
 		emit([{ id: 'o1', contact: 'ana', items: [], state: { kind: 'queued' } }])
+		expect(status('two.txt')).toMatch(/Sent again/)
 		emit([])
+		const left = {
+			id: 'o1',
+			to: ana,
+			place: 'left',
+			transfer: 'o1',
+			outbox: 'o1',
+		}
+		emit([...placedFrom({ records: [missedByAna] }), left], 'activity')
 		expect(status('two.txt')).not.toMatch(/Sent again/)
 	})
 
@@ -706,10 +717,12 @@ describe('History’s places (#592)', () => {
 
 	it('opens the right one of two transfers, and follows it to its end', async () => {
 		const { onEvent, emit } = liveCore()
-		const both = [running('one'), running('two')]
+		const both = [running('one'), running('two')] as TransferStatus[]
+		// The core says where each is; this test says it by hand.
 		await showing([], {
 			onEvent,
 			listTransfers: async () => both,
+			listActivity: async () => placedFrom({ transfers: both }),
 		} as unknown as Partial<WaftClient>)
 		fireEvent.click(screen.getByRole('button', { name: 'one.mov, Sam' }))
 		const sheet = () => screen.getByRole('dialog').textContent
@@ -720,6 +733,7 @@ describe('History’s places (#592)', () => {
 			items: [{ name: 'one.mov', size: 100 }],
 		})
 		emit('history', [ended])
+		emit('activity', placedFrom({ transfers: both.slice(1), records: [ended] }))
 		expect(sheet()).toMatch(/Received from Sam.*one\.mov.*Done/)
 		const listed = () =>
 			screen

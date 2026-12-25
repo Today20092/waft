@@ -13,6 +13,7 @@ import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import type { CoreEvent, Holding } from '@/core/types'
 import { useHistoryActivity } from '@/hooks/useActivity'
+import { withActivity } from '@/lib/activity-fixture'
 import { HoldingForOthers } from './HoldingForOthers'
 
 const held = (id: string, forDevice: string, copies: string[] = []) => ({
@@ -67,7 +68,7 @@ function fakeCore(first: Holding, outbox: object[] = []) {
 	}
 	const wrapper = ({ children }: { children: ReactNode }) => (
 		<MemoryRouter initialEntries={['/history']}>
-			<CoreProvider client={client as unknown as WaftClient}>
+			<CoreProvider client={withActivity(client) as unknown as WaftClient}>
 				<Routes>
 					<Route path="/history" element={children} />
 					<Route path="/settings/holding" element={<p>Holding settings</p>} />

@@ -8,7 +8,6 @@ import {
 	type Transfers,
 	type TransferView,
 } from '@/core'
-import { waitingSends } from '@/lib/activity'
 import { inSendOrder, onePerPerson } from '@/lib/people'
 
 /** What is going on with one person; `null` most of the time. */
@@ -37,6 +36,7 @@ const ENDS: RecipientState['kind'][] = [
 ]
 
 /**
+ * @param outbox The sends waiting in the Outbox, standby copies left out.
  * @param since When the panel opened: a transfer that ended before is no news.
  */
 export function panelPeople({
@@ -64,9 +64,7 @@ export function panelPeople({
 			const activities = latest.flatMap(
 				(view) => activityWith(view, devices, since) ?? []
 			)
-			const entry = waitingSends(outbox).find((e) =>
-				devices.some((d) => d.id === e.contact)
-			)
+			const entry = outbox?.find((e) => devices.some((d) => d.id === e.contact))
 			return {
 				to,
 				devices,

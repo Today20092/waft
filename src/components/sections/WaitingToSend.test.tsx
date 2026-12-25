@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import { waitingSends } from '@/lib/activity'
+import { withActivity } from '@/lib/activity-fixture'
 import { WaitingToSend } from './WaitingToSend'
 
 const platform = vi.hoisted(() => ({ mobile: false }))
@@ -62,7 +62,7 @@ async function waiting(
 	}
 	render(
 		<MemoryRouter initialEntries={[at]}>
-			<CoreProvider client={client as unknown as WaftClient}>
+			<CoreProvider client={withActivity(client) as unknown as WaftClient}>
 				<WaitingToSend />
 			</CoreProvider>
 		</MemoryRouter>
@@ -277,14 +277,6 @@ describe("History's Waiting to send", () => {
 		expect(
 			screen.queryByRole('heading', { name: 'Waiting to send' })
 		).toBeNull()
-	})
-
-	it('counts no copy kept beside a direct offer', () => {
-		const sends = [
-			entry('beside', held(), { alongside: 't1' }),
-			entry('queued', { kind: 'queued' }),
-		] as unknown as Parameters<typeof waitingSends>[0]
-		expect(waitingSends(sends).map((s) => s.id)).toEqual(['queued'])
 	})
 
 	// Sara's phone and her other device, each listing the other.

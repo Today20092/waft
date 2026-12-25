@@ -48,6 +48,7 @@ export const commands = {
 	handToHolder: (send: HandOver, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("hand_to_holder", { send }, options)),
 	turnOnHolding: (device: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("turn_on_holding", { device }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
+	listActivity: (options?: InvokeOptions) => __TAURI_INVOKE<Placed_Serialize[]>("list_activity", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
 	dismissAttention: (id: TransferId, options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_attention", { id }, options),
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
@@ -504,7 +505,9 @@ export type CoreEvent_Deserialize =
  *  New Drop folder files waiting a moment before they go, which
  *  `unsend_drop_file` can still skip.
  */
-{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } |
+{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } |
+/**  Where each send and receive is, joined from the three lists above. */
+{ kind: "activity"; data: Placed_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } |
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -548,7 +551,9 @@ export type CoreEvent_Serialize =
  *  New Drop folder files waiting a moment before they go, which
  *  `unsend_drop_file` can still skip.
  */
-{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } |
+{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Serialize[] } |
+/**  Where each send and receive is, joined from the three lists above. */
+{ kind: "activity"; data: Placed_Serialize[] } | { kind: "settings"; data: Settings_Serialize } |
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -1664,6 +1669,83 @@ export type Permissions_Serialize = {
 	 *  Services. Without it Wake by push can't work, so the UI hides it.
 	 */
 	pushWake: boolean,
+};
+
+/**
+ *  Where a send or receive is. History shows the first two as In progress,
+ *  the next three as Needs attention, then Completed (GLOSSARY, History).
+ */
+export type Place =
+/**  A transfer of it runs: `transfer`. */
+"running" |
+/**  It waits in the Outbox, or a holder keeps it: `outbox`. */
+"waiting" |
+/**  Its transfer stopped on a name conflict. */
+"asking" |
+/**  It waited too long in the Outbox, or its files are gone. */
+"stuck" |
+/**  It ended badly or unconfirmed: `history`. */
+"attention" |
+/**  It ended, and nothing is left to do: `history`. */
+"completed" |
+/**
+ *  Its entry left the Outbox: `transfer` is its last try, or the entry's
+ *  own id when no try ran, and `history` says how it ended if anything
+ *  does. History shows the send's own row; this is for a screen that
+ *  followed the entry.
+ */
+"left";
+
+/**
+ *  One recipient of one send, or one receive, and where it is. It names the
+ *  records a screen shows it from and acts on; it copies none of them.
+ */
+export type Placed = Placed_Serialize | Placed_Deserialize;
+
+/**
+ *  One recipient of one send, or one receive, and where it is. It names the
+ *  records a screen shows it from and acts on; it copies none of them.
+ */
+export type Placed_Deserialize = {
+	/**
+	 *  The send it is part of, by the id the core first gave for it: its
+	 *  transfer, or its Outbox entry when it never had one. An attempt that
+	 *  runs directly has its own id until it ends and folds into its send.
+	 */
+	id: string,
+	to: Recipient,
+	place: Place,
+	/**  The transfer to show it from: the one running, or the last that ended. */
+	transfer?: TransferId | null,
+	/**  The Outbox entry it waits in, or left. */
+	outbox?: OutboxId | null,
+	/**  The Standby copy a holder keeps beside its offer (ADR 0013). */
+	standby?: OutboxId | null,
+	/**  The History row that counts for it. */
+	history?: TransferId | null,
+};
+
+/**
+ *  One recipient of one send, or one receive, and where it is. It names the
+ *  records a screen shows it from and acts on; it copies none of them.
+ */
+export type Placed_Serialize = {
+	/**
+	 *  The send it is part of, by the id the core first gave for it: its
+	 *  transfer, or its Outbox entry when it never had one. An attempt that
+	 *  runs directly has its own id until it ends and folds into its send.
+	 */
+	id: string,
+	to: Recipient,
+	place: Place,
+	/**  The transfer to show it from: the one running, or the last that ended. */
+	transfer: TransferId | null,
+	/**  The Outbox entry it waits in, or left. */
+	outbox: OutboxId | null,
+	/**  The Standby copy a holder keeps beside its offer (ADR 0013). */
+	standby: OutboxId | null,
+	/**  The History row that counts for it. */
+	history: TransferId | null,
 };
 
 /**

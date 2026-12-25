@@ -13,9 +13,9 @@ import {
 	useContacts,
 	useHolding,
 	useMyDevice,
-	useOutbox,
 	useSettings,
 } from '@/core'
+import { useWaitingSends } from '@/hooks/useActivity'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
 import { formatFileSize } from '@/lib/format'
@@ -36,7 +36,7 @@ export function DevicesPage({
 	const me = useMyDevice()
 	const settings = useSettings().data
 	// A standby copy beside a direct offer is no held send on the map (ADR 0013).
-	const outbox = (useOutbox().data ?? []).filter((e) => !e.alongside)
+	const outbox = useWaitingSends()
 	const holding = useHolding()
 	const { hash } = useLocation()
 	const [openId, setOpenId] = useState<string | null>(null)

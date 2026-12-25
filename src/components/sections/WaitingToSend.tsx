@@ -20,11 +20,10 @@ import {
 	type OutboxEntry,
 	useClient,
 	useContacts,
-	useOutbox,
 	useSettings,
 } from '@/core'
+import { useWaitingSends } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
-import { waitingSends } from '@/lib/activity'
 import { HOLD_SENDS, markAnswered, wasAnswered } from '@/lib/answered'
 import { toFace } from '@/lib/format'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
@@ -55,8 +54,8 @@ export function WaitingToSend({
 }) {
 	const { t } = useTranslation()
 	const client = useClient()
-	const outbox = useOutbox().data
-	const sends = given ?? waitingSends(outbox)
+	const all = useWaitingSends()
+	const sends = given ?? all
 	const devices = useContacts().data ?? []
 	const [openId, setOpenId] = useState<string | null>(null)
 	const settings = useSettings().data

@@ -486,10 +486,8 @@ export function SendPage() {
 		const recordOf = (a: SendAttempt) =>
 			originOf(records, a.transfer ?? a.outbox)
 		// The standby copy a holder keeps beside an offer still waiting (ADR 0013).
-		const besideOf = ({ transfer, recipient: to }: SendAttempt) =>
-			transfer && to.kind === 'contact'
-				? outbox.find((e) => e.alongside === transfer && e.contact === to.id)
-				: undefined
+		const besideOf = ({ standby }: SendAttempt) =>
+			standby ? outbox.find((e) => e.id === standby) : undefined
 		// "Hand to Office PC" once, for everyone the send still waits for (ADR 0013).
 		const holder = myHolder(allContacts)
 		// None of mine holds yet, but this desktop could (#571).

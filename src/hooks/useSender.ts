@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import {
 	type ExternalItems,
@@ -9,15 +9,16 @@ import {
 	recipientKey,
 	type SendItem,
 	useClient,
-	useCoreEvents,
 	useOutbox,
+	usePlaced,
 	useTransfers,
 	WaftError,
 } from '@/core'
 import { useTranslation } from '@/i18n'
+import { type Following, follow } from '@/lib/activity'
 import { pickBrowserFiles, releaseBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
-import { type Following, OutboxTracker, wasTaken } from '@/lib/send-lifecycle'
+import { wasTaken } from '@/lib/send-lifecycle'
 
 /**
  * One recipient of the current send: its transfer once started (shared by all
@@ -25,7 +26,6 @@ import { type Following, OutboxTracker, wasTaken } from '@/lib/send-lifecycle'
  * (and that entry's own transfer while it delivers).
  */
 export type SendAttempt = Following & {
-	recipient: Recipient
 	error?: string
 	/** Sent again: how many files were moved or deleted and left out. */
 	missing?: number
@@ -43,7 +43,8 @@ export function useSender(onExternal?: () => void) {
 	const client = useClient()
 	const { t } = useTranslation()
 	const [items, setItems] = useState<SendItem[]>([])
-	const [attempts, setAttempts] = useState<SendAttempt[] | null>(null)
+	// What the core gave for each recipient when its send started.
+	const [started, setAttempts] = useState<SendAttempt[] | null>(null)
 	const [link, setLink] = useState<SendAttempt | null>(null)
 	const [code, setCode] = useState<SendAttempt | null>(null)
 	// Read by the external-items listener, which subscribes once.
@@ -51,49 +52,26 @@ export function useSender(onExternal?: () => void) {
 	// Someone is taking the link or code: that selection is theirs, like a sent one.
 	const transfers = useTransfers()
 	sent.current =
-		attempts !== null ||
+		started !== null ||
 		[link, code].some((a) => wasTaken(transfers[a?.transfer ?? '']))
 	const external = useRef(onExternal)
 	external.current = onExternal
 
-	// An offline contact's send follows its Outbox entry: a try at delivering
-	// is its own transfer, which a failure puts back in the queue. Once the
-	// entry goes, its last try says how it ended.
 	const outbox = useOutbox().data
 	// A browser holds each picked File in memory until nothing can send it any more (#482).
 	useEffect(() => {
 		if (IS_TAURI || !outbox) return
 		releaseBrowserFiles([...items, ...outbox.flatMap((e) => e.items)])
 	}, [items, outbox])
-	// Fed every list the core sends, not just the one rendered (see OutboxTracker).
-	const [tracker] = useState(() => new OutboxTracker())
-	useCoreEvents((event) => {
-		if (event.kind === 'outbox') tracker.observe(event.data)
-	})
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the Outbox already moved on
-	useEffect(() => {
-		if (!outbox) return
-		setAttempts((current) => {
-			const next = current?.map((a) => tracker.follow(a, outbox))
-			return next?.some((a, i) => a !== current?.[i]) ? next : current
-		})
-	}, [outbox, attempts])
-
-	// Out of reach after all: the core moved that recipient to the Outbox, so
-	// the row follows its entry, not the transfer it left (#584).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the core already queued one
-	useEffect(() => {
-		setAttempts((current) => {
-			const next = current?.map((a) => {
-				const states = a.transfer ? transfers[a.transfer]?.states : undefined
-				const state = states?.[recipientKey(a.recipient)]
-				return state?.kind === 'queued' && !a.outbox
-					? { ...a, transfer: undefined, outbox: state.entry }
-					: a
-			})
-			return next?.some((a, i) => a !== current?.[i]) ? next : current
-		})
-	}, [transfers, attempts])
+	// An offline contact's send follows its Outbox entry: a try at delivering
+	// is its own transfer, which a failure puts back in the queue. Once the
+	// entry goes, its last try says how it ended. The core follows it, and
+	// moves a recipient who is out of reach after all to their entry (#584).
+	const placed = usePlaced().data
+	const attempts = useMemo(
+		() => started?.map((a) => follow(a, placed ?? [])) ?? null,
+		[started, placed]
+	)
 
 	// Bumped by Stop, reset and a grown selection, so a share still starting is
 	// cancelled, not shown.

@@ -3046,6 +3046,15 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
     let entry = entry.clone();
     assert_eq!(b.core.outbox(), vec![entry.clone()]);
     assert_eq!(entry.state, OutboxState::Queued);
+    // The Activity has it in one place: waiting, in that entry.
+    let placed = b.core.activity();
+    let [waits] = &placed[..] else {
+        panic!("one row: {placed:?}")
+    };
+    assert_eq!(
+        (waits.place, &waits.outbox, &waits.transfer),
+        (crate::Place::Waiting, &Some(entry.id.clone()), &None)
+    );
 
     // `a` comes back: presence reconnects and the outbox delivers.
     a.core.set_contact_blocked(&b_id, false).unwrap();
@@ -3058,6 +3067,25 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
         _ => None,
     })
     .await;
+    // It left the Outbox: the Activity names the try that delivered it, and
+    // its History row is completed.
+    b.until(|core| {
+        let placed = core.activity();
+        let left = (placed.iter())
+            .find(|p| p.place == crate::Place::Left && p.outbox.as_ref() == Some(&entry.id));
+        let completed = |id: &TransferId| {
+            (placed.iter())
+                .any(|p| p.place == crate::Place::Completed && p.history.as_ref() == Some(id))
+        };
+        left.is_some_and(|p| {
+            p.transfer.as_ref().is_some_and(|t| t.0 != entry.id.0)
+                && p.history.as_ref().is_some_and(completed)
+        })
+    })
+    .await;
+    // The receiver's is completed too, and nothing else is listed.
+    a.until(|core| matches!(&core.activity()[..], [p] if p.place == crate::Place::Completed))
+        .await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
