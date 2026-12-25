@@ -137,8 +137,9 @@ const glyph = (name: IconName) => icons[name].duotone
 			const top = source.getBoundingClientRect()
 			const from = top.top + top.height / 2
 			let last = from
-			for (const mini of stack.querySelectorAll<HTMLElement>('[data-mini]')) {
-				const r = mini.getBoundingClientRect()
+			// Read every box before writing: a write in between makes the next read lay out again.
+			const minis = [...stack.querySelectorAll<HTMLElement>('[data-mini]')].map((mini) => ({ mini, r: mini.getBoundingClientRect() }))
+			for (const { mini, r } of minis) {
 				const center = r.top + r.height / 2
 				mini.style.setProperty('--dy', `${center - from}px`)
 				mini.style.setProperty('--dx', `${r.left + r.width / 2 - (top.left + top.width / 2)}px`)
@@ -146,7 +147,7 @@ const glyph = (name: IconName) => icons[name].duotone
 			}
 			stack.style.setProperty('--line', `${last - from}px`)
 		}
-		measure()
+		// Its first call comes with the first layout, before anything paints.
 		new ResizeObserver(measure).observe(root)
 		const flyDown = (id: string) => {
 			const mini = root.querySelector<HTMLElement>(`[data-mini="${id}"]`)

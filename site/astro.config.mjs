@@ -6,14 +6,16 @@ import { defineConfig, envField, fontProviders } from 'astro/config'
 export default defineConfig({
 	site: 'https://usewaft.app',
 	// /privacy, not /privacy/: Cloudflare's assets serve privacy.html there.
-	build: { format: 'file' },
+	// Inline styles: 5 to 10 KB compressed, and as separate files they held back the first paint
+	// by a round trip (docs/performance.md, "The website").
+	build: { format: 'file', inlineStylesheets: 'always' },
 	trailingSlash: 'never',
 	// Pass the scope class to child components, so a section can style the <Icon> it renders.
 	scopedStyleStrategy: 'class',
 	devToolbar: { enabled: false },
 	// Pages are tiny and static: fetch the next one as soon as a link is hovered or tapped.
 	prefetch: { prefetchAll: true, defaultStrategy: 'hover' },
-	// The family name matches --font-sans in src/styles/tokens.css; Astro adds a metric-matched
+	// The family name matches --font-sans in src/styles/tokens.css; global.css adds a metric-matched
 	// fallback so the swap doesn't shift the page. Latin subset of docs/brand/fonts (SIL OFL),
 	// made with fonttools pyftsubset --flavor=woff2.
 	fonts: [
@@ -21,7 +23,15 @@ export default defineConfig({
 			provider: fontProviders.local(),
 			name: 'Plus Jakarta Sans',
 			cssVariable: '--font-jakarta',
-			fallbacks: ['ui-sans-serif', 'system-ui', 'sans-serif'],
+			// Our own matched fallback (styles/global.css): Astro's has one weight, so bold headings
+			// wrapped differently until the font arrived.
+			optimizedFallbacks: false,
+			fallbacks: [
+				'Jakarta fallback',
+				'ui-sans-serif',
+				'system-ui',
+				'sans-serif',
+			],
 			options: {
 				variants: [
 					{

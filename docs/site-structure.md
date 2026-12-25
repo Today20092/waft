@@ -35,7 +35,8 @@ One page width (`.wide`, `--page-width` 72rem, `--gutter` either side) for every
 
 - Content collections: `releases` (an inline loader in `content.config.ts`, with a zod schema). Download links get the newest release's files at build time; the browser re-checks GitHub so a newer release wins before the next deploy.
 - Markdown pages with a layout, and their `headings` for the contents list (`privacy.md`).
-- Fonts API (`fonts` in `astro.config.mjs`, `<Font>` in `BaseLayout`): self-hosted Plus Jakarta Sans with a metric-matched fallback. `--font-sans` points at `--font-jakarta`, whose family name Astro hashes.
+- Fonts API (`fonts` in `astro.config.mjs`, `<Font>` in `BaseLayout`): self-hosted Plus Jakarta Sans. Its metric-matched fallback is `Jakarta fallback` in `global.css`, with its own width for headings; after changing the font, a heading size or a headline, check that nothing moves when the font arrives late (`docs/performance.md`, "The website"). `--font-sans` points at `--font-jakarta`, whose family name Astro hashes.
+- Styles inlined in each page (`inlineStylesheets`), and `/_astro/*` cached for a year (`site/public/_headers`): `docs/performance.md`, "The website".
 - `astro:env` for `GITHUB_TOKEN`, `prefetch` (hover), `@astrojs/sitemap`, and cross-document view transitions in CSS (`@view-transition`; the header and footer have their own transition names, so only the page cross-fades). No client router: the page scripts stay plain.
 
 ## Rules

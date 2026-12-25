@@ -8,6 +8,29 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "../../../src/styles/tokens.css";
 
+/* Arial at Plus Jakarta Sans's size, so text doesn't move when the font arrives (the first paint
+   can come before it). size-adjust is Jakarta's width over Arial's: Astro's figure for text, and
+   for headings the one that wraps them as Jakarta does on every page, 320 to 1920 px wide (bar the
+   home h1 at 1200). Ascent and descent are Jakarta's 103.8% and 22.2%, divided by it. */
+@font-face {
+	font-family: "Jakarta fallback";
+	src: local("Arial");
+	font-weight: 200 750;
+	size-adjust: 104.9796%;
+	ascent-override: 98.8763%;
+	descent-override: 21.147%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Jakarta fallback";
+	src: local("Arial Bold"), local("Arial-BoldMT");
+	font-weight: 751 800;
+	size-adjust: 105%;
+	ascent-override: 98.86%;
+	descent-override: 21.14%;
+	line-gap-override: 0%;
+}
+
 /* Cross-document view transitions: the header and footer stay put, the page cross-fades. */
 @media (prefers-reduced-motion: no-preference) {
 	@view-transition {
