@@ -666,6 +666,7 @@ impl Outbox {
     }
 
     /// Removes an entry; returns it (a running delivery or a held copy to stop).
+    #[cfg(test)]
     pub(crate) fn cancel(&self, id: &OutboxId) -> Result<OutboxEntry> {
         self.remove(id, |_| Ok(()))
     }
