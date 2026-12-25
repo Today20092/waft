@@ -89,11 +89,15 @@ const charts = [
 
 <script>
 	import type { ChartPoint } from '@tanstack/charts'
-	import { areaY, barY, defineChart, lineY, mountChart } from '@tanstack/charts'
-	import { scaleBand } from '@tanstack/charts/scales/band'
-	import { scaleLinear } from '@tanstack/charts/scales/linear'
-	import { scalePoint } from '@tanstack/charts/scales/point'
-	import { tooltip } from '@tanstack/charts/tooltip'
+
+	const lib = import('@/components/charts')
+	// A failure is handled where the charts are drawn; this only keeps it from being "unhandled" before then.
+	lib.catch(() => {})
+	/** The library, in a task of its own: four charts drawn in one block the page for too long on a phone. */
+	const charting = async () => {
+		await new Promise((resolve) => setTimeout(resolve))
+		return lib
+	}
 
 	interface Day {
 		day: string
@@ -155,13 +159,14 @@ const charts = [
 
 	/** One value per day as a line over a soft area. The API fills missing days with zeros, so
 	 * evenly spaced points (scalePoint) are honest and no time scale is needed. */
-	const daily = (key: string, label: string, all: { day: string; value: number }[] | undefined) => {
+	const daily = async (key: string, label: string, all: { day: string; value: number }[] | undefined) => {
 		const el = plot(key)
 		const first = all?.findIndex((r) => r.value > 0) ?? -1
 		if (!el || !all || first < 0) return empty(key)
 		// Start at the first counted day (keeping a week at least), not with weeks of zeros from before it existed.
 		const rows = all.slice(Math.max(0, Math.min(first, all.length - 7)))
 		total(key, `${count.format(rows.reduce((sum, r) => sum + r.value, 0))} in ${rows.length} days`)
+		const { areaY, defineChart, lineY, mountChart, scaleLinear, scalePoint, tooltip } = await charting()
 		mountChart(el, {
 			definition: defineChart(({ width }) => ({
 				marks: [
@@ -181,11 +186,12 @@ const charts = [
 	}
 
 	/** Downloads per release, oldest to newest; the newest bar is mint, like "Latest" on What's new. */
-	const releases = (rows: { version: string; downloads: number }[] | null | undefined) => {
+	const releases = async (rows: { version: string; downloads: number }[] | null | undefined) => {
 		const el = plot('releases')
 		if (!el || !rows?.length) return empty('releases')
 		const newest = rows.at(-1)?.version
 		total('releases', `${count.format(rows.reduce((sum, r) => sum + r.downloads, 0))} in all`)
+		const { barY, defineChart, mountChart, scaleBand, scaleLinear, tooltip } = await charting()
 		mountChart(el, {
 			definition: defineChart(({ width }) => ({
 				marks: [
@@ -219,7 +225,7 @@ const charts = [
 	if (root?.dataset.stats)
 		fetch(root.dataset.stats)
 			.then((res) => (res.ok ? (res.json() as Promise<Stats>) : Promise.reject(res.status)))
-			.then((s) => {
+			.then(async (s) => {
 				set('users-daily', count.format(sum(s.users.daily)), split(s.users.daily))
 				set('users-weekly', count.format(sum(s.users.weekly)), split(s.users.weekly))
 				const d = s.delivery
@@ -269,13 +275,13 @@ const charts = [
 				set('visitors', s.websiteVisitorsWeek === null ? null : count.format(s.websiteVisitorsWeek))
 				set('stars', s.stars === null ? null : count.format(s.stars))
 				const days = s.history?.days
-				daily('users', 'People using Waft each day', days?.map((d) => ({ day: d.day, value: d.users })))
-				daily('transfers', 'Transfers each day', days?.map((d) => ({ day: d.day, value: d.transfers })))
-				daily('visitors', 'Website visitors each day', s.history?.visitors?.map((d) => ({ day: d.day, value: d.visits })))
-				releases(s.history?.releases)
 				const updated = document.querySelector('[data-updated]')
 				if (updated)
 					updated.textContent = `Updated ${new Date(s.updated).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}.`
+				await daily('users', 'People using Waft each day', days?.map((d) => ({ day: d.day, value: d.users })))
+				await daily('transfers', 'Transfers each day', days?.map((d) => ({ day: d.day, value: d.transfers })))
+				await daily('visitors', 'Website visitors each day', s.history?.visitors?.map((d) => ({ day: d.day, value: d.visits })))
+				await releases(s.history?.releases)
 			})
 			.catch(() => {
 				for (const key of ['users', 'transfers', 'visitors', 'releases']) empty(key)

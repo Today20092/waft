@@ -260,6 +260,37 @@ a 5 KB file, the sender closed and debug builds, one run each:
 
 The time runs from the recipient's start until its History shows the file.
 
+## The website (2026-12-24)
+
+usewaft.app before and after, a local copy of each build in Chromium with the API and analytics
+replaced by local files, runs in turn. Phone: 1.6 Mbps, 150 ms round trip, CPU slowed 4 times.
+Medians of 5, and the range:
+
+| Phone                                | Before                 | After                  |
+| ------------------------------------ | ---------------------- | ---------------------- |
+| Home, first and largest paint        | 1,472 ms (1,300-1,776) | 1,044 ms (1,000-1,060) |
+| Home, main thread blocked            | 752 ms (569-1,039)     | 273 ms (204-319)       |
+| Home again, first paint              | 584 ms (556-680)       | 360 ms (328-376)       |
+| Home, then How it works: first paint | 752 ms (620-836)       | 428 ms (364-472)       |
+| Ideas, first paint                   | 1,032 ms (952-1,184)   | 848 ms (756-932)       |
+| Stats, first paint                   | 988 ms (960-1,168)     | 768 ms (660-816)       |
+| Stats, numbers shown                 | 1,934 ms (1,838-2,202) | 1,151 ms (1,011-1,284) |
+
+How it works opened first, the home page on a computer, and scrolling showed no clear change.
+
+- Styles are in the page: as files they cost a round trip before the first paint. They add 5 to
+  10 KB to each page, still faster on a second page.
+- The home page's script measured the page before the first paint, which made the browser lay it
+  out twice.
+- `/_astro/*` is cached for a year; it was checked with the server on every load.
+- The Stats page loads its chart library (42 KB) beside the numbers, not before them, and draws
+  each chart in its own task.
+- The font preload stays. Without it a phone paints about 0.5 s sooner, but in the fallback font,
+  and with Android's Roboto the Stats page then moved (CLS 0.19).
+
+What is left: the first layout, mostly shaping text in the variable font (about half a second on
+that slow phone), and the Ideas board, which moves the page (CLS 0.38) when its cards arrive.
+
 ## Not measured here
 
 Real networks and phones: a real LAN against a real relay, a phone on a VPN, Android cold start.

@@ -28,3 +28,7 @@
 # HTML and /wasm/* (unhashed) keep the default: revalidate on every load.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+# The site's own hashed files: scripts, the font, images (Astro's dist/_astro).
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
