@@ -52,8 +52,7 @@ const attached = (state: Feature['state']) => state === 'shipped' || state === '
 				data-state={f.state}
 				data-x={interactive ? x : undefined}
 				data-y={interactive ? y : undefined}
-				role={interactive ? 'option' : undefined}
-				aria-selected={interactive ? 'false' : undefined}
+				{...(interactive && { role: 'option', 'aria-selected': 'false' })}
 				aria-label={interactive ? `${f.name}, ${states[f.state].toLowerCase().replace('waft', 'Waft')}` : undefined}
 				tabindex={interactive ? (i ? -1 : 0) : undefined}
 			>
@@ -129,7 +128,7 @@ const attached = (state: Feature['state']) => state === 'shipped' || state === '
 		stroke-width: 2;
 		opacity: 0;
 	}
-	.seed:global(.near) .lift {
+	:global(.near) .lift {
 		scale: 1.15;
 	}
 	.seed[aria-selected='true'] {

@@ -1,7 +1,6 @@
 ---
 // One small dandelion for each release, oldest on the left: a seed for each change, so a big
 // release stands taller. Each is a link to its place in the timeline.
-import { releaseDate } from '@/data/releaseCollection'
 
 interface Props {
 	/** Newest first, as the timeline has them. */
@@ -34,7 +33,7 @@ const many = (n: number, one: string, more: string) => (n ? [`${n} ${n === 1 ? o
 							<circle cx="36" cy={p.y} r="4" />
 						</svg>
 						<strong>{p.version}</strong>
-						<time datetime={p.date.toISOString()} aria-label={releaseDate.format(p.date)}>{day.format(p.date)}</time>
+						<time datetime={p.date.toISOString()}>{day.format(p.date)}</time>
 						<span class="sr-only">{[...many(p.notes.length, 'new thing', 'new things'), ...many(p.fixes.length, 'fix', 'fixes')].join(', ')}</span>
 					</a>
 				</li>

@@ -94,6 +94,16 @@ const anchor = (version: string) => `v${version}`
 </div>
 
 <style>
+	.notes {
+		margin: 1rem 0 1.25rem;
+		padding-left: 1.2rem;
+		> * + * {
+			margin-top: 0.5rem;
+		}
+		::marker {
+			color: var(--brand-periwinkle);
+		}
+	}
 	.releases {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
@@ -225,15 +235,5 @@ const anchor = (version: string) => `v${version}`
 		margin-top: 1rem;
 		font-size: 0.9375rem;
 		font-weight: 600;
-	}
-	.notes {
-		margin: 1rem 0 1.25rem;
-		padding-left: 1.2rem;
-		> * + * {
-			margin-top: 0.5rem;
-		}
-		::marker {
-			color: var(--brand-periwinkle);
-		}
 	}
 </style>
