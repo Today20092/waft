@@ -6,7 +6,7 @@ tried it, not that it passes.
 
 Legend: **pass** ran and worked · **n/a** the combination can't exist · **not run** not tried (reason given).
 
-## Automated (in `crates/waft-core/src/tests_network.rs`)
+## Automated (in `crates/waft-core/src/tests_network/`)
 
 Two or three in-process Cores over loopback, mostly through the `Core` interface. The relay never
 answers in tests, so every test runs on direct addresses and mDNS, like an offline LAN.
