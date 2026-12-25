@@ -4,6 +4,7 @@
 // the three lists overlap otherwise, and the order they change in, is the
 // core's to decide and is tested there (`crates/waft-core/src/activity.rs`).
 // A test about that states its rows with `listActivity` and `activity` events.
+// `activity.cases.json` holds this and `place` to the same rows.
 //
 // A fake contact or record that leaves out what the core says of it gets what
 // the core says of one by itself: a device alone, a row for its own id with
@@ -73,10 +74,14 @@ export function placedFrom({
 			),
 		...sends.map((e) => {
 			const trying = tryOf(e)
+			// The send whose record says its recipient waits in this entry.
+			const from =
+				records.find((r) => r.queued?.some(([, id]) => id === e.id))?.id ?? null
 			return row(
-				e.id,
+				from ?? e.id,
 				{ kind: 'contact', id: e.contact },
 				{
+					history: from,
 					place:
 						e.state.kind === 'stale'
 							? 'stuck'

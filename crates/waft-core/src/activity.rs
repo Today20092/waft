@@ -770,6 +770,53 @@ mod tests {
         );
     }
 
+    /// The same cases as `src/lib/activity-fixture.test.ts`: the rows the screen
+    /// tests are given are the rows `place` says. A case's items name only what
+    /// it is about, over the plain ones here.
+    #[test]
+    fn the_screen_tests_fixture_places_as_place_does() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            transfers: Vec<serde_json::Value>,
+            outbox: Vec<serde_json::Value>,
+            records: Vec<serde_json::Value>,
+            asking: Vec<TransferId>,
+            rows: Vec<Placed>,
+        }
+        fn over(plain: &mut serde_json::Value, said: serde_json::Value) {
+            match (plain, said) {
+                (serde_json::Value::Object(plain), serde_json::Value::Object(said)) => {
+                    for (key, value) in said {
+                        over(plain.entry(key).or_insert(serde_json::Value::Null), value);
+                    }
+                }
+                (plain, said) => *plain = said,
+            }
+        }
+        fn whole<T: Serialize + serde::de::DeserializeOwned>(
+            plain: &T,
+            said: Vec<serde_json::Value>,
+        ) -> Vec<T> {
+            let each = |said| {
+                let mut item = serde_json::to_value(plain).unwrap();
+                over(&mut item, said);
+                serde_json::from_value(item).unwrap()
+            };
+            said.into_iter().map(each).collect()
+        }
+        let cases = include_str!("../../../src/lib/activity.cases.json");
+        let cases: Vec<Case> = serde_json::from_str(cases).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let transfers = whole(&transfer("", &[]), case.transfers);
+            let outbox = whole(&entry("", "", OutboxState::Queued), case.outbox);
+            let records = whole(&record("", &[]), case.records);
+            let rows = place(&transfers, &outbox, &records, &case.asking, &[]);
+            assert_eq!(rows, case.rows, "{}", case.name);
+        }
+    }
+
     /// `place` as it was, reading History and the Outbox again for each row.
     fn place_by_scanning(
         transfers: &[TransferStatus],

@@ -1,0 +1,442 @@
+[
+	{
+		"name": "a running transfer has a row for each recipient",
+		"transfers": [
+			{
+				"id": "t",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					},
+					{
+						"kind": "contact",
+						"id": "ana"
+					}
+				]
+			}
+		],
+		"outbox": [],
+		"records": [],
+		"asking": [],
+		"rows": [
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "running",
+				"transfer": "t",
+				"outbox": null,
+				"standby": null,
+				"history": null
+			},
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "ana"
+				},
+				"place": "running",
+				"transfer": "t",
+				"outbox": null,
+				"standby": null,
+				"history": null
+			}
+		]
+	},
+	{
+		"name": "an Outbox entry waits",
+		"transfers": [],
+		"outbox": [
+			{
+				"id": "o",
+				"contact": "sam",
+				"state": {
+					"kind": "queued"
+				}
+			}
+		],
+		"records": [],
+		"asking": [],
+		"rows": [
+			{
+				"id": "o",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "waiting",
+				"transfer": null,
+				"outbox": "o",
+				"standby": null,
+				"history": null
+			}
+		]
+	},
+	{
+		"name": "an entry going out is shown as its transfer",
+		"transfers": [
+			{
+				"id": "try",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					}
+				]
+			}
+		],
+		"outbox": [
+			{
+				"id": "o",
+				"contact": "sam",
+				"state": {
+					"kind": "delivering",
+					"transfer": "try"
+				}
+			}
+		],
+		"records": [],
+		"asking": [],
+		"rows": [
+			{
+				"id": "o",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "running",
+				"transfer": "try",
+				"outbox": "o",
+				"standby": null,
+				"history": null
+			}
+		]
+	},
+	{
+		"name": "an entry that waited too long is stuck",
+		"transfers": [],
+		"outbox": [
+			{
+				"id": "o",
+				"contact": "ana",
+				"state": {
+					"kind": "stale"
+				}
+			}
+		],
+		"records": [],
+		"asking": [],
+		"rows": [
+			{
+				"id": "o",
+				"to": {
+					"kind": "contact",
+					"id": "ana"
+				},
+				"place": "stuck",
+				"transfer": null,
+				"outbox": "o",
+				"standby": null,
+				"history": null
+			}
+		]
+	},
+	{
+		"name": "a Standby copy beside a direct offer has no row: the offer names it",
+		"transfers": [
+			{
+				"id": "t",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					},
+					{
+						"kind": "contact",
+						"id": "ana"
+					}
+				]
+			}
+		],
+		"outbox": [
+			{
+				"id": "beside",
+				"contact": "sam",
+				"state": {
+					"kind": "held",
+					"holder": "pc",
+					"holderName": "PC",
+					"root": ""
+				},
+				"alongside": "t"
+			}
+		],
+		"records": [],
+		"asking": [],
+		"rows": [
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "running",
+				"transfer": "t",
+				"outbox": null,
+				"standby": "beside",
+				"history": null
+			},
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "ana"
+				},
+				"place": "running",
+				"transfer": "t",
+				"outbox": null,
+				"standby": null,
+				"history": null
+			}
+		]
+	},
+	{
+		"name": "a record leaves out whoever still waits in the Outbox",
+		"transfers": [],
+		"outbox": [
+			{
+				"id": "o",
+				"contact": "ana",
+				"state": {
+					"kind": "queued"
+				}
+			}
+		],
+		"records": [
+			{
+				"id": "t",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					},
+					{
+						"kind": "contact",
+						"id": "ana"
+					}
+				],
+				"queued": [
+					[
+						{
+							"kind": "contact",
+							"id": "ana"
+						},
+						"o"
+					]
+				]
+			}
+		],
+		"asking": [],
+		"rows": [
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "ana"
+				},
+				"place": "waiting",
+				"transfer": null,
+				"outbox": "o",
+				"standby": null,
+				"history": "t"
+			},
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "completed",
+				"transfer": "t",
+				"outbox": null,
+				"standby": null,
+				"history": "t"
+			}
+		]
+	},
+	{
+		"name": "a record leaves out whoever is being tried again",
+		"transfers": [
+			{
+				"id": "again",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "ana"
+					}
+				]
+			}
+		],
+		"outbox": [],
+		"records": [
+			{
+				"id": "t",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					},
+					{
+						"kind": "contact",
+						"id": "ana"
+					}
+				],
+				"retries": {
+					"running": [
+						{
+							"kind": "contact",
+							"id": "ana"
+						}
+					]
+				}
+			}
+		],
+		"asking": [],
+		"rows": [
+			{
+				"id": "again",
+				"to": {
+					"kind": "contact",
+					"id": "ana"
+				},
+				"place": "running",
+				"transfer": "again",
+				"outbox": null,
+				"standby": null,
+				"history": null
+			},
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "completed",
+				"transfer": "t",
+				"outbox": null,
+				"standby": null,
+				"history": "t"
+			}
+		]
+	},
+	{
+		"name": "a record that needs attention says so",
+		"transfers": [],
+		"outbox": [],
+		"records": [
+			{
+				"id": "bad",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "ana"
+					}
+				],
+				"needsAttention": true
+			}
+		],
+		"asking": [],
+		"rows": [
+			{
+				"id": "bad",
+				"to": {
+					"kind": "contact",
+					"id": "ana"
+				},
+				"place": "attention",
+				"transfer": "bad",
+				"outbox": null,
+				"standby": null,
+				"history": "bad"
+			}
+		]
+	},
+	{
+		"name": "a transfer stopped on a name conflict asks",
+		"transfers": [
+			{
+				"id": "t",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					}
+				]
+			}
+		],
+		"outbox": [],
+		"records": [],
+		"asking": ["t"],
+		"rows": [
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "asking",
+				"transfer": "t",
+				"outbox": null,
+				"standby": null,
+				"history": null
+			}
+		]
+	},
+	{
+		"name": "a transfer that ended is shown by its record alone",
+		"transfers": [
+			{
+				"id": "t",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					}
+				],
+				"outcome": {
+					"kind": "completed"
+				}
+			}
+		],
+		"outbox": [],
+		"records": [
+			{
+				"id": "t",
+				"recipients": [
+					{
+						"kind": "contact",
+						"id": "sam"
+					}
+				]
+			}
+		],
+		"asking": [],
+		"rows": [
+			{
+				"id": "t",
+				"to": {
+					"kind": "contact",
+					"id": "sam"
+				},
+				"place": "completed",
+				"transfer": "t",
+				"outbox": null,
+				"standby": null,
+				"history": "t"
+			}
+		]
+	}
+]
