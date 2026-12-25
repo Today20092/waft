@@ -19,6 +19,9 @@ export interface ReleaseNotes {
 	fixes: string[]
 }
 
+// Waft's own copy first (scripts/board-data.mjs keeps it current): GitHub allows each address
+// 60 requests an hour, and a phone shares its address with many others.
+const RELEASES_OWN = 'https://api.usewaft.app/releases'
 const RELEASES_API = 'https://api.github.com/repos/Today20092/waft/releases'
 
 function bullets(body: string, heading: RegExp): string[] {
@@ -77,10 +80,19 @@ export function pickReleases(
 		.slice(0, limit)
 }
 
-/** GitHub lists releases newest first; 100 (its maximum) still reaches a stable release after a long run of previews. */
+/** Both list releases newest first; 100 (its maximum) still reaches a stable release after a long run of previews. */
 export async function fetchReleaseNotes(
 	current: string
 ): Promise<ReleaseNotes[]> {
+	try {
+		const own = await fetch(RELEASES_OWN)
+		const list = own.ok ? ((await own.json()) as GitHubReleaseNotes[]) : []
+		// Not there yet right after a release: GitHub has it.
+		if (list.some((r) => r.tag_name === `v${current}`))
+			return pickReleases(list, current)
+	} catch {
+		// GitHub may still answer.
+	}
 	const res = await fetch(`${RELEASES_API}?per_page=100`, {
 		headers: { Accept: 'application/vnd.github+json' },
 	})

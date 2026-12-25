@@ -84,6 +84,8 @@ describe('What’s new sheet', () => {
 	it('says when it can’t load, and loads on Try again', async () => {
 		const fetch = vi
 			.fn()
+			// Waft's own copy, then GitHub.
+			.mockRejectedValueOnce(new TypeError('offline'))
 			.mockRejectedValueOnce(new TypeError('offline'))
 			.mockResolvedValueOnce(Response.json(releases))
 		vi.stubGlobal('fetch', fetch)
@@ -94,6 +96,18 @@ describe('What’s new sheet', () => {
 				screen.getByText("Send with a link before you've paired.")
 			).not.toBeNull()
 		)
+		expect(fetch).toHaveBeenCalledTimes(3)
+	})
+
+	it('reads GitHub when Waft’s own copy is down or behind', async () => {
+		const fetch = vi.fn(async (url: string) =>
+			url.includes('github') ? Response.json(releases) : Response.json([])
+		)
+		vi.stubGlobal('fetch', fetch)
+		openSheet()
+		expect(
+			await screen.findByText("Send with a link before you've paired.")
+		).not.toBeNull()
 		expect(fetch).toHaveBeenCalledTimes(2)
 	})
 })

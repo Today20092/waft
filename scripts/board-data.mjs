@@ -1,7 +1,7 @@
 // Sends the ideas board (issues with board labels and their 👍 count as votes; a "not doing"
 // card carries the first line
-// of its last comment as `reason`), stars and release downloads to api.usewaft.app, which
-// serves usewaft.app/ideas and /stats. GitHub rate-limits its API from Cloudflare's shared
+// of its last comment as `reason`), stars, release downloads and release notes to
+// api.usewaft.app, which serves usewaft.app/ideas and /stats, and the app's What's new sheet. GitHub rate-limits its API from Cloudflare's shared
 // addresses, so the Worker doesn't read GitHub itself (docs/feedback.md).
 // Only issues and comments by the team count: an issue's author can rename it and anyone
 // can comment, and neither should put words on usewaft.app.
@@ -59,6 +59,9 @@ const { stargazers_count: stars } = await gh('')
 const releases = (await gh('/releases?per_page=100')).map((r) => ({
 	version: r.tag_name.replace(/^v/, ''),
 	published: r.published_at,
+	prerelease: r.prerelease,
+	// The app's What's new sheet reads these from api.usewaft.app/releases.
+	body: r.body,
 	assets: r.assets.map((a) => ({
 		name: a.name,
 		download_count: a.download_count,

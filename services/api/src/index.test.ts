@@ -344,3 +344,42 @@ test('/ping counts arrivals and /stats shows the share within each time (#325)',
 		within: { minute: 0.1, hour: 0.2, day: 0.6, week: 0.9 },
 	})
 })
+
+test('/releases serves the notes the board workflow sent, shaped like GitHub', async (t) => {
+	Object.assign(globalThis, {
+		caches: { default: { match: async () => undefined, put: async () => {} } },
+	})
+	t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
+	env.SYNC_SECRET = 'sync'
+	const sent = await call('/github-data', {
+		method: 'POST',
+		headers: { authorization: 'Bearer sync' },
+		body: JSON.stringify({
+			issues: [],
+			stars: 1,
+			releases: [
+				{
+					version: '0.17.0',
+					published: '2026-12-25T09:24:30Z',
+					prerelease: false,
+					body: "## What's new\n\n- A thing.",
+					assets: [],
+				},
+				// Sent before notes were included: nothing to show.
+				{ version: '0.16.2', published: '2026-12-22T04:38:51Z', assets: [] },
+			],
+		}),
+	})
+	assert.equal(sent.status, 200)
+	const res = await call('/releases')
+	assert.equal(res.headers.get('access-control-allow-origin'), '*')
+	assert.deepEqual(await res.json(), [
+		{
+			tag_name: 'v0.17.0',
+			prerelease: false,
+			draft: false,
+			published_at: '2026-12-25T09:24:30Z',
+			body: "## What's new\n\n- A thing.",
+		},
+	])
+})
