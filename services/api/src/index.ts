@@ -485,6 +485,8 @@ interface GitHubSnapshot {
 	releases: {
 		version?: string
 		published?: string | null
+		prerelease?: boolean
+		body?: string | null
 		assets: { name: string; download_count: number }[]
 	}[]
 }
@@ -518,6 +520,29 @@ async function saveSnapshot(request: Request, env: Env) {
 		.bind(JSON.stringify(body), Date.now())
 		.run()
 	return json({ ok: true })
+}
+
+/** Release notes for the app's What's new sheet, shaped like GitHub's release list. Phones
+ * often share an address with many others, and GitHub then refuses them (60 requests an hour
+ * for each address). */
+async function releases(request: Request, env: Env, ctx: ExecutionContext) {
+	const cache = caches.default
+	const key = new Request(new URL('/releases', request.url).toString())
+	const hit = await cache.match(key)
+	if (hit) return hit
+	const snapshot = await githubSnapshot(env)
+	const list = (snapshot?.releases ?? [])
+		.filter((r) => r.version && r.published && r.body)
+		.map((r) => ({
+			tag_name: `v${r.version}`,
+			prerelease: r.prerelease ?? false,
+			draft: false,
+			published_at: r.published,
+			body: r.body,
+		}))
+	const res = json(list, 200, { 'Cache-Control': 'public, max-age=60' })
+	ctx.waitUntil(cache.put(key, res.clone()))
+	return res
 }
 
 async function computeIdeas(env: Env) {
@@ -658,6 +683,8 @@ export default {
 		if (pathname === '/inbox') return inbox(request, env)
 		if (request.method === 'POST' && pathname === '/github-data')
 			return saveSnapshot(request, env)
+		if (request.method === 'GET' && pathname === '/releases')
+			return releases(request, env, ctx)
 		if (request.method === 'GET' && pathname === '/stats')
 			return stats(request, env, ctx)
 		if (request.method === 'POST' && pathname === '/github')

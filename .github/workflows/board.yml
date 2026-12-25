@@ -16,6 +16,9 @@ on:
       ]
   issue_comment:
     types: [created, edited, deleted]
+  # The app's What's new sheet reads release notes from the Worker.
+  release:
+    types: [published, edited, deleted]
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
