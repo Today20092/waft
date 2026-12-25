@@ -31,6 +31,7 @@ export type {
 	PairWaiting,
 	PendingDropFile,
 	Permission,
+	Place,
 	ReceiveConflict,
 	ReceiveSink,
 	Recipient,
@@ -61,6 +62,7 @@ import type {
 	OutboxEntry_Serialize,
 	PairRequest_Serialize,
 	Permissions_Serialize,
+	Placed_Serialize,
 	Questions_Serialize,
 	RecipientResult_Serialize,
 	SendItem_Serialize,
@@ -85,6 +87,7 @@ export type NearbyDevice = NearbyDevice_Serialize
 export type OutboxEntry = OutboxEntry_Serialize
 export type PairRequest = PairRequest_Serialize
 export type Permissions = Permissions_Serialize
+export type Placed = Placed_Serialize
 export type Questions = Questions_Serialize
 export type SendItem = SendItem_Serialize
 export type Settings = Settings_Serialize

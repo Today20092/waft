@@ -592,6 +592,7 @@ impl WaftCore {
                     from_js::<String>(arg("folder"))?,
                 )),
                 "list_history" => settle(Ok(core.history())),
+                "list_activity" => settle(Ok(core.activity())),
                 "clear_history" => settle(core.clear_history()),
                 "dismiss_attention" => {
                     core.dismiss_attention(&from_js::<TransferId>(arg("id"))?);

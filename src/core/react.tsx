@@ -274,6 +274,9 @@ export const useDropFolders = () => useLive('dropFolders', loadDropFolders)
 export const useDropFolderPending = () =>
 	useLive('dropFolderPending', loadDropFolderPending)
 export const useHistory = () => useLive('history', loadHistory)
+const loadPlaced = (c: WaftClient) => c.listActivity()
+/** Where each send and receive is now, as the core joined it. */
+export const usePlaced = () => useLive('activity', loadPlaced)
 const loadNearbyUnavailable = (c: WaftClient) => c.nearbyUnavailable()
 /** Why Nearby can't run here, or null while it runs. */
 export const useNearbyUnavailable = () =>

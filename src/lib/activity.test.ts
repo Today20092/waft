@@ -2,153 +2,150 @@ import { describe, expect, it } from 'vitest'
 import type {
 	HistoryEntry,
 	OutboxEntry,
+	Placed,
 	Recipient,
 	Transfers,
 	TransferView,
 } from '@/core'
-import { placeActivity } from './activity'
-import { originOf } from './recovery'
+import {
+	activityOf,
+	type Following,
+	follow,
+	leftOutbox,
+	waitingSends,
+} from './activity'
 
 const to = (id: string): Recipient => ({ kind: 'contact', id })
-const view = (id: string, more: object = {}) =>
-	({ id, startedAtMs: 0, outcome: null, ...more }) as TransferView
-const live = (...views: TransferView[]): Transfers =>
-	Object.fromEntries(views.map((v) => [v.id, v]))
-const entry = (id: string, state: object, more: object = {}) =>
-	({ id, contact: 'ana', items: [], state, ...more }) as unknown as OutboxEntry
-const record = (id: string, more: object = {}) =>
+const sam = to('sam')
+const ana = to('ana')
+
+const placed = (id: string, more: Partial<Placed> = {}): Placed => ({
+	id,
+	to: sam,
+	place: 'running',
+	transfer: null,
+	outbox: null,
+	standby: null,
+	history: null,
+	...more,
+})
+const entry = (id: string) => ({ id, contact: 'sam' }) as OutboxEntry
+const view = (id: string, startedAtMs: number) =>
+	({ id, startedAtMs }) as TransferView
+const record = (id: string, recipients: Recipient[]) =>
 	({
 		id,
-		recipients: [to('sam')],
-		results: { 'contact:sam': { delivery: 'delivered', items: null } },
-		queued: [],
-		retries: { to: [], running: [], rows: [] },
-		needsAttention: false,
-		...more,
+		recipients,
+		results: Object.fromEntries(
+			recipients.map((r) => [`contact:${(r as { id: string }).id}`, id])
+		),
 	}) as unknown as HistoryEntry
-/** A send Sam got and Ana waits for, in Outbox entry `o1`. */
-const mixed = (more: object = {}) =>
-	record('two', {
-		recipients: [to('sam'), to('ana')],
-		results: {
-			'contact:sam': { delivery: 'delivered', items: null },
-			'contact:ana': { delivery: 'queued', items: null },
-		},
-		queued: [[to('ana'), 'o1']],
-		...more,
+
+describe('follow', () => {
+	const row: Following = { recipient: sam, transfer: 't' }
+
+	it('is the row itself while the core lists nothing for it', () => {
+		expect(follow(row, [])).toBe(row)
+		// Another recipient of the same send is not this one.
+		expect(follow(row, [placed('t', { to: ana, transfer: 't' })])).toBe(row)
 	})
 
-/** Each place's ids, empty places left out. */
-const places = (input: Parameters<typeof placeActivity>[0]) =>
-	Object.fromEntries(
-		Object.entries(placeActivity(input))
-			.filter(([, list]) => list.length)
-			.map(([place, list]) => [place, list.map((x: { id: string }) => x.id)])
-	)
+	it('moves to the entry that took the recipient over, then to its try', () => {
+		const waits = placed('t', { place: 'waiting', outbox: 'o' })
+		expect(follow(row, [waits])).toEqual({ recipient: sam, outbox: 'o' })
+		const goes = { ...waits, transfer: 'try' }
+		expect(follow(row, [goes])).toEqual({
+			recipient: sam,
+			outbox: 'o',
+			transfer: 'try',
+		})
+	})
 
-it('resolves a queued standby copy through its retry to the original send', () => {
-	const retry = record('retry', { queued: [[to('sam'), 'copy']] })
-	const original = record('original', { retries: { rows: ['retry'] } })
-	expect(originOf([record('copy'), retry, original], 'copy')).toBe(original)
+	it('finds a queued send by its entry, whoever the core names', () => {
+		const left = placed('other', {
+			to: ana,
+			place: 'left',
+			outbox: 'o',
+			transfer: 'try',
+		})
+		expect(follow({ recipient: sam, outbox: 'o' }, [left])).toEqual({
+			recipient: sam,
+			outbox: 'o',
+			transfer: 'try',
+			gone: true,
+		})
+		expect(leftOutbox([left], 'o')).toBe(true)
+		expect(leftOutbox([{ ...left, place: 'waiting' }], 'o')).toBe(false)
+		expect(leftOutbox([left], undefined)).toBe(false)
+	})
+
+	it('names the standby copy beside the offer', () => {
+		const beside = placed('t', { transfer: 't', standby: 'copy' })
+		expect(follow(row, [beside]).standby).toBe('copy')
+	})
 })
 
-describe('placeActivity', () => {
-	it('puts each kind of work in its place', () => {
-		expect(
-			places({
-				transfers: live(
-					view('old', { startedAtMs: 1 }),
-					view('new', { startedAtMs: 2 }),
-					view('ask'),
-					view('done', { outcome: { kind: 'completed' } })
-				),
-				conflicts: [{ transfer: 'ask', names: ['a.txt'] }] as never,
-				outbox: [
-					entry('q', { kind: 'queued' }),
-					entry('h', { kind: 'held' }),
-					entry('s', { kind: 'stale' }),
-					entry('beside', { kind: 'queued' }, { alongside: 'old' }),
-				],
-				records: [record('bad', { needsAttention: true }), record('ok')],
-			})
-		).toEqual({
-			running: ['new', 'old'],
-			waiting: ['q', 'h'],
-			asking: ['ask'],
+describe('activityOf', () => {
+	it('shows each row from the record it names, newest transfer first', () => {
+		const transfers: Transfers = { a: view('a', 1), b: view('b', 2) }
+		const bad = record('bad', [sam])
+		const activity = activityOf({
+			placed: [
+				placed('a', { transfer: 'a' }),
+				placed('a', { transfer: 'a', to: ana }),
+				placed('b', { transfer: 'b' }),
+				placed('c', { transfer: 'c', place: 'asking' }),
+				placed('w', { place: 'waiting', outbox: 'w' }),
+				placed('s', { place: 'stuck', outbox: 's' }),
+				placed('gone', { place: 'left', outbox: 'gone' }),
+				placed('bad', { place: 'attention', history: 'bad' }),
+				placed('done', { place: 'completed', history: 'done' }),
+			],
+			transfers: { ...transfers, c: view('c', 3) },
+			outbox: [entry('w'), entry('s')],
+			records: [record('done', [sam, ana]), bad],
+		})
+		const ids = Object.fromEntries(
+			Object.entries(activity).map(([place, rows]) => [
+				place,
+				(rows as { id: string }[]).map((r) => r.id),
+			])
+		)
+		expect(ids).toEqual({
+			running: ['b', 'a'],
+			waiting: ['w'],
+			asking: ['c'],
+			offers: [],
 			stuck: ['s'],
 			attention: ['bad'],
-			completed: ['ok'],
+			completed: ['done'],
 		})
+		// Ana is under way elsewhere: the row is about Sam alone.
+		expect(activity.completed[0]?.recipients).toEqual([sam])
+		expect(activity.completed[0]?.results).toEqual({ 'contact:sam': 'done' })
+		// Everyone it names: the record as it is.
+		expect(activity.attention[0]).toBe(bad)
 	})
 
-	it('shows another attempt once, in progress, and leaves the rest of its send', () => {
-		const ana = { 'contact:ana': { delivery: 'failed', items: null } }
-		const sent = (retries: object, results: object = ana) =>
-			mixed({
-				queued: [],
-				results: { ...mixed().results, ...results },
-				retries: { to: [], running: [], rows: [], ...retries },
-			})
-		const during = {
-			transfers: live(view('t2')),
-			records: [sent({ running: [to('ana')] })],
-		}
-		expect(places(during)).toEqual({ running: ['t2'], completed: ['two'] })
-		expect(placeActivity(during).completed[0]?.recipients).toEqual([to('sam')])
-		// Ended: its own row is told by the send's.
-		const after = placeActivity({
+	it('skips a row whose record this screen has not been sent yet', () => {
+		const activity = activityOf({
+			placed: [placed('t', { transfer: 't' })],
 			transfers: {},
-			records: [record('t2'), sent({ rows: ['t2'] })],
 		})
-		expect(after.completed.map((r) => [r.id, r.recipients.length])).toEqual([
-			['two', 2],
-		])
+		expect(activity.running).toEqual([])
 	})
+})
 
-	it('follows a queued send to its end without showing it twice', () => {
-		const delivering = entry('o1', { kind: 'delivering', transfer: 't1' })
-		// Waiting, then going out as its own transfer.
-		expect(
-			places({ transfers: {}, outbox: [entry('o1', { kind: 'queued' })] })
-		).toEqual({ waiting: ['o1'] })
-		expect(
-			places({ transfers: live(view('t1')), outbox: [delivering] })
-		).toEqual({ running: ['t1'] })
-		// The list that names the transfer can come before the transfer does.
-		expect(places({ transfers: {}, outbox: [delivering] })).toEqual({
-			waiting: ['o1'],
-		})
-		// Its record comes before the events that end the other two.
-		expect(
-			places({
-				transfers: live(view('t1')),
-				outbox: [delivering],
-				records: [record('t1')],
-			})
-		).toEqual({ completed: ['t1'] })
-	})
-
-	it('shows only who it reached as completed while someone still waits', () => {
-		const outbox = [entry('o1', { kind: 'queued' })]
-		const { completed, waiting } = placeActivity({
-			transfers: {},
-			outbox,
-			records: [mixed()],
-		})
-		expect(waiting.map((e) => e.id)).toEqual(['o1'])
-		expect(completed[0].recipients).toEqual([to('sam')])
-		expect(Object.keys(completed[0].results)).toEqual(['contact:sam'])
-		// Nobody has it yet: the waiting card is all there is.
-		const onlyAna = mixed({ recipients: [to('ana')] })
-		expect(places({ transfers: {}, outbox, records: [onlyAna] })).toEqual({
-			waiting: ['o1'],
-		})
-	})
-
-	it('says a queued recipient’s end once, on the send it came from', () => {
-		const ended = mixed({ queued: [[to('ana'), 't9']] })
-		expect(
-			places({ transfers: {}, outbox: [], records: [record('t9'), ended] })
-		).toEqual({ completed: ['two'] })
+describe('waitingSends', () => {
+	it('lists the entries the core placed, not one that left', () => {
+		const rows = [
+			placed('a', { place: 'waiting', outbox: 'a' }),
+			placed('b', { place: 'running', outbox: 'b', transfer: 't' }),
+			placed('gone', { place: 'left', outbox: 'gone' }),
+		]
+		// A standby copy has no row of its own.
+		const outbox = ['a', 'b', 'gone', 'beside'].map(entry)
+		expect(waitingSends(rows, outbox).map((e) => e.id)).toEqual(['a', 'b'])
+		expect(waitingSends(undefined, outbox)).toEqual([])
 	})
 })

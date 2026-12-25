@@ -31,9 +31,7 @@ const dash: Record<LinkState, string | undefined> = {
 }
 
 type Held = OutboxEntry & { state: { kind: 'held' } }
-// A standby copy beside a direct offer is no route of its own (ADR 0013).
-const isHeld = (s: OutboxEntry): s is Held =>
-	s.state.kind === 'held' && !s.alongside
+const isHeld = (s: OutboxEntry): s is Held => s.state.kind === 'held'
 /** Every holder keeping a held send: its first, and a second copy's. */
 const holdersOf = (s: Held) => [
 	s.state.holder,
@@ -60,7 +58,8 @@ export function DevicesMap({
 }: {
 	me: { id: string; name: string; kind: DeviceKind; photo?: string }
 	contacts: Contact[]
-	/** The Outbox: held sends get a route. */
+	/** The sends waiting in the Outbox: held ones get a route. A standby copy
+	 * beside a direct offer is none of them (ADR 0013). */
 	sends?: OutboxEntry[]
 	/** Device ids a held send waits for. */
 	waiting?: ReadonlySet<string>

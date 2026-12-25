@@ -1,26 +1,33 @@
 import { useMemo } from 'react'
 import {
-	useConflicts,
 	useHistory,
 	useHolding,
 	useOffers,
 	useOutbox,
+	usePlaced,
 	useTransfers,
 } from '@/core'
 import type { t } from '@/i18n'
-import { placeActivity } from '@/lib/activity'
+import { activityOf, waitingSends } from '@/lib/activity'
 
 /** Every transfer this device knows of, each in one place. */
 export function useActivity() {
 	const transfers = useTransfers()
 	const outbox = useOutbox().data
 	const records = useHistory().data
-	const conflicts = useConflicts()
+	const placed = usePlaced().data
 	const offers = useOffers()
 	return useMemo(
-		() => placeActivity({ transfers, outbox, records, conflicts, offers }),
-		[transfers, outbox, records, conflicts, offers]
+		() => activityOf({ placed, transfers, outbox, records, offers }),
+		[placed, transfers, outbox, records, offers]
 	)
+}
+
+/** Every send in the Outbox that is one of its own, not a standby copy. */
+export function useWaitingSends() {
+	const placed = usePlaced().data
+	const outbox = useOutbox().data
+	return useMemo(() => waitingSends(placed, outbox), [placed, outbox])
 }
 
 export interface ActivityCounts {

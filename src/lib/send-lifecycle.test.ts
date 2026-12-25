@@ -1,12 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Contact, OutboxEntry } from '@/core'
 import { t } from '@/i18n'
-import {
-	handOverStatus,
-	heldStatus,
-	OutboxTracker,
-	outboxRow,
-} from './send-lifecycle'
+import { handOverStatus, heldStatus, outboxRow } from './send-lifecycle'
 
 const desk = { id: 'desk', kind: 'myDevice' } as Contact
 const held = (copies: { holder: string; holderName: string }[] = []) =>
@@ -70,72 +65,6 @@ const entry = (
 		...extra,
 	}) as OutboxEntry
 const queued = entry({ kind: 'queued' })
-const delivering = entry({ kind: 'delivering', transfer: 't1' })
-
-describe('OutboxTracker', () => {
-	it('doesn’t call an entry gone before the list has shown it', () => {
-		const tracker = new OutboxTracker()
-		const row = { outbox: 'a' }
-		expect(tracker.follow(row, [])).toBe(row)
-		expect(tracker.left('a', [])).toBe(false)
-		expect(tracker.left(undefined, [])).toBe(false)
-	})
-
-	it('follows queued, then its delivery try, then gone with that try', () => {
-		const tracker = new OutboxTracker()
-		let row: { outbox: string; transfer?: string; gone?: boolean } = {
-			outbox: 'a',
-		}
-		tracker.observe([queued])
-		expect(tracker.follow(row, [queued])).toBe(row)
-		tracker.observe([delivering])
-		row = tracker.follow(row, [delivering])
-		expect(row).toEqual({ outbox: 'a', transfer: 't1' })
-		// A failed try puts it back in the queue: the row drops that try.
-		tracker.observe([queued])
-		row = tracker.follow(row, [queued])
-		expect(row.transfer).toBeUndefined()
-		tracker.observe([delivering])
-		tracker.observe([])
-		row = tracker.follow(row, [])
-		expect(row).toEqual({ outbox: 'a', transfer: 't1', gone: true })
-		expect(tracker.left('a', [])).toBe(true)
-		// Gone stays gone.
-		expect(tracker.follow(row, [queued])).toBe(row)
-	})
-
-	it('doesn’t call an entry gone while only the rendered list lags', () => {
-		const tracker = new OutboxTracker()
-		const row = { outbox: 'a' }
-		// The core listed it, but the screen still compares with the list before.
-		tracker.observe([queued])
-		expect(tracker.follow(row, [])).toBe(row)
-		expect(tracker.left('a', [])).toBe(false)
-	})
-
-	it('keeps a try the rendered list never showed', () => {
-		const tracker = new OutboxTracker()
-		tracker.observe([queued])
-		tracker.observe([delivering])
-		tracker.observe([])
-		expect(tracker.follow({ outbox: 'a' }, [])).toEqual({
-			outbox: 'a',
-			transfer: 't1',
-			gone: true,
-		})
-	})
-
-	it('names a held send’s end by the entry’s id', () => {
-		const tracker = new OutboxTracker()
-		tracker.observe([queued])
-		tracker.observe([])
-		expect(tracker.follow({ outbox: 'a' }, [])).toEqual({
-			outbox: 'a',
-			transfer: 'a',
-			gone: true,
-		})
-	})
-})
 
 const sara = {
 	id: 'sara',

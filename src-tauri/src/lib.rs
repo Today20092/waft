@@ -40,9 +40,9 @@ use waft_core::{
     AppToken, AppTokenLink, Contact, ContactId, ContactKind, Core, CoreError, CoreEvent,
     DeliveryCheck, Diagnostics, Discoverability, DropFolder, FileStorage, HandOver, HistoryEntry,
     Holding, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, NewAppToken, Offer,
-    OutboxEntry, OutboxId, PairRequestId, PendingDropFile, Questions, ReceiveSink, Recipient,
-    RequestLink, Retried, SendItem, Sent, Settings, SettingsPatch, TransferId, TransferStatus,
-    UsageReport,
+    OutboxEntry, OutboxId, PairRequestId, PendingDropFile, Placed, Questions, ReceiveSink,
+    Recipient, RequestLink, Retried, SendItem, Sent, Settings, SettingsPatch, TransferId,
+    TransferStatus, UsageReport,
 };
 
 /// Waft Dev: built with `WAFT_DEV=1` (docs/android.md), a debug Android app beside the
@@ -408,6 +408,12 @@ fn list_history(core: CoreState<'_>) -> Vec<HistoryEntry> {
 
 #[tauri::command]
 #[specta::specta]
+fn list_activity(core: CoreState<'_>) -> Vec<Placed> {
+    core.activity()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn diagnostics(core: CoreState<'_>) -> Diagnostics {
     core.diagnostics()
 }
@@ -617,6 +623,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hand_to_holder,
             turn_on_holding,
             list_history,
+            list_activity,
             clear_history,
             dismiss_attention,
             diagnostics,

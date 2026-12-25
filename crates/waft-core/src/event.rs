@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
+use crate::activity::{Activity, Placed};
 use crate::contacts::Contact;
 use crate::drop_folder::{DropFolder, PendingDropFile};
 use crate::held::HeldSend;
@@ -47,6 +48,8 @@ pub enum CoreEvent {
     /// `unsend_drop_file` can still skip.
     DropFolderPending(Vec<PendingDropFile>),
     History(Vec<HistoryEntry>),
+    /// Where each send and receive is, joined from the three lists above.
+    Activity(Vec<Placed>),
     Settings(Settings),
     /// What this device holds for others changed: admitted, delivered,
     /// dropped or expired. Usage and the limit come from `holding`.
@@ -69,12 +72,14 @@ pub struct Questions {
 }
 
 /// The one channel every module publishes into. It also keeps the open
-/// Questions, which Transfer and Pairing both add to.
+/// Questions, which Transfer and Pairing both add to, and the Activity, which
+/// it joins from the lists passing through.
 #[derive(Debug, Clone)]
 pub(crate) struct EventBus {
     tx: broadcast::Sender<CoreEvent>,
     notifications: Option<crate::notify::Inbox>,
     questions: Arc<Mutex<Questions>>,
+    activity: Arc<Mutex<Activity>>,
 }
 
 impl EventBus {
@@ -85,6 +90,7 @@ impl EventBus {
             tx,
             notifications: None,
             questions: Arc::default(),
+            activity: Arc::default(),
         }
     }
 
@@ -129,8 +135,26 @@ impl EventBus {
         if let Some(tx) = &self.notifications {
             tx.publish(&event, folders);
         }
+        // Held across both sends, so the Activity never follows a list older
+        // than the one it was joined from.
+        let mut activity = lock(&self.activity);
+        let placed = activity.see(&event);
         // No subscribers is fine: the UI may not be listening yet.
         let _ = self.tx.send(event);
+        if let Some(placed) = placed {
+            let _ = self.tx.send(CoreEvent::Activity(placed));
+        }
+    }
+
+    /// The lists as they were loaded, which nothing published.
+    pub(crate) fn loaded(&self, outbox: Vec<OutboxEntry>, history: Vec<HistoryEntry>) {
+        let mut activity = lock(&self.activity);
+        activity.see(&CoreEvent::Outbox(outbox));
+        activity.see(&CoreEvent::History(history));
+    }
+
+    pub(crate) fn activity(&self) -> Vec<Placed> {
+        lock(&self.activity).rows()
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {

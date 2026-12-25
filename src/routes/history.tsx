@@ -53,6 +53,7 @@ import {
 	useHistory,
 	useNearby,
 	useOutbox,
+	usePlaced,
 	useTransfers,
 } from '@/core'
 import {
@@ -71,6 +72,7 @@ import {
 	outcomeTone,
 	partlySaved,
 } from '@/i18n/outcome'
+import { leftOutbox } from '@/lib/activity'
 import { isAppLink } from '@/lib/app-link'
 import { saveAgain } from '@/lib/browser-save'
 import {
@@ -86,7 +88,7 @@ import {
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 import { mayCopy, originOf, recoveryOf } from '@/lib/recovery'
-import { OutboxTracker, outboxRow } from '@/lib/send-lifecycle'
+import { outboxRow } from '@/lib/send-lifecycle'
 import { cn } from '@/lib/utils'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal");
@@ -253,9 +255,7 @@ export function HistoryPage() {
 	const list = useRef<HTMLDivElement>(null)
 	const attentionHeading = useRef<HTMLHeadingElement>(null)
 	// An Outbox entry a Send again queued: once it leaves, its own History row takes over.
-	const [tracker] = useState(() => new OutboxTracker())
-	tracker.observe(outbox ?? [])
-	const leftOutbox = (id: string | undefined) => tracker.left(id, outbox ?? [])
+	const placed = usePlaced().data ?? []
 	const transfers = useTransfers()
 	const { state, key: visit } = useLocation()
 	const [openId, setOpenId] = useRouteDetail(state?.row)
@@ -503,7 +503,7 @@ export function HistoryPage() {
 			again &&
 			// Once the core follows the attempt, the row is about the others.
 			!rec.retries.running.length &&
-			(again.transfer ? !next?.outcome : !leftOutbox(again.queued))
+			(again.transfer ? !next?.outcome : !leftOutbox(placed, again.queued))
 		) {
 			// Sent again: the new attempt shows in progress. Until it ends, this
 			// row offers no second one.

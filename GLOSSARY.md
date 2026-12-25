@@ -68,7 +68,9 @@
 
 **Delivery id**: names one send to one recipient across all its attempts, where a transfer id names a single attempt (ADR 0020). **Check delivery** asks the recipient's device how that delivery ended; it changes nothing there.
 
-**History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it. The History screen shows every Transfer in one of three places: _In progress_ (running, waiting or held), _Needs attention_ (a name conflict, a send that waited too long, or a row that ended badly or unconfirmed, until it is sent again or moved to Completed; `needs_attention` in the core) and _Completed_ (`src/lib/activity.ts`).
+**History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it. The History screen shows every Transfer in one of three places: _In progress_ (running, waiting or held), _Needs attention_ (a name conflict, a send that waited too long, or a row that ended badly or unconfirmed, until it is sent again or moved to Completed; `needs_attention` in the core) and _Completed_. The core says which (Activity).
+
+**Activity**: where each send and receive is now, joined by the core from Transfers, the Outbox and History, which overlap (ADR 0024). One row for each recipient of each send says its place (running, waiting, asking, stuck, attention, completed, or left the Outbox) and names the transfer, Outbox entry and History row to show it from. In code: `Placed`, `CoreEvent::Activity`, `crates/waft-core/src/activity.rs`.
 
 **Link/QR share**: a send to `Recipient::Link`: anyone with the URL (or its QR code) can receive, including in a browser. The URL arrives in a `linkReady` event.
 

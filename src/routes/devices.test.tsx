@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import type { Holding } from '@/core/types'
+import { withActivity } from '@/lib/activity-fixture'
 import { DevicesPage } from './devices'
 
 async function openMap(holding: Holding, at = '/devices') {
@@ -22,7 +23,7 @@ async function openMap(holding: Holding, at = '/devices') {
 	}
 	render(
 		<MemoryRouter initialEntries={[at]}>
-			<CoreProvider client={client as unknown as WaftClient}>
+			<CoreProvider client={withActivity(client) as unknown as WaftClient}>
 				<Routes>
 					<Route path="/devices" element={<DevicesPage />} />
 					<Route path="/settings/holding" element={<p>Holding settings</p>} />

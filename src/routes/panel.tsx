@@ -8,9 +8,9 @@ import {
 	TransfersProvider,
 	useClient,
 	useContacts,
-	useOutbox,
 	useTransfers,
 } from '@/core'
+import { useWaitingSends } from '@/hooks/useActivity'
 import { usePanelWindow } from '@/hooks/usePanelWindow'
 import { spring } from '@/lib/motion'
 import { type PanelPerson, panelPeople } from '@/lib/panel'
@@ -32,7 +32,7 @@ export function PanelPage() {
 function Panel() {
 	const client = useClient()
 	const contacts = useContacts().data
-	const outbox = useOutbox().data
+	const outbox = useWaitingSends()
 	const transfers = useTransfers()
 	const [query, setQuery] = useState('')
 	const [problem, setProblem] = useState<{ to: string; text: string } | null>(

@@ -73,6 +73,7 @@ import {
 	type WaftClient,
 } from '@/core'
 import type { CoreEvent, UpdateInfo } from '@/core/types'
+import { withActivity } from '@/lib/activity-fixture'
 import { animals } from '@/lib/animals'
 import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
 import { panelPeople } from '@/lib/panel'
@@ -305,7 +306,7 @@ const receivedClient = (savedTo: string | null) => {
 	} as unknown as WaftClient
 }
 const receivedScreen = (savedTo: string | null) => (
-	<CoreProvider client={receivedClient(savedTo)}>
+	<CoreProvider client={withActivity(receivedClient(savedTo))}>
 		<TransfersProvider>
 			<SenderProvider>
 				<ReceivePage />
@@ -502,7 +503,7 @@ const putOffClient = () =>
 	}) as unknown as WaftClient
 /** The real screen over a sample core running `transfer`. */
 const runningScreen = (transfer: TransferStatus, screen: ReactNode) => (
-	<CoreProvider client={receivingClient(transfer)}>
+	<CoreProvider client={withActivity(receivingClient(transfer))}>
 		<TransfersProvider>
 			<SenderProvider>{screen}</SenderProvider>
 		</TransfersProvider>
@@ -2915,7 +2916,7 @@ export const flows: Flow[] = [
 				id: 'in-history',
 				label: 'In History',
 				screen: (
-					<CoreProvider client={waitingClient}>
+					<CoreProvider client={withActivity(waitingClient)}>
 						<NavCounts.Provider value={{ history: waitingSample.length - 1 }}>
 							<ScreenShell title="History" nav="history">
 								<WaitingToSend />
@@ -3059,7 +3060,7 @@ export const flows: Flow[] = [
 				id: 'places',
 				label: 'In progress, needs attention, completed (#592)',
 				screen: (
-					<CoreProvider client={activityClient()}>
+					<CoreProvider client={withActivity(activityClient())}>
 						<TransfersProvider>
 							<SenderProvider>
 								<NavCounts.Provider value={{ history: 3, attention: 4 }}>
@@ -3115,7 +3116,7 @@ export const flows: Flow[] = [
 				id: 'put-off',
 				label: 'An offer put off (#771)',
 				screen: (
-					<CoreProvider client={putOffClient()}>
+					<CoreProvider client={withActivity(putOffClient())}>
 						<TransfersProvider>
 							<SenderProvider>
 								<HistoryPage />
@@ -3128,7 +3129,7 @@ export const flows: Flow[] = [
 				id: 'outcomes',
 				label: 'How each send ended (#584)',
 				screen: (
-					<CoreProvider client={outcomesClient()}>
+					<CoreProvider client={withActivity(outcomesClient())}>
 						<TransfersProvider>
 							<SenderProvider>
 								<HistoryPage />
@@ -3659,7 +3660,7 @@ export const flows: Flow[] = [
 				id: 'mine',
 				label: 'Me, with other devices',
 				screen: (
-					<CoreProvider client={faceClient(false)}>
+					<CoreProvider client={withActivity(faceClient(false))}>
 						<MePage />
 					</CoreProvider>
 				),
@@ -3668,7 +3669,7 @@ export const flows: Flow[] = [
 				id: 'other-device',
 				label: 'Another device’s face',
 				screen: (
-					<CoreProvider client={faceClient(false)}>
+					<CoreProvider client={withActivity(faceClient(false))}>
 						<ContactDetailPage device={facePhone} onBack={() => {}} />
 					</CoreProvider>
 				),
@@ -3677,7 +3678,7 @@ export const flows: Flow[] = [
 				id: 'other-device-off',
 				label: 'New face waits for a device that is off',
 				screen: (
-					<CoreProvider client={faceClient(false)}>
+					<CoreProvider client={withActivity(faceClient(false))}>
 						<ContactDetailPage device={faceDevices[1]} onBack={() => {}} />
 					</CoreProvider>
 				),
@@ -3686,7 +3687,7 @@ export const flows: Flow[] = [
 				id: 'shared',
 				label: 'One face on all devices',
 				screen: (
-					<CoreProvider client={faceClient(true)}>
+					<CoreProvider client={withActivity(faceClient(true))}>
 						<ContactDetailPage device={facePhone} onBack={() => {}} />
 					</CoreProvider>
 				),
@@ -3714,7 +3715,7 @@ export const flows: Flow[] = [
 				id: 'in-history',
 				label: 'In History (desktop)',
 				screen: (
-					<CoreProvider client={holdingClient}>
+					<CoreProvider client={withActivity(holdingClient)}>
 						<NavCounts.Provider value={{ history: 2 + 3 }}>
 							<ScreenShell title="History" nav="history">
 								<WaitingToSend />
@@ -3774,7 +3775,7 @@ export const flows: Flow[] = [
 				id: 'settings-screen',
 				label: 'Settings → Hold sends',
 				screen: (
-					<CoreProvider client={holdingClient}>
+					<CoreProvider client={withActivity(holdingClient)}>
 						<HoldingPage />
 					</CoreProvider>
 				),
@@ -3783,7 +3784,7 @@ export const flows: Flow[] = [
 				id: 'devices-card',
 				label: 'Devices map card',
 				screen: (
-					<CoreProvider client={holdingClient}>
+					<CoreProvider client={withActivity(holdingClient)}>
 						<DevicesPage />
 					</CoreProvider>
 				),
@@ -3792,7 +3793,7 @@ export const flows: Flow[] = [
 				id: 'people-offer',
 				label: 'People, asked once (desktop)',
 				screen: (
-					<CoreProvider client={idleHoldingClient}>
+					<CoreProvider client={withActivity(idleHoldingClient)}>
 						<ScreenShell title="People" nav="contacts">
 							<HoldSends offer />
 						</ScreenShell>
@@ -3803,7 +3804,7 @@ export const flows: Flow[] = [
 				id: 'people-row',
 				label: 'People, afterwards (desktop)',
 				screen: (
-					<CoreProvider client={holdingClient}>
+					<CoreProvider client={withActivity(holdingClient)}>
 						<ScreenShell title="People" nav="contacts">
 							<HoldSends />
 						</ScreenShell>
@@ -3830,7 +3831,7 @@ export const flows: Flow[] = [
 				id: 'list',
 				label: 'What was allowed',
 				screen: (
-					<CoreProvider client={appsClient}>
+					<CoreProvider client={withActivity(appsClient)}>
 						<ScreenShell title="App access" back nav="settings">
 							<AppAccessSettings />
 						</ScreenShell>
@@ -3850,7 +3851,7 @@ export const flows: Flow[] = [
 				id: 'allow',
 				label: 'Allow an app',
 				screen: (
-					<CoreProvider client={appsClient}>
+					<CoreProvider client={withActivity(appsClient)}>
 						<SheetPreview title="Allow an app" behind={sendIdle}>
 							<AllowAppForm id="allow" onAllow={() => {}} />
 							{P('Make its link')}

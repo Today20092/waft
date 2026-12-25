@@ -6,6 +6,7 @@ import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
 import type { CoreEvent, TransferStatus } from '@/core/types'
+import { withActivity } from '@/lib/activity-fixture'
 import { SendPage } from './send'
 
 // A browser tab opening someone's request link (#481).
@@ -50,7 +51,7 @@ async function openRequest() {
 		<MemoryRouter
 			initialEntries={[{ pathname: '/', state: { request: REQUEST } }]}
 		>
-			<CoreProvider client={client}>
+			<CoreProvider client={withActivity(client)}>
 				<TransfersProvider>
 					<SenderProvider>
 						<SendPage />
