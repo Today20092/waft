@@ -27,6 +27,10 @@ A panic leaves two files in the app's data folder (Windows: `%APPDATA%\app.usewa
 
 A crash inside a system library (an access violation in a driver or WebView2) is not a panic: look in Windows' Event Viewer, under Application.
 
+## Share log
+
+Settings → Help & feedback → **Share log** (`src-tauri/src/log_share.rs`) shows the newest 32 KB of the app's log, then hands that exact text to Android's share sheet, or copies it on a computer. We receive nothing unless the person sends it to us. It leaves out Debug entries, absolute paths, the user name, addresses and long keys, and folds repeated lines. A log message that names a file without its path is not caught, so never log a name at Info or above.
+
 ## Triage
 
 1. Read new issues in `waft-feedback`. Close spam and duplicates as "not planned"; no email goes out.

@@ -91,7 +91,7 @@ fn note(message: &str, at: &str) -> String {
 /// Replaces the home folder with `~` and the path under it with `<path>`, the
 /// user's name with `<user>`, and addresses or long keys (node ids, device
 /// keys, UUIDs) with placeholders.
-fn redact(text: &str, home: Option<&str>) -> String {
+pub(crate) fn redact(text: &str, home: Option<&str>) -> String {
     let mut text = text.to_owned();
     let home = home
         .map(|h| h.trim_end_matches(['/', '\\']))
@@ -158,7 +158,8 @@ fn strip_home_paths(text: &str) -> String {
 
 fn redact_token(token: &str, user: Option<&str>) -> String {
     let ipv4 = |s: &str| {
-        let parts: Vec<_> = s.split('.').collect();
+        // One that ends a sentence too.
+        let parts: Vec<_> = s.trim_end_matches('.').split('.').collect();
         parts.len() == 4
             && parts
                 .iter()

@@ -760,7 +760,8 @@ async fn unzip_from(
                             }
                             let name = format!("{folder}/{name}");
                             if let Err(error) = safe_relative_path(&name) {
-                                tracing::warn!(%name, "wormhole: refused a path leaving the folder");
+                                // Without the name: the log can be shared.
+                                tracing::warn!("wormhole: refused a path leaving the folder");
                                 return Err(error);
                             }
                             let (chunks, rx) = mpsc::channel(8);

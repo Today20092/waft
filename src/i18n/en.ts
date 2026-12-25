@@ -915,6 +915,17 @@ export const en = {
 	'settingsScreen.help': 'Help & feedback',
 	'settingsScreen.sendFeedback': 'Send feedback',
 	'settingsScreen.sendFeedbackHint': 'Tell us about a problem or an idea',
+	'settingsScreen.shareLog': 'Share log',
+	'settingsScreen.shareLogHint': 'Helps find out what went wrong',
+	'shareLog.title': 'Share log',
+	'shareLog.description':
+		'This is all that gets shared. File paths, keys and addresses are left out.',
+	'shareLog.share': 'Share',
+	'shareLog.copy': 'Copy',
+	'shareLog.close': 'Close',
+	'shareLog.unreadable':
+		"Couldn't read the log. Close this, then open it again.",
+	'shareLog.notShared': "Couldn't open the share sheet",
 	'feedback.title': 'Send feedback',
 	'feedback.description': 'We read every message.',
 	'feedback.kindLabel': "What's it about?",

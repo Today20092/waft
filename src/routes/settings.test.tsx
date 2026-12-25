@@ -70,14 +70,18 @@ const newer = (
 })
 
 async function openSettings(
-	update: UpdateInfo | null,
+	/** What a check answers; an Error is thrown. */
+	update: UpdateInfo | null | Error,
 	installUpdate = vi.fn(async () => null),
 	setOpenAtLogin = vi.fn(async (on: boolean) => on),
 	installUpdatesAutomatically?: boolean,
 	notify: Partial<Settings> = {},
 	openAtLogin = vi.fn(async () => false)
 ) {
-	const checkForUpdate = vi.fn(async () => update)
+	const checkForUpdate = vi.fn(async () => {
+		if (update instanceof Error) throw update
+		return update
+	})
 	const patchSettings = vi.fn(async () => ({}))
 	const client = {
 		onEvent: () => () => {},
@@ -116,6 +120,7 @@ async function openSettings(
 		}),
 		checkForUpdate,
 		installUpdate,
+		recentLog: async () => 'the log',
 		openAtLogin,
 		holding: async () => holdingNow,
 		setOpenAtLogin,
@@ -415,11 +420,58 @@ describe('Settings updates', () => {
 		expect(installUpdate).toHaveBeenCalledOnce()
 	})
 
+	it('says an Android check failed, and asks again on Check now', async () => {
+		platform.android = true
+		const { checkForUpdate } = await openSettings(new Error('offline'))
+
+		expect(screen.getByText(/Couldn't check/)).not.toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+		await settle()
+		expect(checkForUpdate).toHaveBeenLastCalledWith(true)
+		expect(screen.getByText(/Couldn't check/)).not.toBeNull()
+
+		checkForUpdate.mockImplementation(async () =>
+			newer('0.8.0', null, { available: false })
+		)
+		fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+		await settle()
+		expect(screen.queryByText(/Couldn't check/)).toBeNull()
+		expect(screen.getByText(/checked just now/)).not.toBeNull()
+	})
+
+	it('offers no check on a phone whose store updates Waft', async () => {
+		platform.android = true
+		await openSettings(null)
+
+		expect(screen.queryByText(/Couldn't check/)).toBeNull()
+		expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
+	})
+
 	it('shows no update state where nothing is checked', async () => {
 		await openSettings(null)
 
 		expect(screen.queryByText(/Up to date/)).toBeNull()
 		expect(screen.queryByText(/Update available/)).toBeNull()
+	})
+})
+
+describe('Settings → Share log', () => {
+	afterEach(() => {
+		cleanup()
+		platform.desktop = true
+	})
+
+	it('opens the log', async () => {
+		await openSettings(null)
+		fireEvent.click(screen.getByRole('button', { name: /Share log/ }))
+		await settle()
+		expect(screen.getByText('the log')).not.toBeNull()
+	})
+
+	it('is not offered in a browser tab, which keeps no log', async () => {
+		platform.desktop = false
+		await openSettings(null)
+		expect(screen.queryByRole('button', { name: /Share log/ })).toBeNull()
 	})
 })
 

@@ -90,7 +90,7 @@ export const commands = {
 	 *  iOS opens the Files app at it.
 	 */
 	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
-	/**  Opens the phone's share sheet with `text` (a link to send someone). */
+	/**  Opens the phone's share sheet with `text` (a link to send someone, the log). */
 	shareText: (text: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("share_text", { text }, options)),
 	/**
 	 *  Items dropped or shared since the last call, one entry per share. Call at
@@ -148,6 +148,8 @@ export const commands = {
 	pendingCrash: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pending_crash", undefined, options),
 	/**  Deletes the crash note, sent or not. */
 	dismissCrash: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_crash", undefined, options),
+	/**  The recent log, redacted, under a line naming this version and system. */
+	recentLog: (options?: InvokeOptions) => typedError<string, CoreError>(__TAURI_INVOKE("recent_log", undefined, options)),
 };
 
 /** Events */

@@ -315,29 +315,41 @@ export const useHolding = () => useSnapshot('holding', holdingStart).data
  * current: it checks every few hours (Android: on coming back on screen once
  * the last check is that old) and tells of what it finds. Null until it
  * answers, where nothing is checked (a browser tab, a Play or App Store
- * install), or when the feed can't be reached. `checkNow` asks the feed at
- * once ("Check now") and rejects when it can't.
+ * install), or when the feed can't be reached: then `failed` is true until a
+ * check answers. `checkNow` asks the feed at once ("Check now") and rejects
+ * when it can't.
  */
 export function useUpdate() {
 	const client = useClient()
 	const [update, setUpdate] = useState<UpdateInfo | null>(null)
+	const [failed, setFailed] = useState(false)
 	useEffect(() => {
 		if (!IS_TAURI) return
 		let current = true
-		const stop = client.onUpdate((found) => current && setUpdate(found))
-		void client
-			.checkForUpdate(false)
-			.catch(() => null)
-			.then((found) => current && setUpdate((now) => now ?? found))
+		const stop = client.onUpdate((found) => {
+			if (!current) return
+			setUpdate(found)
+			setFailed(false)
+		})
+		void client.checkForUpdate(false).then(
+			(found) => current && setUpdate((now) => now ?? found),
+			() => current && setFailed(true)
+		)
 		return () => {
 			current = false
 			stop()
 		}
 	}, [client])
 	const checkNow = useCallback(async () => {
-		const found = await client.checkForUpdate(true)
-		setUpdate(found)
-		return found
+		try {
+			const found = await client.checkForUpdate(true)
+			setUpdate(found)
+			setFailed(false)
+			return found
+		} catch (e) {
+			setFailed(true)
+			throw e
+		}
 	}, [client])
-	return [update, checkNow] as const
+	return [update, checkNow, failed] as const
 }
