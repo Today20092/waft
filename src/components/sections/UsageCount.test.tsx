@@ -61,7 +61,14 @@ function device(outcomes: ('completed' | 'failed')[]) {
 		},
 		getSettings: async () => ({ usageCounts }),
 		listHistory: async () => outcomes.map(entry),
-		usagePreview: async () => ({ ok: 3, failed: 1 }),
+		usagePreview: async () => ({
+			ok: 3,
+			failed: 1,
+			delivered_1m: 1,
+			delivered_7d: 2,
+			undelivered: 0,
+			via_holder: 1,
+		}),
 		patchSettings,
 	} as unknown as WaftClient
 
@@ -123,6 +130,20 @@ describe('UsageConsent', () => {
 		// Answered: later launches stay quiet.
 		await launch()
 		expect(screen.queryByText(TITLE)).toBeNull()
+	})
+
+	it("shows how sends that had to wait arrived in what's sent", async () => {
+		const { launch } = device(['completed'])
+		await launch()
+		await launch()
+		fireEvent.click(
+			await screen.findByRole('button', { name: "See exactly what's sent" })
+		)
+		expect(
+			await screen.findByText(
+				'1 arrived within 1 minute, 2 within 7 days, 1 went through a holder'
+			)
+		).toBeTruthy()
 	})
 
 	it('asks only on the home screen', async () => {

@@ -36,7 +36,9 @@ timings: they could only show noise.
 | `start`   | cold start to a working core (web, in Chromium); to a loaded page (desktop)                                                       | trend  | none: run it locally |
 
 A **size** or **budget** metric has a ceiling in `bench/budgets.json`: 10% over its baseline for sizes, the
-baseline itself for counts. A **trend** metric never fails; it is a median. `--compare` says whether
+baseline itself for counts. A **trend** metric never fails; it is a median. One trend has a ceiling, set
+by hand: past `net.held.deliver.ms`'s, a run says `over`, because a held send waits on a timer again
+(as in #682). `--accept` leaves it alone. `--compare` says whether
 it changed, as [below](#did-a-timing-change).
 
 ## Budgets
@@ -109,7 +111,8 @@ By resampling those runs, it catches a big send that is 15% slower in about 9 of
   adds.
 - The soak test (`soak_every_send_arrives_once_through_restarts_and_a_holder`) is a pass or fail,
   not a timing: a sender, its holder and a recipient stop, start and restart in a seeded random
-  order while sends go out, and every send must arrive exactly once with a receipt. It runs with
+  order while sends go out and the relay is down, and every send must arrive exactly once with a
+  receipt, and be in the sender's daily count once if it went through the Outbox. It runs with
   the other tests on one seed. A failure prints its seed and steps; it may depend on timing, so
   run that seed several times.
 - `wan` runs the same pair of Cores over the in-memory transport in `tests_network.rs`, which
@@ -260,6 +263,10 @@ a 5 KB file, the sender closed and debug builds, one run each:
 
 The time runs from the recipient's start until its History shows the file.
 
+On 2026-12-24 (#325), on a busy Windows PC, 5 runs with `BENCH_HELD_MIB=16`, `net.held.deliver.ms` was
+87 ms and `net.held.receipt.ms` 140 ms, against 29 s before #682 was fixed. The ceiling is 2,000 ms:
+far above a slow machine, and below the holder's 5 s tick in this build.
+
 ## The website (2026-12-24)
 
 usewaft.app before and after, a local copy of each build in Chromium with the API and analytics
@@ -290,6 +297,18 @@ How it works opened first, the home page on a computer, and scrolling showed no 
 
 What is left: the first layout, mostly shaping text in the variable font (about half a second on
 that slow phone), and the Ideas board, which moves the page (CLS 0.38) when its cards arrive.
+
+## Delivery rate in the field
+
+usewaft.app/stats shows how many real sends arrive, and how fast: of the sends that went through the
+Outbox and were settled in the last 7 days, the share the recipient confirmed within a minute, an
+hour, 24 hours and 7 days. The numbers come from the anonymous daily count of people who share it
+(ADR 0008, which says what counts and what is left out). Read them with care:
+
+- **They read high.** A lost or wiped phone never reports, so its undelivered sends are missing.
+- They are measured at the sender. A send whose receipt waits for the sender to come back online
+  counts from when the sender hears, which can be later than it arrived.
+- Sends that go straight through never enter the Outbox and aren't in them.
 
 ## Not measured here
 

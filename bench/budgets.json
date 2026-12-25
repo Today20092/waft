@@ -59,6 +59,11 @@
 		"budget": 11017897,
 		"note": "PeerDrop (#597): a second transfer protocol in the core, on top of growth in 0.12-0.14; measured 10247.3 KB in main CI at 042912e4"
 	},
+	"net.held.deliver.ms": {
+		"unit": "ms",
+		"budget": 2000,
+		"note": "A ceiling set by hand (#325): the median was 87 ms on 2026-12-24. Past it, the recipient waits on a timer again, as in #682 (29 s); it warns and never fails"
+	},
 	"wasm.br": {
 		"unit": "bytes",
 		"baseline": 1886185,

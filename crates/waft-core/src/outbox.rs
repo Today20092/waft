@@ -215,9 +215,21 @@ pub struct OutboxEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(skip)]
     pub unsure: Option<ContactId>,
+    /// The daily count hasn't had it yet (`Usage::count_delivery`). False for
+    /// one saved by a version that didn't count deliveries: it stays out.
+    #[serde(default)]
+    #[specta(skip)]
+    pub uncounted: bool,
 }
 
 impl OutboxEntry {
+    /// Whether a holder took it to deliver, now or earlier. A copy beside a
+    /// direct offer only stands by.
+    fn via_holder(&self) -> bool {
+        let held = matches!(self.state, OutboxState::Held { .. }) && self.alongside.is_none();
+        held || !self.past_roots.is_empty()
+    }
+
     pub(crate) fn delivery(&self) -> &str {
         self.delivery.as_deref().unwrap_or(&self.id.0)
     }
@@ -265,6 +277,7 @@ fn new_entry(
         past_roots: Vec::new(),
         delivery: None,
         unsure: None,
+        uncounted: true,
     })
 }
 
@@ -288,6 +301,9 @@ pub(crate) struct Outbox {
     /// Held entries whose direct offer a restart ended: their holders are
     /// told to stop waiting beside it.
     pub(crate) to_release: Mutex<Vec<OutboxId>>,
+    /// Entries `load` found ended, with how and when: the delivery loop tells
+    /// the daily count.
+    ended_before: Mutex<Vec<(OutboxEntry, TransferOutcome, u64)>>,
     /// Offers that had their automatic copy tried, so a refusal isn't
     /// tried again on every pass.
     copied_beside: Mutex<HashSet<(TransferId, ContactId)>>,
@@ -348,7 +364,7 @@ impl Outbox {
         cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS);
         // History recorded the answer before broadcasting it. A restart can
         // land between those two steps, or before the loop reads the event.
-        let before = entries.len();
+        let mut ended_before = Vec::new();
         entries.retain(|entry| {
             let transfer = match &entry.state {
                 OutboxState::Delivering { transfer } => transfer,
@@ -357,9 +373,12 @@ impl Outbox {
                     None => return true,
                 },
             };
-            if !answered(history.outbox_outcome(entry, transfer).as_ref()) {
+            let outcome = history.outbox_outcome(entry, transfer);
+            let Some(outcome) = outcome.filter(|o| answered(Some(o))) else {
                 return true;
-            }
+            };
+            let at_ms = history.ended_at(transfer);
+            ended_before.push((entry.clone(), outcome, at_ms));
             if entry.alongside.is_some() {
                 withdraw_copies(entry, &mut cancels, false);
             } else {
@@ -367,7 +386,7 @@ impl Outbox {
             }
             false
         });
-        let saved = before == entries.len()
+        let saved = ended_before.is_empty()
             || save_json(storage.as_ref(), CANCELS_KEY, &cancels)
                 .and_then(|()| save_json(storage.as_ref(), KEY, &entries))
                 .is_ok();
@@ -404,6 +423,8 @@ impl Outbox {
             history.outbox_changed(&entries);
         } else {
             log::warn!("could not save recovered Outbox, keeping its declines for next start");
+            // Found again, and counted, at the next start.
+            ended_before.clear();
         }
         Self {
             storage,
@@ -415,6 +436,7 @@ impl Outbox {
             wake: Arc::default(),
             hand_now: Mutex::default(),
             to_release: Mutex::new(to_release),
+            ended_before: Mutex::new(ended_before),
             copied_beside: Mutex::default(),
             cancels: Mutex::new(cancels),
             #[cfg(test)]
@@ -914,6 +936,28 @@ impl Outbox {
         n
     }
 
+    /// Entries that just turned 7 days old undelivered, whatever they wait
+    /// for: each is returned once, for the daily count.
+    fn take_overdue(&self) -> Vec<OutboxEntry> {
+        let now = now_ms();
+        let mut overdue = Vec::new();
+        let saved = self.change(|entries| {
+            for e in entries.iter_mut() {
+                // From when it was queued: "keep" starts another wait, not another send.
+                if e.uncounted && now >= e.created_at_ms + STALE_AFTER_MS {
+                    overdue.push(e.clone());
+                    e.uncounted = false;
+                }
+            }
+            Ok(())
+        });
+        // Not saved: still uncounted, so the next look returns them.
+        if saved.is_err() {
+            overdue.clear();
+        }
+        overdue
+    }
+
     /// Queued, or a copy still going to a holder: direct wins over that copy.
     fn sendable(e: &OutboxEntry) -> bool {
         let copying = matches!(e.state, OutboxState::Copying { .. }) && e.alongside.is_none();
@@ -932,8 +976,9 @@ impl Outbox {
     /// A delivery finished: drop the entry when done, declined or cancelled
     /// (by the user, from History), else queue it again and count a failed
     /// connection as a miss; any other failure starts the count again. One
-    /// their device couldn't save waits for the user instead (#590).
-    fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
+    /// their device couldn't save waits for the user instead (#590). Returns
+    /// the entry it dropped.
+    fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) -> Option<OutboxEntry> {
         // The outcome says it, so a missed event can't turn a "no" into a retry.
         let dropped = answered(Some(outcome));
         let not_saved = matches!(
@@ -942,13 +987,14 @@ impl Outbox {
                 error: CoreError::Storage { .. }
             }
         );
-        let mut requeued = None;
-        let _ = self.change(|entries| {
+        let (mut requeued, mut closed) = (None, None);
+        let saved = self.change(|entries| {
             let delivering =
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
             if dropped {
                 for e in entries.iter().filter(|e| delivering(e)) {
                     self.history.outbox_ended(e, transfer);
+                    closed = Some(e.clone());
                 }
                 entries.retain(|e| !delivering(e));
             } else if let Some(e) = entries.iter_mut().find(|e| delivering(e)) {
@@ -961,7 +1007,9 @@ impl Outbox {
             }
             Ok(())
         });
-        let Some(id) = requeued else { return };
+        let Some(id) = requeued else {
+            return closed.filter(|_| saved.is_ok());
+        };
         // shortcut: every network error counts, including a receiver that
         // failed mid-send for its own reasons; a holder then retries it, which
         // is harmless. Split the error kinds if that ever misleads.
@@ -975,6 +1023,7 @@ impl Outbox {
         } else {
             lock(&self.misses).remove(&id);
         }
+        None
     }
 
     fn change(&self, edit: impl FnOnce(&mut Vec<OutboxEntry>) -> Result<()>) -> Result<()> {
@@ -1118,6 +1167,25 @@ struct Cached {
 /// The sender's side of holding (ADR 0013): hands a queued send to a holder,
 /// settles its end, and cancels any entry.
 impl Inner {
+    /// An entry ended at `at_ms`, or (`None`) wasn't delivered in time: the
+    /// daily count gets it, unless it has it already or someone said no.
+    fn count_delivery(&self, entry: &OutboxEntry, outcome: Option<&TransferOutcome>, at_ms: u64) {
+        let after_ms = match outcome {
+            _ if !entry.uncounted => return,
+            Some(TransferOutcome::Declined | TransferOutcome::Cancelled) => return,
+            Some(TransferOutcome::Completed) => Some(at_ms.saturating_sub(entry.created_at_ms)),
+            _ => None,
+        };
+        self.usage.count_delivery(after_ms, entry.via_holder());
+    }
+
+    /// `transfer`, a try of an entry, finished.
+    fn try_finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
+        if let Some(entry) = self.outbox.finished(transfer, outcome) {
+            self.count_delivery(&entry, Some(outcome), self.history.ended_at(transfer));
+        }
+    }
+
     /// A holder says a held send ended. The entry closes (or only leaves that
     /// holder, decision 9), and History records its end before the entry
     /// leaves the list, so no screen sees it gone with its end unknown.
@@ -1205,6 +1273,9 @@ impl Inner {
                 let Ok(taken) = self.outbox.take_arrived(&id, arrived) else {
                     return false;
                 };
+                if let Some(entry) = &taken {
+                    self.count_delivery(entry, Some(&TransferOutcome::Completed), now_ms());
+                }
                 // Held again meanwhile: those copies go, told by the loop.
                 if let Some(entry) = taken
                     && let OutboxState::Held {
@@ -1246,11 +1317,20 @@ impl Inner {
                     let id = TransferId(entry.id.0.clone());
                     self.history.mark_unverified(&id, root);
                 }
-                ended(entry, outcome);
+                ended(entry, outcome.clone());
             });
-        if let Err(e) = saved {
-            log::warn!("a held send's end wasn't saved: {e}");
-            return false;
+        match saved {
+            // No receipt proves an unverified one, and nothing says it was lost.
+            Ok(Some(mut entry)) if !unverified => {
+                // Its holder ended it, so the copy did more than stand by.
+                entry.alongside = None;
+                self.count_delivery(&entry, Some(&outcome), now_ms());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("a held send's end wasn't saved: {e}");
+                return false;
+            }
         }
         // An entry back in the queue is looked at now.
         self.outbox.wake.notify_one();
@@ -1295,6 +1375,10 @@ impl Inner {
                     at_ms: now_ms(),
                 }));
             });
+        }
+        // It had already failed: clearing it away is no change of mind.
+        if by_user && entry.state == OutboxState::Stale {
+            self.count_delivery(&entry, None, now_ms());
         }
         let delivery = entry.delivery().to_owned();
         match entry.state {
@@ -1774,14 +1858,15 @@ impl Inner {
                 recipient: Recipient::Contact { id },
                 state,
             } => {
-                let answered = match state {
+                let outcome = match state {
                     RecipientState::Waiting => return self.copy_right_away(&event.id, id),
-                    RecipientState::Done | RecipientState::Declined => true,
-                    RecipientState::Failed { .. } | RecipientState::Partial { .. } => false,
+                    RecipientState::Done => Some(&TransferOutcome::Completed),
+                    RecipientState::Declined => Some(&TransferOutcome::Declined),
+                    RecipientState::Failed { .. } | RecipientState::Partial { .. } => None,
                     _ => return,
                 };
                 if let Some(entry) = self.outbox.alongside_of(&event.id, id) {
-                    self.end_alongside(entry, answered);
+                    self.end_alongside(entry, outcome);
                 }
                 return;
             }
@@ -1792,7 +1877,7 @@ impl Inner {
         for entry in self.outbox.list().into_iter().filter(beside) {
             // We may have missed this recipient's decline in a mixed send.
             let saved = self.history.outbox_outcome(&entry, &event.id);
-            self.end_alongside(entry, answered(saved.as_ref().or(Some(finished))));
+            self.end_alongside(entry, saved.as_ref().or(Some(finished)));
         }
     }
 
@@ -1819,9 +1904,17 @@ impl Inner {
         }
     }
 
-    pub(crate) fn end_alongside(self: &Arc<Self>, entry: OutboxEntry, answered: bool) {
-        if answered {
-            let _ = self.cancel_queued(&entry.id, false);
+    /// The direct offer `entry` waits beside ended with `outcome`, or without
+    /// an answer.
+    pub(crate) fn end_alongside(
+        self: &Arc<Self>,
+        entry: OutboxEntry,
+        outcome: Option<&TransferOutcome>,
+    ) {
+        if let Some(outcome) = outcome.filter(|o| answered(Some(o))) {
+            if self.cancel_queued(&entry.id, false).is_ok() {
+                self.count_delivery(&entry, Some(outcome), now_ms());
+            }
             return;
         }
         // Not delivered direct: the copy delivers it, now or once it's held.
@@ -1980,8 +2073,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         // Held copies whose direct offer a restart ended: delivered from now.
         for id in std::mem::take(&mut *lock(&this.outbox.to_release)) {
             if let Some(entry) = this.outbox.get(&id) {
-                this.end_alongside(entry, false);
+                this.end_alongside(entry, None);
             }
+        }
+        for (entry, outcome, at_ms) in std::mem::take(&mut *lock(&this.outbox.ended_before)) {
+            this.count_delivery(&entry, Some(&outcome), at_ms);
         }
         // A failed delivery whose contact returned meanwhile is looked at now.
         // Bound first: a guard in an `if let` lives through its block.
@@ -1994,7 +2090,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         {
             let mut early = false;
             if let TransferChange::Finished { outcome } = &event.change {
-                this.outbox.finished(&event.id, outcome);
+                this.try_finished(&event.id, outcome);
                 let completed = *outcome == TransferOutcome::Completed;
                 let unreachable = this.outbox.unreachable(&entry);
                 early = lock(&planner).finished(&event.id, completed, unreachable, now);
@@ -2021,7 +2117,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
             if unseen && !this.transfers.is_running(transfer) {
                 let outcome = this.history.outbox_outcome(&entry, transfer);
                 match &outcome {
-                    Some(outcome) => this.outbox.finished(transfer, outcome),
+                    Some(outcome) => this.try_finished(transfer, outcome),
                     None => this.outbox.set_state(&entry.id, OutboxState::Queued),
                 }
                 let completed = outcome == Some(TransferOutcome::Completed);
@@ -2054,11 +2150,14 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
             if let Some(transfer) = &entry.alongside
                 && !this.transfers.is_running(transfer)
             {
-                let answered = answered(this.history.outbox_outcome(&entry, transfer).as_ref());
-                this.end_alongside(entry, answered);
+                let outcome = this.history.outbox_outcome(&entry, transfer);
+                this.end_alongside(entry, outcome.as_ref());
             }
         }
         this.usage.count_stale(this.outbox.mark_stale());
+        for entry in this.outbox.take_overdue() {
+            this.count_delivery(&entry, None, now_ms());
+        }
         let entries = this.outbox.list();
         lock(&cache).retain(|id, _| {
             entries
@@ -2911,6 +3010,49 @@ mod tests {
         assert!(Outbox::sendable(&outbox.list()[0]));
     }
 
+    #[test]
+    fn a_send_is_overdue_once_a_week_after_it_was_queued() {
+        let storage = Arc::new(MemoryStorage::default());
+        let load = || Outbox::load(storage.clone(), EventBus::new(), no_folders(), no_history());
+        let outbox = load();
+        let entry = (outbox.enqueue(ContactId("c".into()), vec![item()], None)).unwrap();
+        assert!(outbox.take_overdue().is_empty());
+        // Kept since, and held now: still the same send.
+        let held = OutboxState::Held {
+            holder: ContactId("h".into()),
+            holder_name: String::new(),
+            root: "r".into(),
+            copies: Vec::new(),
+        };
+        outbox
+            .change(|e| {
+                e[0].created_at_ms -= STALE_AFTER_MS;
+                e[0].state = held;
+                Ok(())
+            })
+            .unwrap();
+        let overdue = outbox.take_overdue();
+        assert_eq!(overdue.len(), 1);
+        assert!(overdue[0].uncounted && overdue[0].via_holder());
+        let standby = OutboxEntry {
+            alongside: Some(TransferId("t".into())),
+            ..overdue[0].clone()
+        };
+        assert!(!standby.via_holder());
+        assert!(!outbox.get(&entry.id).unwrap().uncounted);
+        assert!(
+            load().take_overdue().is_empty(),
+            "once, also over a restart"
+        );
+
+        // Saved by a version that didn't count deliveries: stays out.
+        let json = serde_json::to_value(&overdue[0]).unwrap();
+        let mut json = json.as_object().unwrap().clone();
+        json.remove("uncounted");
+        let old: OutboxEntry = serde_json::from_value(json.into()).unwrap();
+        assert!(!old.uncounted);
+    }
+
     /// A send to two people is one delivery in two entries: not knowing
     /// whether Romeo's tablet has it says nothing about Julia (#590).
     #[test]
@@ -2962,7 +3104,8 @@ mod tests {
                     transfer: t.clone(),
                 },
             );
-            outbox.finished(&t, &outcome);
+            let dropped = outbox.finished(&t, &outcome).map(|e| e.id);
+            assert_eq!(dropped, Some(entry.id));
             assert!(outbox.list().is_empty(), "{outcome:?}");
         }
     }
@@ -2987,7 +3130,7 @@ mod tests {
         let failed = TransferOutcome::Failed {
             error: CoreError::network("x"),
         };
-        outbox.finished(&t, &failed);
+        assert_eq!(outbox.finished(&t, &failed), None, "still waiting");
         assert_eq!(outbox.list()[0].state, OutboxState::Queued);
         outbox.set_state(
             &entry.id,

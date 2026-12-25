@@ -143,6 +143,7 @@ test('ping: validates and re-rounds bytes', () => {
 	assert.equal(newer.ok && newer.value.delivery.held, 3)
 	assert.equal(parsePing({ ...base, stale: -1 }).ok, false)
 	assert.equal(parsePing({ ...base, held: 'x' }).ok, false)
+	assert.equal(parsePing({ ...base, delivered_7d: 10_001 }).ok, false)
 	assert.equal(roundBytes(16 * 1024 * 1024), 2 * TEN_MB)
 })
 

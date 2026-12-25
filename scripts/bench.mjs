@@ -3,7 +3,8 @@
 //     [--same-code]
 // Groups: web, wasm, desktop, android are sizes, shown against bench/budgets.json and never
 // failing; counts are held to it (over budget exits 1); net, wan and start are timings, shown as a
-// trend and never failing. With no group
+// trend and never failing, though one with a ceiling in bench/budgets.json says `over` past it.
+// With no group
 // it runs every group whose build output exists, except the slow net, wan and start; a named
 // group must have its output. --compare measures web, counts, net and wan at <ref> too, in a
 // temporary worktree, and shows each change. For net and wan the two builds take turns, and a
@@ -83,10 +84,10 @@ export function accept(budgets, measured, reason) {
 // main warns from here up, while there is still room to find the cause.
 const NEAR = 0.95
 
-/** Which results fail: only counts over their budget. Sizes are reported, never failed. */
+/** Which results fail: only counts over their budget. Sizes and timings are reported, never failed. */
 export const failures = (results) =>
 	results.filter(
-		(r) => r.unit !== 'bytes' && r.budget !== null && r.value > r.budget
+		(r) => r.unit === 'count' && r.budget !== null && r.value > r.budget
 	)
 
 /** Sizes at 95% of their budget or more. Counts sit at theirs by design. */

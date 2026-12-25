@@ -397,6 +397,7 @@ mod tests {
             past_roots: Vec::new(),
             delivery: None,
             unsure: None,
+            uncounted: true,
         }
     }
 
