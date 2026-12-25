@@ -1,0 +1,179 @@
+---
+// Waft's dandelion with one seed for each feature (data/dandelion.ts places them). Decorative on
+// its own; `interactive` makes it a list box, which the Features section's script drives.
+import SeedDot from '@/components/ui/SeedDot.astro'
+import { head, placeSeeds, view } from '@/data/dandelion'
+import { type Feature, states } from '@/data/features'
+
+interface Props {
+	features: Feature[]
+	interactive?: boolean
+}
+const { features, interactive = false } = Astro.props
+const seeds = placeSeeds(features)
+const { x: cx, y: cy } = head
+const attached = (state: Feature['state']) => state === 'shipped' || state === 'next'
+---
+
+<svg
+	class="dandelion"
+	viewBox={`0 0 ${view.width} ${view.height}`}
+	role={interactive ? 'listbox' : undefined}
+	aria-label={interactive ? 'Waft’s features' : undefined}
+	aria-hidden={interactive ? undefined : 'true'}
+	focusable="false"
+>
+	<defs>
+		<g id="tuft">
+			<path d="M0 0L-11.5-6.5M0 0L-7-12M0 0V-14M0 0L7-12M0 0L11.5-6.5"></path>
+			<circle cx="-11.5" cy="-6.5" r="1.3"></circle>
+			<circle cx="-7" cy="-12" r="1.3"></circle>
+			<circle cx="0" cy="-14" r="1.3"></circle>
+			<circle cx="7" cy="-12" r="1.3"></circle>
+			<circle cx="11.5" cy="-6.5" r="1.3"></circle>
+		</g>
+		<radialGradient id="fluff">
+			<stop offset="0.55" stop-color="var(--brand-periwinkle)" stop-opacity="0.13"></stop>
+			<stop offset="0.85" stop-color="var(--brand-mint)" stop-opacity="0.1"></stop>
+			<stop offset="1" stop-color="var(--brand-mint)" stop-opacity="0"></stop>
+		</radialGradient>
+	</defs>
+	<g aria-hidden="true">
+		<circle cx={cx} cy={cy} r={head.radius + 46} fill="url(#fluff)"></circle>
+		<path class="stalk" d={`M${cx} ${cy}C${cx + 10} ${cy + 90} ${cx + 6} ${cy + 170} ${cx - 18} ${view.height}`}></path>
+	</g>
+	{
+		seeds.map(({ feature: f, x, y, turn }, i) => (
+			<g
+				class:list={['seed', f.state]}
+				transform={`translate(${x} ${y})`}
+				style={`--hue:${Math.round((100 * y) / view.height)}%;--i:${i};--dx:${Math.round(cx - x)}px;--dy:${Math.round(cy - y)}px`}
+				data-seed={interactive ? f.slug : undefined}
+				data-state={f.state}
+				data-x={interactive ? x : undefined}
+				data-y={interactive ? y : undefined}
+				role={interactive ? 'option' : undefined}
+				aria-selected={interactive ? 'false' : undefined}
+				aria-label={interactive ? `${f.name}, ${states[f.state].toLowerCase().replace('waft', 'Waft')}` : undefined}
+				tabindex={interactive ? (i ? -1 : 0) : undefined}
+			>
+				{attached(f.state) && <path class="ray" d={`M0 0L${Math.round(cx - x)} ${Math.round(cy - y)}`} />}
+				<g class="lift">
+					<circle class="halo" r="23" />
+					<g transform={`rotate(${turn})`}>
+						{attached(f.state) ? (
+							<use href="#tuft" class="tuft" transform={f.state === 'next' ? 'translate(0 -7) scale(1.35)' : 'scale(1.35)'} />
+						) : (
+							<>
+								<path class="thread" d="M0-5V-15" />
+								<use href="#tuft" class="tuft" y="-15" />
+							</>
+						)}
+						<SeedDot state={f.state} bare />
+					</g>
+				</g>
+			</g>
+		))
+	}
+	<circle class="core" cx={cx} cy={cy} r="15" aria-hidden="true"></circle>
+</svg>
+
+<style>
+	.dandelion {
+		display: block;
+		width: 100%;
+		height: auto;
+		overflow: visible;
+	}
+	/* Periwinkle at the top of the drawing, mint at its foot, like the mark. */
+	.seed {
+		--tint: color-mix(in oklab, var(--success-foreground) var(--hue), var(--primary));
+		/* The fine lines can be the brand's own colours; the body carries the contrast. */
+		--seed-line: color-mix(in oklab, var(--brand-mint) var(--hue), var(--brand-periwinkle));
+		outline: none;
+		transition: opacity 200ms ease-out;
+	}
+	.stalk {
+		fill: none;
+		stroke: var(--brand-mint);
+		stroke-width: 6;
+		stroke-linecap: round;
+	}
+	.core {
+		fill: var(--success-foreground);
+	}
+	.ray,
+	.tuft,
+	.thread {
+		fill: none;
+		stroke: var(--seed-line);
+		stroke-width: 1.4;
+		stroke-linecap: round;
+	}
+	.ray {
+		stroke-width: 1.2;
+		opacity: 0.45;
+	}
+	.tuft {
+		fill: var(--seed-line);
+	}
+	.building {
+		--seed-line: var(--warning);
+	}
+	.idea {
+		--seed-line: var(--muted-foreground);
+	}
+	.halo {
+		fill: var(--background);
+		stroke: var(--foreground);
+		stroke-width: 2;
+		opacity: 0;
+	}
+	.seed:global(.near) .lift {
+		scale: 1.15;
+	}
+	.seed[aria-selected='true'] {
+		.lift {
+			scale: 1.3;
+		}
+		.halo {
+			opacity: 1;
+		}
+		.ray {
+			opacity: 1;
+			stroke-width: 2.5;
+		}
+	}
+	.seed:focus-visible .halo {
+		opacity: 1;
+		stroke: var(--ring);
+		stroke-width: 3;
+	}
+	.seed:global(.faded) {
+		opacity: 0.16;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.lift {
+			transition: scale var(--dur-bouncy) var(--spring-bouncy);
+			animation: open 900ms var(--spring-smooth) calc(var(--i) * 12ms) backwards;
+		}
+		/* The seeds in the air let go of the flower. */
+		.building .lift,
+		.planned .lift,
+		.idea .lift {
+			animation: fly 1400ms var(--spring-smooth) calc(var(--i) * 14ms) backwards;
+		}
+	}
+	@keyframes open {
+		from {
+			translate: calc(var(--dx) * 0.5) calc(var(--dy) * 0.5);
+			scale: 0.3;
+		}
+	}
+	@keyframes fly {
+		from {
+			translate: calc(var(--dx) * 0.45) calc(var(--dy) * 0.45);
+			rotate: -30deg;
+		}
+	}
+</style>

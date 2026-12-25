@@ -1,5 +1,6 @@
 // The roadmap's one source: the public repo's issues by board label, served by
-// api.usewaft.app/ideas (docs/feedback.md). The board and "Coming next" both read it.
+// api.usewaft.app/ideas (docs/feedback.md). The board reads it live, and the
+// features (featureCollection.ts) when the site builds.
 import { site } from './site'
 
 export interface Card {
@@ -17,7 +18,7 @@ export type Board = Record<
 
 export const boardUrl = `${site.api}/ideas`
 
-export const loadBoard = (): Promise<Board> =>
-	fetch(boardUrl).then((res) =>
+export const loadBoard = (signal?: AbortSignal): Promise<Board> =>
+	fetch(boardUrl, { signal }).then((res) =>
 		res.ok ? (res.json() as Promise<Board>) : Promise.reject(res.status)
 	)

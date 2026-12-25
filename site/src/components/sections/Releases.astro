@@ -1,77 +1,103 @@
 ---
+import ReleaseGarden from '@/components/ReleaseGarden.astro'
 import Icon from '@/components/ui/Icon.astro'
 import Note from '@/components/ui/Note.astro'
-import { getReleases, releaseDate } from '@/data/releaseCollection'
+import SeedDot from '@/components/ui/SeedDot.astro'
+import { getFeatures } from '@/data/featureCollection'
+import { getTimeline, releaseDate } from '@/data/releaseCollection'
 
-// The timeline, with a jump list and whatever the page puts in the `aside` slot beside it.
-const releases = await getReleases()
+// The releases as a row of dandelions to jump from, then the timeline, with whatever the page
+// puts in the `aside` slot beside it. Test versions fold into the release they led to.
+const timeline = await getTimeline()
+const features = await getFeatures()
+const newest = timeline.find(({ release }) => !release.prerelease)?.release
 const anchor = (version: string) => `v${version}`
 ---
+
+<ReleaseGarden releases={timeline.map(({ release }) => release)} />
 
 <div class="releases">
 	<ol class="timeline" aria-label="Releases">
 		{
-			releases.map((r, i) => (
-				<li id={anchor(r.version)}>
-					<article aria-labelledby={`${anchor(r.version)}-title`}>
-						<header class="rel-head">
-							<h2 class="version" id={`${anchor(r.version)}-title`}>{r.version}</h2>
-							{i === 0 && (
-								<span class="chip chip-fresh">
-									<Icon name="Sparkle" weight="duotone" />
-									Latest
-								</span>
-							)}
-							{r.prerelease && <span class="chip chip-caution">Pre-release</span>}
-							<time class="text-muted-foreground" datetime={r.date.toISOString()}>
-								{releaseDate.format(r.date)}
-							</time>
-						</header>
-						<ul class="notes">
-							{r.notes.length > 0 ? r.notes.map((note) => <li><Note line={note} /></li>) : r.fixes.length === 0 && <li>Fixes and improvements.</li>}
-						</ul>
-						{r.fixes.length > 0 && (
-							<>
-								<h3 class="fixes">Fixes</h3>
-								<ul class="notes">
-									{r.fixes.map((fix) => <li><Note line={fix} /></li>)}
-								</ul>
-							</>
-						)}
-						<a class="text-link" href={r.url}>
-							Downloads and full notes<span class="sr-only"> for {r.version}</span>
-							<Icon name="ArrowUpRight" />
-						</a>
-					</article>
-				</li>
-			))
-		}
-	</ol>
-	<aside class="side">
-		<nav class="jump" aria-labelledby="jump-title">
-			<h2 id="jump-title">Releases</h2>
-			<ol>
-				{
-					releases.map((r) => (
-						<li>
-							<a href={`#${anchor(r.version)}`} class:list={{ newest: r === releases[0] }}>
-								<span>{r.version}</span>
+			timeline.map(({ release: r, tests }) => {
+				const seeds = features.filter((f) => f.since === r.version)
+				return (
+					<li id={anchor(r.version)} class:list={{ newest: r === newest }}>
+						<article aria-labelledby={`${anchor(r.version)}-title`}>
+							<header class="rel-head">
+								<h2 class="version" id={`${anchor(r.version)}-title`}>{r.version}</h2>
+								{r === newest && (
+									<span class="chip chip-fresh">
+										<Icon name="Sparkle" weight="duotone" />
+										Latest
+									</span>
+								)}
+								{r.prerelease && <span class="chip chip-caution">Test version</span>}
 								<time class="text-muted-foreground" datetime={r.date.toISOString()}>
 									{releaseDate.format(r.date)}
 								</time>
+							</header>
+							{seeds.length > 0 && (
+								<ul class="seeds" aria-label={`Features new in ${r.version}`}>
+									{seeds.map((f) => (
+										<li>
+											<a href={`/features#${f.slug}`}>
+												<SeedDot state="shipped" />
+												{f.name}
+											</a>
+										</li>
+									))}
+								</ul>
+							)}
+							<ul class="notes">
+								{r.notes.length > 0 ? r.notes.map((note) => <li><Note line={note} /></li>) : r.fixes.length === 0 && <li>Fixes and improvements.</li>}
+							</ul>
+							{r.fixes.length > 0 && (
+								<>
+									<h3 class="fixes">Fixes</h3>
+									<ul class="notes">
+										{r.fixes.map((fix) => <li><Note line={fix} /></li>)}
+									</ul>
+								</>
+							)}
+							<a class="text-link" href={r.url}>
+								Downloads and full notes<span class="sr-only"> for {r.version}</span>
+								<Icon name="ArrowUpRight" />
 							</a>
-						</li>
-					))
-				}
-			</ol>
-		</nav>
-		<slot name="aside" />
-	</aside>
+							{tests.length > 0 && (
+								<details class="tests">
+									<summary>
+										{tests.length} test {tests.length === 1 ? 'version' : 'versions'} before {r.version}
+									</summary>
+									{tests.map((t) => (
+										<section id={anchor(t.version)} aria-labelledby={`${anchor(t.version)}-title`}>
+											<h3 id={`${anchor(t.version)}-title`}>
+												<a href={t.url}>{t.version}</a>
+												<time class="text-muted-foreground" datetime={t.date.toISOString()}>
+													{releaseDate.format(t.date)}
+												</time>
+											</h3>
+											<ul class="notes">
+												{[...t.notes, ...t.fixes].map((note) => <li><Note line={note} /></li>)}
+											</ul>
+										</section>
+									))}
+								</details>
+							)}
+						</article>
+					</li>
+				)
+			})
+		}
+	</ol>
+	<aside class="side"><slot name="aside" /></aside>
 </div>
 
 <style>
 	.releases {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		overflow-wrap: anywhere;
 		gap: 3rem;
 		@media (min-width: 60rem) {
 			grid-template-columns: minmax(0, var(--measure)) 17rem;
@@ -87,53 +113,57 @@ const anchor = (version: string) => `v${version}`
 			top: 1.5rem;
 		}
 	}
-	/* On phones the timeline itself is the list; the jump list would only repeat it. */
-	.jump {
-		@media (max-width: 59.99rem) {
-			display: none;
-		}
-		padding-left: 1.5rem;
-		border-left: 1px solid var(--border);
-		h2 {
-			margin: 0 0 0.5rem;
-			font-size: 0.9375rem;
-			font-weight: 800;
-			letter-spacing: -0.01em;
-		}
-		ol {
-			list-style: none;
-			margin: 0;
-			padding: 0;
-		}
+	.seeds {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1.25rem;
+		list-style: none;
+		margin: 0.75rem 0 0;
+		padding: 0;
 		a {
-			display: flex;
-			justify-content: space-between;
-			gap: 1rem;
-			padding-block: 0.3rem;
+			display: inline-flex;
+			align-items: center;
+			gap: 0.35rem;
+			min-height: 2rem;
+			margin-left: -0.25rem;
 			color: var(--foreground);
 			font-size: 0.9375rem;
-			font-weight: 600;
-			font-variant-numeric: tabular-nums;
+			font-weight: 700;
 			text-decoration: none;
-			&:hover span {
+			&:hover {
 				color: var(--primary);
 				text-decoration: underline;
 			}
 		}
+	}
+	.tests {
+		margin-top: 0.75rem;
+		font-size: 0.9375rem;
+		summary {
+			width: fit-content;
+			padding-block: 0.4rem;
+			color: var(--muted-foreground);
+			font-weight: 600;
+			cursor: pointer;
+			&:hover {
+				color: var(--foreground);
+			}
+		}
+		section {
+			margin-top: 1rem;
+		}
+		h3 {
+			display: flex;
+			gap: 0.75rem;
+			margin: 0;
+			font-size: 1rem;
+			letter-spacing: 0;
+		}
 		time {
 			font-weight: 400;
-			font-size: 0.875rem;
 		}
-		/* The newest release wears the same mint dot as the timeline. */
-		.newest span::before {
-			content: '';
-			display: inline-block;
-			width: 0.5rem;
-			height: 0.5rem;
-			margin-right: 0.4rem;
-			border-radius: 50%;
-			background: var(--fresh);
-			vertical-align: 0.1em;
+		.notes {
+			margin: 0.5rem 0 0;
 		}
 	}
 
@@ -164,7 +194,7 @@ const anchor = (version: string) => `v${version}`
 				box-shadow: 0 0 0 4px var(--background);
 			}
 			/* The newest release: a mint dot, and the line fades from mint into the rest. */
-			&:first-child {
+			&.newest {
 				border-image: linear-gradient(var(--fresh), var(--border) 60%) 1;
 				&::before {
 					background: var(--fresh);

@@ -1,0 +1,140 @@
+---
+// One small dandelion for each release, oldest on the left: a seed for each change, so a big
+// release stands taller. Each is a link to its place in the timeline.
+import { releaseDate } from '@/data/releaseCollection'
+
+interface Props {
+	/** Newest first, as the timeline has them. */
+	releases: { version: string; date: Date; notes: string[]; fixes: string[] }[]
+}
+const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+const plants = Astro.props.releases.map((r) => {
+	const changes = Math.max(1, r.notes.length + r.fixes.length)
+	const radius = 9 + Math.min(changes, 12) * 1.5
+	const y = 118 - Math.min(changes, 12) * 6
+	const tips = Array.from({ length: changes }, (_, i) => {
+		const angle = (i / changes) * 2 * Math.PI - Math.PI / 2
+		return { x: (36 + radius * Math.cos(angle)).toFixed(1), y: (y + radius * Math.sin(angle)).toFixed(1), fix: i >= r.notes.length }
+	})
+	return { ...r, y, tips }
+})
+const many = (n: number, one: string, more: string) => (n ? [`${n} ${n === 1 ? one : more}`] : [])
+---
+
+<nav class="garden" aria-label="Jump to a release">
+	<ol>
+		{
+			plants.map((p) => (
+				<li>
+					<a href={`#v${p.version}`}>
+						<svg viewBox="0 14 72 136" width="72" height="136" aria-hidden="true" focusable="false">
+							<path class="stem" d={`M36 ${p.y}Q40 ${(p.y + 150) / 2} 35 150`} />
+							<path class="rays" d={p.tips.map((t) => `M36 ${p.y}L${t.x} ${t.y}`).join('')} />
+							{p.tips.map((t) => <circle class:list={{ fix: t.fix }} cx={t.x} cy={t.y} r="3.4" />)}
+							<circle cx="36" cy={p.y} r="4" />
+						</svg>
+						<strong>{p.version}</strong>
+						<time datetime={p.date.toISOString()} aria-label={releaseDate.format(p.date)}>{day.format(p.date)}</time>
+						<span class="sr-only">{[...many(p.notes.length, 'new thing', 'new things'), ...many(p.fixes.length, 'fix', 'fixes')].join(', ')}</span>
+					</a>
+				</li>
+			))
+		}
+	</ol>
+	<p class="text-muted-foreground"><span class="key"></span> New <span class="key fix"></span> Fixed. Tap a release to jump to it.</p>
+</nav>
+
+<style>
+	.garden {
+		margin-bottom: clamp(2.5rem, 6vw, 4rem);
+		p {
+			margin: 0.75rem 0 0;
+			font-size: 0.875rem;
+		}
+	}
+	/* Newest first in the page, drawn right to left, so a narrow screen opens on the newest. */
+	ol {
+		display: flex;
+		flex-direction: row-reverse;
+		list-style: none;
+		margin: 0;
+		padding: 0.25rem 0 0.75rem;
+		overflow-x: auto;
+		scrollbar-width: thin;
+	}
+	li {
+		flex: 1 0 4.5rem;
+	}
+	a {
+		display: grid;
+		justify-items: center;
+		padding-bottom: 0.5rem;
+		border-radius: var(--radius-lg);
+		color: var(--foreground);
+		font-size: 0.9375rem;
+		line-height: 1.35;
+		font-variant-numeric: tabular-nums;
+		text-decoration: none;
+		&:hover {
+			background: var(--surface-tint);
+		}
+		&:focus-visible {
+			outline-offset: -2px;
+		}
+	}
+	strong {
+		width: 100%;
+		padding-top: 0.5rem;
+		border-top: 2px solid var(--border);
+		text-align: center;
+	}
+	time {
+		color: var(--muted-foreground);
+		font-size: 0.8125rem;
+	}
+	svg {
+		transform-origin: 50% 100%;
+		fill: var(--success-foreground);
+	}
+	.stem,
+	.rays {
+		fill: none;
+		stroke: var(--brand-mint);
+		stroke-width: 3;
+		stroke-linecap: round;
+	}
+	.rays {
+		stroke-width: 1.3;
+	}
+	.fix {
+		fill: var(--background);
+		stroke: var(--primary);
+		stroke-width: 1.8;
+	}
+	.key {
+		display: inline-block;
+		width: 0.65rem;
+		height: 0.65rem;
+		border-radius: 50%;
+		background: var(--success-foreground);
+		&.fix {
+			margin-left: 0.75rem;
+			background: none;
+			border: 2px solid var(--primary);
+		}
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		svg {
+			transition: rotate var(--dur-bouncy) var(--spring-bouncy);
+			animation: grow 800ms var(--spring-smooth) backwards;
+		}
+		a:hover svg {
+			rotate: 4deg;
+		}
+	}
+	@keyframes grow {
+		from {
+			scale: 1 0.4;
+		}
+	}
+</style>

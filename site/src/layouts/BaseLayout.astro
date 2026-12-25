@@ -17,6 +17,7 @@ const path = Astro.url.pathname.replace(/\.html$/, '').replace(/\/index$/, '/')
 const canonical = new URL(path, site.url)
 
 const nav = [
+	{ href: '/features', label: 'Features', phone: false },
 	{ href: '/how-it-works', label: 'How it works', phone: false },
 	{ href: '/#download', label: 'Download', phone: true },
 	{ href: '/whats-new', label: "What's new", phone: false },
@@ -29,6 +30,7 @@ const footer = [
 		links: [
 			{ href: '/#download', label: 'Download' },
 			{ href: '/receive', label: 'Web version' },
+			{ href: '/features', label: 'Features' },
 			{ href: '/whats-new', label: "What's new" },
 		],
 	},
@@ -184,7 +186,7 @@ const current = (href: string) => (href === path ? 'page' : undefined)
 			background: var(--surface-tint);
 		}
 		&[aria-current='page'] {
-			color: var(--primary);
+			color: var(--on-primary-tint);
 		}
 	}
 	.top .gh {
