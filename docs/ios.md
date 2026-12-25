@@ -29,7 +29,7 @@ Steps run in order and take their argument in the same quotes: `scripts/ios-sim.
 
 Debug builds open `WAFT_OPEN=<route>` first (`SIMCTL_CHILD_WAFT_OPEN=/me scripts/ios-sim.sh run "shot me"`), for screens a script can't tap its way to.
 
-CI receives a real file. The Simulator shares the Mac's network, so an ignored network test, `ci_serves_a_link_to_the_simulator` in `crates/waft-core/src/tests_network.rs`, runs on the Mac as the sender: it shares a 40 MB file as a link and writes the `waft://receive#` link to `$WAFT_CI_LINK`. The job opens that link, taps Receive and switches to Settings, so the Transfer ends in the background. Debug builds move 2 to 6 MB/s here; a bigger file outlasts iOS's background time.
+CI receives a real file. The Simulator shares the Mac's network, so an ignored network test, `ci_serves_a_link_to_the_simulator` in `crates/waft-core/src/tests_network/links.rs`, runs on the Mac as the sender: it shares a 40 MB file as a link and writes the `waft://receive#` link to `$WAFT_CI_LINK`. The job opens that link, taps Receive and switches to Settings, so the Transfer ends in the background. Debug builds move 2 to 6 MB/s here; a bigger file outlasts iOS's background time.
 
 To see CI's results, open the run's `ios-simulator` artifact, or `gh run download <run id> -n ios-simulator`.
 

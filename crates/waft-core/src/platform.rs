@@ -261,6 +261,47 @@ impl MemoryStorage {
     }
 }
 
+/// The [`Platform`] of a test that needs little from it: it keeps secrets
+/// in memory, drops notifications, and has a data folder when given one. A
+/// test that needs more (a clock, a fault, what was notified) has its own.
+#[cfg(test)]
+pub(crate) mod test_double {
+    use super::*;
+
+    #[derive(Default)]
+    pub(crate) struct PlainPlatform {
+        secrets: Mutex<HashMap<String, Vec<u8>>>,
+        data_dir: Option<PathBuf>,
+    }
+
+    impl PlainPlatform {
+        pub(crate) fn in_dir(dir: impl Into<PathBuf>) -> Self {
+            Self {
+                data_dir: Some(dir.into()),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl Platform for PlainPlatform {
+        fn default_device_name(&self) -> String {
+            "Test device".into()
+        }
+        fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
+            Ok(lock(&self.secrets).get(name).cloned())
+        }
+        fn store_secret(&self, name: &str, secret: &[u8]) -> Result<()> {
+            lock(&self.secrets).insert(name.into(), secret.to_vec());
+            Ok(())
+        }
+        fn notify(&self, _: Notification) {}
+        fn keep_alive(&self, _: bool) {}
+        fn data_dir(&self) -> Option<PathBuf> {
+            self.data_dir.clone()
+        }
+    }
+}
+
 impl Storage for MemoryStorage {
     fn load(&self, key: &str) -> Result<Option<String>> {
         Ok(lock(&self.values).get(key).cloned())
