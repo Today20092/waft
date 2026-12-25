@@ -461,4 +461,9 @@ jobs:
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
+      # A job that never got a runner is neither of the two (seen on #790), so what had to run must have passed.
+      - if: needs.changes.outputs.rust == 'true' && needs.rust-macos.result != 'success'
+        run: |
+          echo "rust-macos had to run and ended as '${{ needs.rust-macos.result }}'"
+          exit 1
       - run: echo ok
