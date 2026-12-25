@@ -393,23 +393,73 @@ pub(crate) fn origin_of(entries: &[HistoryEntry], id: &TransferId) -> Option<usi
         .or_else(own)
 }
 
+/// [`origin_of`] for every id of `entries`, read once: asking about each row
+/// in turn would read the whole list each time.
+pub(crate) struct Origins<'a> {
+    /// The first row with the id among its attempts' rows.
+    retried: HashMap<&'a str, usize>,
+    /// The first other row with a recipient queued under the id.
+    queued: HashMap<&'a str, usize>,
+    /// The first row with the id.
+    own: HashMap<&'a str, usize>,
+    /// Each row's id, to follow a queued one to the row that retried it.
+    ids: Vec<&'a str>,
+}
+
+impl<'a> Origins<'a> {
+    pub(crate) fn new(entries: &'a [HistoryEntry]) -> Self {
+        let mut origins = Self {
+            retried: HashMap::new(),
+            queued: HashMap::new(),
+            own: HashMap::new(),
+            ids: Vec::with_capacity(entries.len()),
+        };
+        for (i, e) in entries.iter().enumerate() {
+            origins.ids.push(&e.id.0);
+            origins.own.entry(&e.id.0).or_insert(i);
+            for row in &e.retries.rows {
+                origins.retried.entry(&row.0).or_insert(i);
+            }
+            for (_, entry) in e.queued.iter().filter(|(_, q)| q.0 != e.id.0) {
+                origins.queued.entry(&entry.0).or_insert(i);
+            }
+        }
+        origins
+    }
+
+    /// Where the row that counts for `id` is.
+    pub(crate) fn of(&self, id: &str) -> Option<usize> {
+        let retried = |id| self.retried.get(id).copied();
+        retried(id)
+            .or_else(|| (self.queued.get(id)).map(|&i| retried(self.ids[i]).unwrap_or(i)))
+            .or_else(|| self.own.get(id).copied())
+    }
+
+    /// Whether a row has `id` for its own.
+    pub(crate) fn has(&self, id: &str) -> bool {
+        self.own.contains_key(id)
+    }
+}
+
 /// Says on each row which ids it counts for (`stands_for`), so a screen
 /// handed any of them finds the row without knowing how attempts fold.
 fn stand(entries: &mut [HistoryEntry]) {
     let mut ids = vec![Vec::new(); entries.len()];
+    let origins = Origins::new(entries);
     for e in entries.iter() {
         let queued = e.queued.iter().map(|(_, q)| TransferId(q.0.clone()));
         for id in (e.retries.rows.iter().cloned())
             .chain(queued)
             .chain([e.id.clone()])
         {
-            if let Some(i) = origin_of(entries, &id)
+            if let Some(i) = origins.of(&id.0)
                 && !ids[i].contains(&id)
             {
                 ids[i].push(id);
             }
         }
     }
+    drop(origins);
     for (e, ids) in entries.iter_mut().zip(ids) {
         e.stands_for = ids;
     }
@@ -1487,6 +1537,37 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// `rows` renamed `r0`, `r1`… and tied together every way rows fold: attempts
+/// with rows of their own, recipients queued under an Outbox entry (`o5`…),
+/// under another row, under a row that is itself an attempt, and under the
+/// row's own id; some still being tried again, some needing attention.
+#[cfg(test)]
+pub(crate) fn tangled(mut rows: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
+    let id = |i: usize| TransferId(format!("r{i}"));
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.id = id(i);
+        let last = row.recipients.last().cloned().unwrap();
+        row.retries = Retries::default();
+        if i % 7 == 1 {
+            row.retries.rows = vec![id(i + 1)];
+        }
+        if i % 14 == 1 {
+            row.retries.rows.push(id(i + 2));
+        }
+        if i % 11 == 0 {
+            row.retries.running = vec![row.recipients[0].clone()];
+        }
+        row.queued = match i {
+            _ if i % 50 == 25 => vec![(last, OutboxId(format!("r{i}")))],
+            _ if i % 20 == 10 => vec![(last, OutboxId(format!("r{}", i + 3)))],
+            _ if i % 5 == 0 => vec![(last, OutboxId(format!("o{i}")))],
+            _ => Vec::new(),
+        };
+        row.needs_attention = i % 3 == 0;
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2510,6 +2591,48 @@ mod tests {
         assert!(rows[1].stands_for.is_empty());
         for id in &rows[0].stands_for {
             assert_eq!(origin_of(&rows, id), Some(0));
+        }
+    }
+
+    /// `stand` as it was, asking [`origin_of`] about each id in turn.
+    fn stand_by_scanning(entries: &mut [HistoryEntry]) {
+        let mut ids = vec![Vec::new(); entries.len()];
+        for e in entries.iter() {
+            let queued = e.queued.iter().map(|(_, q)| TransferId(q.0.clone()));
+            for id in (e.retries.rows.iter().cloned())
+                .chain(queued)
+                .chain([e.id.clone()])
+            {
+                if let Some(i) = origin_of(entries, &id)
+                    && !ids[i].contains(&id)
+                {
+                    ids[i].push(id);
+                }
+            }
+        }
+        for (e, ids) in entries.iter_mut().zip(ids) {
+            e.stands_for = ids;
+        }
+    }
+
+    /// Reading History once says what asking about each row said (#807).
+    #[test]
+    fn a_full_history_stands_as_it_did_row_by_row() {
+        let (h, _) = history();
+        sent(&h, "s", "s", &[("sam", failed()), ("ana", failed())]);
+        let mut rows = tangled(vec![h.list().remove(0); MAX_ENTRIES]);
+        let mut scanned = rows.clone();
+        stand(&mut rows);
+        stand_by_scanning(&mut scanned);
+        assert_eq!(rows, scanned);
+        let folded = rows.iter().filter(|r| r.stands_for.len() > 1).count();
+        assert!(folded > 50, "the case has rows that fold: {folded}");
+
+        let origins = Origins::new(&rows);
+        let ids = (0..MAX_ENTRIES).flat_map(|i| [format!("r{i}"), format!("o{i}")]);
+        for id in ids.chain(["nothing".to_owned()]) {
+            let scanned = origin_of(&rows, &TransferId(id.clone()));
+            assert_eq!(origins.of(&id), scanned, "{id}");
         }
     }
 

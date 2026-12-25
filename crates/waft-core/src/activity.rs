@@ -6,12 +6,14 @@
 //! the order they were published, and remembers the one thing the lists
 //! forget: which Outbox entries left, and what their last try was.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::contacts::ContactId;
 use crate::event::CoreEvent;
-use crate::history::{HistoryEntry, origin_of};
+use crate::history::{HistoryEntry, Origins};
 use crate::outbox::{OutboxEntry, OutboxId, OutboxState};
 use crate::transfer::{Recipient, RecipientState, TransferId, TransferStatus, recipient_key};
 
@@ -112,8 +114,19 @@ pub(crate) fn place(
     asking: &[TransferId],
     left: &[Seen],
 ) -> Vec<Placed> {
-    let recorded = |id: &str| history.iter().any(|r| r.id.0 == id);
-    let origin = |id: &TransferId| origin_of(history, id).map(|i| history[i].id.clone());
+    // History and the Outbox are read once here, not again for each row.
+    let origins = Origins::new(history);
+    let recorded = |id: &str| origins.has(id);
+    let origin = |id: &TransferId| origins.of(&id.0).map(|i| history[i].id.clone());
+    let waiting: HashSet<&OutboxId> = outbox.iter().map(|e| &e.id).collect();
+    // Rows recording how a queued recipient, or another attempt, ended: the
+    // send they came from says it.
+    let ends: HashSet<&str> = (history.iter())
+        .flat_map(|r| {
+            let rows = r.retries.rows.iter().map(|id| id.0.as_str());
+            rows.chain(r.queued.iter().map(|(_, entry)| entry.0.as_str()))
+        })
+        .collect();
     // A record and its transfer's last event can come in either order.
     let live = |id: &TransferId| {
         (transfers.iter()).any(|t| t.id == *id && t.outcome.is_none()) && !recorded(&id.0)
@@ -187,19 +200,11 @@ pub(crate) fn place(
         });
     }
 
-    // Rows recording how a queued recipient, or another attempt, ended: the
-    // send they came from says it.
-    let ends = |id: &TransferId| {
-        history.iter().any(|r| {
-            r.retries.rows.contains(id) || r.queued.iter().any(|(_, entry)| entry.0 == id.0)
-        })
-    };
-    for r in history.iter().filter(|r| !ends(&r.id)) {
+    for r in history.iter().filter(|r| !ends.contains(r.id.0.as_str())) {
         // Whoever still waits, or is being tried again, is under way: the
         // row is about the rest.
-        let waits = |to: &Recipient| {
-            (r.queued.iter()).any(|(who, id)| who == to && outbox.iter().any(|e| e.id == *id))
-        };
+        let waits =
+            |to: &Recipient| (r.queued.iter()).any(|(who, id)| who == to && waiting.contains(id));
         let place = match r.needs_attention {
             true => Place::Attention,
             false => Place::Completed,
@@ -305,6 +310,7 @@ mod tests {
 
     use super::*;
     use crate::event::Questions;
+    use crate::history::{MAX_ENTRIES, origin_of, tangled};
     use crate::transfer::{Delivery, Direction, ReceiveConflict, Retries, TransferOutcome};
 
     fn to(id: &str) -> Recipient {
@@ -762,5 +768,230 @@ mod tests {
             rows[0].outbox,
             Some(OutboxId(format!("o{}", KEEP_LEFT + 4)))
         );
+    }
+
+    /// The same cases as `src/lib/activity-fixture.test.ts`: the rows the screen
+    /// tests are given are the rows `place` says. A case's items name only what
+    /// it is about, over the plain ones here.
+    #[test]
+    fn the_screen_tests_fixture_places_as_place_does() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            transfers: Vec<serde_json::Value>,
+            outbox: Vec<serde_json::Value>,
+            records: Vec<serde_json::Value>,
+            asking: Vec<TransferId>,
+            rows: Vec<Placed>,
+        }
+        fn over(plain: &mut serde_json::Value, said: serde_json::Value) {
+            match (plain, said) {
+                (serde_json::Value::Object(plain), serde_json::Value::Object(said)) => {
+                    for (key, value) in said {
+                        over(plain.entry(key).or_insert(serde_json::Value::Null), value);
+                    }
+                }
+                (plain, said) => *plain = said,
+            }
+        }
+        fn whole<T: Serialize + serde::de::DeserializeOwned>(
+            plain: &T,
+            said: Vec<serde_json::Value>,
+        ) -> Vec<T> {
+            let each = |said| {
+                let mut item = serde_json::to_value(plain).unwrap();
+                over(&mut item, said);
+                serde_json::from_value(item).unwrap()
+            };
+            said.into_iter().map(each).collect()
+        }
+        let cases = include_str!("../../../src/lib/activity.cases.json");
+        let cases: Vec<Case> = serde_json::from_str(cases).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let transfers = whole(&transfer("", &[]), case.transfers);
+            let outbox = whole(&entry("", "", OutboxState::Queued), case.outbox);
+            let records = whole(&record("", &[]), case.records);
+            let rows = place(&transfers, &outbox, &records, &case.asking, &[]);
+            assert_eq!(rows, case.rows, "{}", case.name);
+        }
+    }
+
+    /// `place` as it was, reading History and the Outbox again for each row.
+    fn place_by_scanning(
+        transfers: &[TransferStatus],
+        outbox: &[OutboxEntry],
+        history: &[HistoryEntry],
+        asking: &[TransferId],
+        left: &[Seen],
+    ) -> Vec<Placed> {
+        let recorded = |id: &str| history.iter().any(|r| r.id.0 == id);
+        let origin = |id: &TransferId| origin_of(history, id).map(|i| history[i].id.clone());
+        // A record and its transfer's last event can come in either order.
+        let live = |id: &TransferId| {
+            (transfers.iter()).any(|t| t.id == *id && t.outcome.is_none()) && !recorded(&id.0)
+        };
+        let running = |id: &TransferId| match asking.contains(id) {
+            true => Place::Asking,
+            false => Place::Running,
+        };
+        // A Standby copy beside a direct offer is no send of its own (ADR 0013).
+        let sends = || outbox.iter().filter(|e| e.alongside.is_none());
+        let mut rows = Vec::new();
+
+        for t in transfers.iter().rev().filter(|t| live(&t.id)) {
+            // An entry going out now shows as its transfer: its row says so.
+            if sends().any(|e| try_of(e) == Some(&t.id)) {
+                continue;
+            }
+            for to in &t.recipients {
+                // The Outbox took this one over: its entry's row has it.
+                if let Some(RecipientState::Queued { .. }) = t.states.get(&recipient_key(to)) {
+                    continue;
+                }
+                let beside = |e: &&OutboxEntry| {
+                    e.alongside.as_ref() == Some(&t.id) && contact(&e.contact) == *to
+                };
+                rows.push(Placed {
+                    id: t.id.0.clone(),
+                    to: to.clone(),
+                    place: running(&t.id),
+                    transfer: Some(t.id.clone()),
+                    outbox: None,
+                    standby: outbox.iter().find(beside).map(|e| e.id.clone()),
+                    history: origin(&t.id),
+                });
+            }
+        }
+
+        for e in sends() {
+            let trying = try_of(e);
+            // Its end is recorded: the row of that says so, and it leaves next.
+            if recorded(&e.id.0) || trying.is_some_and(|t| recorded(&t.0)) {
+                continue;
+            }
+            let place = match (&e.state, trying) {
+                (OutboxState::Stale, _) => Place::Stuck,
+                (_, Some(t)) if live(t) => running(t),
+                _ => Place::Waiting,
+            };
+            let shown = (trying.cloned()).unwrap_or_else(|| TransferId(e.id.0.clone()));
+            rows.push(Placed {
+                id: send_of(e, transfers, history),
+                to: contact(&e.contact),
+                place,
+                transfer: trying.cloned(),
+                outbox: Some(e.id.clone()),
+                standby: None,
+                history: origin(&shown),
+            });
+        }
+
+        for s in left.iter().rev().filter(|s| !s.listed) {
+            let last = (s.last.clone()).unwrap_or_else(|| TransferId(s.entry.0.clone()));
+            rows.push(Placed {
+                id: s.send.clone(),
+                to: contact(&s.contact),
+                place: Place::Left,
+                history: origin(&last),
+                transfer: Some(last),
+                outbox: Some(s.entry.clone()),
+                standby: None,
+            });
+        }
+
+        // Rows recording how a queued recipient, or another attempt, ended: the
+        // send they came from says it.
+        let ends = |id: &TransferId| {
+            history.iter().any(|r| {
+                r.retries.rows.contains(id) || r.queued.iter().any(|(_, entry)| entry.0 == id.0)
+            })
+        };
+        for r in history.iter().filter(|r| !ends(&r.id)) {
+            // Whoever still waits, or is being tried again, is under way: the
+            // row is about the rest.
+            let waits = |to: &Recipient| {
+                (r.queued.iter()).any(|(who, id)| who == to && outbox.iter().any(|e| e.id == *id))
+            };
+            let place = match r.needs_attention {
+                true => Place::Attention,
+                false => Place::Completed,
+            };
+            for to in &r.recipients {
+                if waits(to) || r.retries.running.contains(to) {
+                    continue;
+                }
+                rows.push(Placed {
+                    id: r.id.0.clone(),
+                    to: to.clone(),
+                    place,
+                    transfer: Some(r.id.clone()),
+                    outbox: None,
+                    standby: None,
+                    history: Some(r.id.clone()),
+                });
+            }
+        }
+        rows
+    }
+
+    /// Reading History and the Outbox once places what reading them for each
+    /// row placed (#807).
+    #[test]
+    fn a_full_history_is_placed_as_it_was_row_by_row() {
+        let plain = (0..MAX_ENTRIES).map(|i| record(&i.to_string(), &["sam", "ana"]));
+        let history = tangled(plain.collect());
+        let mut beside = entry("beside", "sam", held());
+        beside.alongside = Some(TransferId("t1".into()));
+        let transfers = [
+            // Recorded already, so no longer under way.
+            transfer("r3", &["sam"]),
+            transfer("t1", &["sam", "ana"]),
+            queued(transfer("t2", &["sam", "ana"]), "ana", "o40"),
+            transfer("try", &["ana"]),
+            ended(transfer("done", &["ana"])),
+        ];
+        let outbox = [
+            entry("o0", "ana", OutboxState::Queued),
+            entry("o5", "ana", delivering("try")),
+            entry("o15", "ana", delivering("r9")),
+            entry("o20", "ana", OutboxState::Stale),
+            entry("o40", "ana", held()),
+            entry("r13", "ana", OutboxState::Queued),
+            entry("r8", "sam", OutboxState::Queued),
+            entry("new", "sam", OutboxState::Queued),
+            beside,
+        ];
+        let asking = [TransferId("t1".into()), TransferId("try".into())];
+        let seen = |entry: &str, last: Option<&str>, listed| Seen {
+            entry: OutboxId(entry.into()),
+            contact: ContactId("ana".into()),
+            send: entry.into(),
+            last: last.map(|id| TransferId(id.into())),
+            listed,
+        };
+        let left = [
+            seen("o60", Some("r16"), false),
+            seen("o65", None, false),
+            seen("r33", None, false),
+            seen("o0", None, true),
+        ];
+
+        let rows = place(&transfers, &outbox, &history, &asking, &left);
+        let scanned = place_by_scanning(&transfers, &outbox, &history, &asking, &left);
+        assert_eq!(rows, scanned);
+        let count = |place| rows.iter().filter(|r| r.place == place).count();
+        let places = [
+            Place::Running,
+            Place::Waiting,
+            Place::Asking,
+            Place::Stuck,
+            Place::Attention,
+            Place::Completed,
+            Place::Left,
+        ];
+        for place in places {
+            assert!(count(place) > 0, "the case has a row {place:?}");
+        }
     }
 }
