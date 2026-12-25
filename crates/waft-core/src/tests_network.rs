@@ -76,9 +76,10 @@ pub(crate) struct TestPlatform {
     no_wake: std::sync::atomic::AtomicBool,
     /// Each call to keep the app running, in order.
     awake: Mutex<Vec<bool>>,
-    /// The next picked-folder receive stops after this many bytes: failing
-    /// (`false`) or hanging until cancelled (`true`). Taken once it stops.
-    pub(crate) sink_stop: Arc<Mutex<Option<(u64, bool)>>>,
+    /// The next picked-folder receive stops after `after_files` files close and
+    /// `left` more bytes are written: failing (`false`) or hanging until
+    /// cancelled (`true`). Taken once it stops.
+    pub(crate) sink_stop: Arc<Mutex<Option<SinkStop>>>,
     /// A file another app saves into the picked folder during the next write.
     appears: Arc<Mutex<Option<String>>>,
     /// The picked folder's next file, once in place, waits here to close.
@@ -162,6 +163,13 @@ impl FileSink for TestSink {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SinkStop {
+    after_files: usize,
+    left: u64,
+    hang: bool,
+}
+
 /// Stands in for Android's picked folder: writes `<name>.part` in `dir`
 /// (`/` as `_`), renamed over any file there on close, deleted on abort,
 /// left for `resume` on keep. A folder whose name has `no-append` stands in
@@ -171,7 +179,7 @@ struct TreeSink {
     /// The open file, its part, and the name it closes as.
     open: Mutex<Option<(std::fs::File, PathBuf, String)>>,
     appends: bool,
-    stop: Arc<Mutex<Option<(u64, bool)>>>,
+    stop: Arc<Mutex<Option<SinkStop>>>,
     appears: Arc<Mutex<Option<String>>>,
     closing: Arc<Mutex<Option<Gate>>>,
     slow_ms: Arc<std::sync::atomic::AtomicU64>,
@@ -205,15 +213,20 @@ impl FileSink for TreeSink {
             std::fs::write(self.at(&name), b"not from a peer").unwrap();
         }
         let mut stop = self.stop.lock().unwrap();
-        if let Some((left, hang)) = *stop {
-            if (data.len() as u64) > left {
+        if let Some(cfg) = *stop
+            && cfg.after_files == 0
+        {
+            if (data.len() as u64) > cfg.left {
                 *stop = None;
-                if hang {
+                if cfg.hang {
                     return Box::pin(std::future::pending());
                 }
                 return Box::pin(async { Err(CoreError::storage("the disk is full")) });
             }
-            *stop = Some((left - data.len() as u64, hang));
+            *stop = Some(SinkStop {
+                left: cfg.left - data.len() as u64,
+                ..cfg
+            });
         }
         let mut open = self.open.lock().unwrap();
         let written = open.as_mut().expect("a file is open").0.write_all(&data);
@@ -230,6 +243,12 @@ impl FileSink for TreeSink {
         let renamed = std::fs::rename(part, self.at(&name))
             .map(|()| Some(format!("content://saved/{name}")))
             .map_err(CoreError::storage);
+        if renamed.is_ok()
+            && let Some(cfg) = self.stop.lock().unwrap().as_mut()
+            && cfg.after_files > 0
+        {
+            cfg.after_files -= 1;
+        }
         let gate = self.closing.lock().unwrap().take();
         Box::pin(async move {
             if let Some((reached, go)) = gate {
@@ -4342,8 +4361,9 @@ async fn a_cancel_keeps_the_files_already_saved() {
     save_to_tree(&a, "content://tree/Waft");
     for by_sender in SIDES {
         let name = |n: &str| format!("{n}-{by_sender}.bin");
-        // The second file stops on its way in, and waits for the cancel.
-        stop_writes_after(&a, 2 * MIB as u64, true);
+        // Files stream in parallel over PeerDrop v2, so wait until whichever
+        // file takes the sink first has closed before stopping the second (#677).
+        stop_writes_after_files(&a, 1, 512 * 1024, true);
         let items = vec![b.big_file(&name("one"), 1), b.big_file(&name("two"), 8)];
         let (sent, got) = send_to_tree(&mut a, &b, items).await;
         a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
@@ -4363,9 +4383,12 @@ async fn a_cancel_keeps_the_files_already_saved() {
             assert_eq!((items.total, items.delivered), (2, 1));
             assert_eq!((items.cancelled, items.failed), (1, 0));
         }
-        assert!(a.platform.downloads.path().join(name("one")).exists());
-        assert!(!a.platform.downloads.path().join(name("two")).exists());
-        assert!(part_len(&a, &name("two")).is_none(), "part kept");
+        let exists = |n: &str| a.platform.downloads.path().join(n).exists();
+        let (one, two) = (name("one"), name("two"));
+        let (saved, stopped) = if exists(&one) { (one, two) } else { (two, one) };
+        assert!(exists(&saved));
+        assert!(!exists(&stopped));
+        assert!(part_len(&a, &stopped).is_none(), "part kept");
     }
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -4386,7 +4409,7 @@ async fn a_queued_send_their_cancel_stopped_partway_is_in_history() {
     b.core.send(items, vec![to]).await.unwrap();
     assert_eq!(b.core.outbox().len(), 1);
     save_to_tree(&a, "content://tree/Waft");
-    stop_writes_after(&a, 2 * MIB as u64, true);
+    stop_writes_after_files(&a, 1, 512 * 1024, true);
     a.accept_from(&b_id);
     a.core.set_contact_blocked(&b_id, false).unwrap();
     let got = a.incoming().await;
@@ -4628,7 +4651,17 @@ fn save_to_tree(a: &Device, folder: &str) {
 /// Makes `a`'s next picked-folder receive stop after `bytes`: failing, or
 /// hanging until cancelled.
 pub(crate) fn stop_writes_after(a: &Device, bytes: u64, hang: bool) {
-    *a.platform.sink_stop.lock().unwrap() = Some((bytes, hang));
+    stop_writes_after_files(a, 0, bytes, hang);
+}
+
+/// Like [`stop_writes_after`], but starts counting `bytes` only after
+/// `after_files` files have closed.
+fn stop_writes_after_files(a: &Device, after_files: usize, bytes: u64, hang: bool) {
+    *a.platform.sink_stop.lock().unwrap() = Some(SinkStop {
+        after_files,
+        left: bytes,
+        hang,
+    });
 }
 
 /// Sends `items` from `b` to `a`, whose write fails 3 MiB in; returns the
