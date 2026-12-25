@@ -7,7 +7,7 @@ resolver = "3"
 version = "0.17.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.92"
+rust-version = "1.101"
 
 # Guardrails for every workspace crate (each opts in with `[lints] workspace = true`).
 [workspace.lints.clippy]
@@ -62,3 +62,5 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+# Keeps the build machine's folders, such as the user name, out of the shipped file.
+trim-paths = "object"
