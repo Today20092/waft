@@ -1,6 +1,10 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Notification as CoreNotification } from './bindings'
-import { createBrowserHost, createLeaveGuard } from './browser-host'
+import {
+	createBrowserHost,
+	createLeaveGuard,
+	type Notice,
+} from './browser-host'
 
 // Every IndexedDB request resolves with its `result` at once.
 vi.mock('@/lib/idb', () => ({
@@ -53,56 +57,76 @@ function noticeRecorder() {
 	return { shown, Notice }
 }
 
+// Each notification comes with what the core says to show for it
+// (`notify/wording.rs`).
+const said = (
+	note: CoreNotification,
+	tag: string,
+	tap = ''
+): [CoreNotification, Notice] => [note, { tag, tap, title: 'T', body: 'B' }]
+
 const content = { kind: 'file', count: 1, size: 1, names: ['a'] } as const
 const offer = (id: string) =>
-	({
-		key: 'incomingOffer',
-		id,
-		question: `q-${id}`,
-		from: { kind: 'contact', name: 'Sam' },
-		content: { ...content, names: ['a'] },
-		insteadOf: null,
-		dropFolder: null,
-	}) satisfies CoreNotification
+	said(
+		{
+			key: 'incomingOffer',
+			id,
+			question: `q-${id}`,
+			from: { kind: 'contact', name: 'Sam' },
+			content: { ...content, names: ['a'] },
+			insteadOf: null,
+			dropFolder: null,
+		},
+		`transfer:${id}`,
+		`prompt:offer:${id}`
+	)
 const received = (id: string, alert: string) =>
-	({
-		key: 'received',
-		id,
-		alert,
-		saved: true,
-		from: { kind: 'contact', name: 'Sam' },
-		content: { ...content, names: ['a'] },
-		alreadyHere: false,
-	}) satisfies CoreNotification
+	said(
+		{
+			key: 'received',
+			id,
+			alert,
+			saved: true,
+			from: { kind: 'contact', name: 'Sam' },
+			content: { ...content, names: ['a'] },
+			alreadyHere: false,
+		},
+		`transfer:${alert}`,
+		`details:${id}`
+	)
 
 test('a later permission grant lets My devices open People and retire its own alert', async () => {
 	const { shown, Notice } = noticeRecorder()
 	vi.spyOn(window, 'focus').mockImplementation(() => {})
 	const openLink = vi.fn()
 	const host = await hostWith(Notice, openLink)
-	const request = { key: 'myDeviceRequest', id: 'a', name: 'Laptop' } as const
+	const request = said(
+		{ key: 'myDeviceRequest', id: 'a', name: 'Laptop' },
+		'device:a',
+		'people'
+	)
 	Notice.permission = 'denied'
-	host.notify(request)
+	host.notify(...request)
 	expect(shown).toHaveLength(0)
 	Notice.permission = 'granted'
-	host.notify(request)
+	host.notify(...request)
 	shown[0].onclick?.()
 	expect(openLink).toHaveBeenCalledExactlyOnceWith('waft://people')
-	host.notify({ key: 'pairClosed', id: 'a' })
+	host.notify(...said({ key: 'pairClosed', id: 'a' }, 'pair:a'))
 	expect(shown[0].close).not.toHaveBeenCalled()
-	host.notify({ key: 'myDeviceClosed', id: 'a' })
+	host.notify(...said({ key: 'myDeviceClosed', id: 'a' }, 'device:a'))
 	expect(shown[0].close).toHaveBeenCalledOnce()
 })
 
 test('an offer that closed takes its own notice away, and no other', async () => {
 	const { shown, Notice } = noticeRecorder()
 	const host = await hostWith(Notice)
-	host.notify(offer('t1'))
-	host.notify(offer('t2'))
+	host.notify(...offer('t1'))
+	host.notify(...offer('t2'))
 	expect(shown).toHaveLength(2)
-	host.notify({ key: 'offerClosed', id: 'other' })
+	host.notify(...said({ key: 'offerClosed', id: 'other' }, 'transfer:other'))
 	expect(shown[0].close).not.toHaveBeenCalled()
-	host.notify({ key: 'offerClosed', id: 't1' })
+	host.notify(...said({ key: 'offerClosed', id: 't1' }, 'transfer:t1'))
 	expect(shown[0].close).toHaveBeenCalledOnce()
 	expect(shown[1].close).not.toHaveBeenCalled()
 })
@@ -110,8 +134,10 @@ test('an offer that closed takes its own notice away, and no other', async () =>
 test('a declined offer leaves no Accept notice while Undo is in the page', async () => {
 	const { shown, Notice } = noticeRecorder()
 	const host = await hostWith(Notice)
-	host.notify(offer('t'))
-	host.notify({ key: 'offerDeclined', id: 't', question: 'q-t' })
+	host.notify(...offer('t'))
+	host.notify(
+		...said({ key: 'offerDeclined', id: 't', question: 'q-t' }, 'transfer:t')
+	)
 	expect(shown[0].close).toHaveBeenCalledOnce()
 	expect(shown).toHaveLength(1)
 })
@@ -121,14 +147,14 @@ test('a click brings the page forward at the finished transfer', async () => {
 	const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
 	const openLink = vi.fn()
 	const host = await hostWith(Notice, openLink)
-	host.notify(offer('t1'))
+	host.notify(...offer('t1'))
 	shown[0].onclick?.()
 	expect(focus).toHaveBeenCalledOnce()
 	// The offer's sheet waits on whatever screen is open.
 	expect(openLink).not.toHaveBeenCalled()
 	// A batch keeps one notice, and opens its newest row.
-	host.notify(received('t2', 't2'))
-	host.notify(received('t3', 't2'))
+	host.notify(...received('t2', 't2'))
+	host.notify(...received('t3', 't2'))
 	expect(shown[2].tag).toBe(shown[1].tag)
 	shown[2].onclick?.()
 	expect(openLink).toHaveBeenCalledExactlyOnceWith('waft://history#t3')
@@ -142,7 +168,7 @@ test('refused or unusable notifications leave the app running', async () => {
 		}
 	}
 	const refused = await hostWith(Refused)
-	expect(() => refused.notify(offer('t1'))).not.toThrow()
+	expect(() => refused.notify(...offer('t1'))).not.toThrow()
 	// Chrome on Android: allowed, yet the constructor always throws.
 	class Illegal {
 		static permission = 'granted'
@@ -151,10 +177,10 @@ test('refused or unusable notifications leave the app running', async () => {
 		}
 	}
 	const illegal = await hostWith(Illegal)
-	expect(() => illegal.notify(offer('t1'))).not.toThrow()
+	expect(() => illegal.notify(...offer('t1'))).not.toThrow()
 	vi.stubGlobal('Notification', undefined)
 	Reflect.deleteProperty(window, 'Notification')
-	expect(() => illegal.notify(offer('t1'))).not.toThrow()
+	expect(() => illegal.notify(...offer('t1'))).not.toThrow()
 })
 
 test('private browsing that blocks IndexedDB still starts, with keys in memory', async () => {
@@ -187,11 +213,11 @@ test('closing the tab asks first only while a transfer runs', () => {
 test('Hide names closes old questions and the latest result in each batch', async () => {
 	const { shown, Notice } = noticeRecorder()
 	const host = await hostWith(Notice)
-	host.notify(offer('q'))
-	host.notify(received('one', 'one'))
-	host.notify(received('two', 'one'))
-	host.notify({ key: 'clear' })
-	host.notify({ key: 'clear' })
+	host.notify(...offer('q'))
+	host.notify(...received('one', 'one'))
+	host.notify(...received('two', 'one'))
+	host.notify(...said({ key: 'clear' }, ''))
+	host.notify(...said({ key: 'clear' }, ''))
 	expect(shown[0].close).toHaveBeenCalledOnce()
 	expect(shown[2].close).toHaveBeenCalledOnce()
 })

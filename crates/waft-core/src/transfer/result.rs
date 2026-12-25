@@ -1,7 +1,7 @@
 //! What each recipient of a transfer got: the one place a leg's states, the
 //! outcome and the items reported become a result. Send, History and the
 //! notifications count and word these (`src/i18n/outcome.ts`,
-//! `notification_text.rs`), so none of them decides success again.
+//! `notify/wording.rs`), so none of them decides success again.
 
 use std::collections::HashMap;
 

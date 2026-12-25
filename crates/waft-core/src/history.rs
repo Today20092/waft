@@ -9,8 +9,9 @@ use specta::Type;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::nearby::is_localsend;
+use crate::notify::SendAction;
 use crate::outbox::{OutboxEntry, OutboxId, OutboxState};
-use crate::platform::{SendAction, Storage, load_json_or, lock, save_json};
+use crate::platform::{Storage, load_json_or, lock, save_json};
 use crate::transfer::delivery::SentDelivery;
 use crate::transfer::retry::{Attempt, Claimed, Left};
 use crate::transfer::{

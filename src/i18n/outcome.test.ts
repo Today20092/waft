@@ -3,7 +3,7 @@ import type { RecipientResult } from '@/core/bindings'
 import { deliveryText, outcomeParts } from './outcome'
 import cases from './outcomes.cases.json'
 
-// The same cases as `src-tauri/src/notification_text.rs`.
+// The same cases as `crates/waft-core/src/notify/wording.rs`.
 test.each(cases)('a send is summed up as $parts', ({ results, parts }) => {
 	expect(outcomeParts(results as RecipientResult[])).toEqual(parts)
 })

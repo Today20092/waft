@@ -1218,14 +1218,14 @@ export type NewAppToken_Serialize = {
 
 /**
  *  A notification the core asks the platform to show: a message key and its
- *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ *  parameters. `notify/wording` words it with the UI's strings (`notify.*`), for every host.
  *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification = Notification_Serialize | Notification_Deserialize;
 
 /**
  *  A notification the core asks the platform to show: a message key and its
- *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ *  parameters. `notify/wording` words it with the UI's strings (`notify.*`), for every host.
  *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification_Deserialize =
@@ -1301,7 +1301,7 @@ sending: boolean; action?: SendAction | null };
 
 /**
  *  A notification the core asks the platform to show: a message key and its
- *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ *  parameters. `notify/wording` words it with the UI's strings (`notify.*`), for every host.
  *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification_Serialize =

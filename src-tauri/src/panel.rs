@@ -120,7 +120,7 @@ async fn act(
         // The panel can't say it: it was closed while the files were read.
         Err(err) if sends && !on_main(&app, |app| mac::visible(app).is_some()).await? => {
             app.dialog()
-                .message(notification_text::error_text(&err))
+                .message(waft_core::wording::error_text(&err))
                 .title(notification_text::cannot_send())
                 .kind(MessageDialogKind::Warning)
                 .show(|_| {});

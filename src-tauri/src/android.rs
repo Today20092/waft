@@ -170,8 +170,8 @@ pub fn show_progress(core: &Core, progress: bool, redact: bool) {
     };
     let args = ProgressArgs {
         redact,
-        title: crate::notification_text::progress_title(&running),
-        body: crate::notification_text::progress_body(running.done, running.total),
+        title: waft_core::wording::progress_title(&running),
+        body: waft_core::wording::progress_body(running.done, running.total),
         done: running.done,
         total: running.total,
     };
