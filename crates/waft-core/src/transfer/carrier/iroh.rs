@@ -193,7 +193,10 @@ impl Inner {
             .accept(iroh_blobs::ALPN, self.node.blobs.lend(Some(events)))
             .spawn();
         // Never fail because no relay came online: the ticket then carries direct addresses.
-        net::wait_for_relay(&endpoint).await;
+        // A browser has no direct ones: `dialable_addr` does all its waiting.
+        if !cfg!(target_family = "wasm") {
+            net::wait_for_relay(&endpoint).await;
+        }
         let addr = endpoint.addr();
         // A browser has only its relay, and a ticket with no address can't be opened.
         let addr = if addr.addrs.is_empty() || cfg!(target_family = "wasm") {

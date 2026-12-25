@@ -1896,6 +1896,22 @@ export const flows: Flow[] = [
 				),
 			},
 			{
+				id: 'failed',
+				label: 'No link: the relay is out of reach (#695)',
+				screen: (
+					<SheetPreview title="Share" behind={sendIdle}>
+						<StatusNotice tone="error" title="Couldn't make a link">
+							Network problem: Waft couldn't reach its relay server; check your
+							internet connection and any VPN, then try again
+						</StatusNotice>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Stop sharing')}
+							{P('Create new link')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
 				id: 'progress',
 				label: 'Downloaded once, still shared (#585)',
 				screen: (

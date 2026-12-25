@@ -3,6 +3,7 @@ import { takeCapturedLink } from '@/lib/link-capture'
 import { commands } from './bindings'
 import { type BrowserHost, createBrowserHost } from './browser-host'
 import { asWaftError, unwrap, type WaftClient, WaftError } from './client'
+import { dialRelaysWithoutDot } from './relay-hosts'
 import type { CoreEvent, Permissions } from './types'
 
 /** The shape of `crates/waft-web`'s `WaftCore` as wasm-bindgen exports it. */
@@ -104,6 +105,7 @@ export function createWasmClient(
 async function startWasmClient(
 	onFolderUnavailable?: (name: string) => void
 ): Promise<WaftClient> {
+	dialRelaysWithoutDot()
 	// A notification clicked in this page; the launch link is captured apart.
 	const links = new Set<(url: string) => void>()
 	// The module downloads and compiles while IndexedDB opens and the secrets decrypt.
