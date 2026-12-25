@@ -94,6 +94,8 @@ const UNDO_SECONDS = 5
 
 const isLinkExpired = (error: CoreError | string | undefined) =>
 	typeof error === 'object' && error.kind === 'linkExpired'
+const isNoAnswer = (error: CoreError | string | undefined) =>
+	typeof error === 'object' && error.kind === 'noAnswer'
 
 /** A row, and what its recipient got once the core says. */
 type Row = ProgressRow & { result?: RecipientResult }
@@ -612,6 +614,14 @@ export function SendPage() {
 						return { ...row, value: 0, stage: 'offline' }
 					case 'declined':
 						return { ...row, value: 0, tone: 'error', stage: 'declined' }
+					case 'noAnswer':
+						return {
+							...row,
+							value: 0,
+							hint: t('error.noAnswer'),
+							tone: 'warning',
+							stage: 'declined',
+						}
 					case 'cancelled':
 						return { ...row, value: 0, stage: 'declined' }
 					case 'unconfirmed':
@@ -820,10 +830,10 @@ export function SendPage() {
 		// Settled, but waiting on this device: a held one has left it.
 		const waiting = rows.filter((r) => r.stage === 'offline').length
 		// The first failure, for "Report this" once every row has settled.
-		// A dead request link is no fault to report.
+		// A dead request link, or nobody answering, is no fault to report.
 		const failure = attempts
 			.map(errorOf)
-			.find((f) => f !== undefined && !isLinkExpired(f))
+			.find((f) => f !== undefined && !isLinkExpired(f) && !isNoAnswer(f))
 		// A browser always goes through the relay, so only the app has advice.
 		const relayed =
 			IS_TAURI &&

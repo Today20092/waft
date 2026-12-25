@@ -125,6 +125,20 @@ test('each person of a send to several shows their own part', () => {
 	const [phone, sam] = show([contact('phone'), contact('sam')], [both])
 	expect(phone?.activity?.kind).toBe('moving')
 	expect(sam?.activity?.kind).toBe('declined')
+	// Nobody there said no: told apart from a failure, and from a no (#773).
+	const [, unanswered] = show(
+		[contact('phone'), contact('sam')],
+		[
+			{
+				...both,
+				states: {
+					...both.states,
+					'contact:sam': { kind: 'failed', error: { kind: 'noAnswer' } },
+				},
+			},
+		]
+	)
+	expect(unanswered?.activity?.kind).toBe('noAnswer')
 	// Stopping it would stop the other one's too.
 	expect(phone && canStop(phone)).toBe(false)
 	const [alone] = show([contact('phone')], [send('b', 'phone', 'transferring')])

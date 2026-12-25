@@ -133,10 +133,13 @@ impl Inner {
                     }
                     // Done with this device: blocking it no longer touches the send.
                     self.transfers.remove_peer(id, &peer.to_string());
-                    // Without a winner, a failure says most; an unreachable
+                    // Without a winner, a person who was asked and didn't
+                    // answer says most, so the Outbox doesn't ask again (#773),
+                    // then a failure; an unreachable
                     // device next, so the Outbox keeps the send for it, over a
                     // busy device's refusal.
                     let rank = |e: &Ended| match e {
+                        Err(End::Failed(CoreError::NoAnswer)) => 3,
                         Err(End::Failed(_)) => 2,
                         Err(End::Unreachable(_)) => 1,
                         _ => 0,

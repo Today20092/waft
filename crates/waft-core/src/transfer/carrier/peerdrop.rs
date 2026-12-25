@@ -683,6 +683,10 @@ fn sent(sent: &Said, items: &[u32], report: &Reporter) -> Ended {
             reason => Err(End::Failed(declined(reason))),
         };
     }
+    // Neither the person nor their device said a word in time.
+    if matches!(sent.error, Some(peerdrop::Error::Timeout)) && !report.accepted() {
+        return Err(End::Failed(CoreError::NoAnswer));
+    }
     let ends = &sent.ends;
     let items = tally(ends, items);
     if items.delivered == items.total {
@@ -760,6 +764,7 @@ fn declined(reason: DeclineReason) -> CoreError {
     use DeclineReason as R;
     match reason {
         R::UserDeclined => CoreError::Cancelled,
+        R::NoAnswer => CoreError::NoAnswer,
         R::Unauthorized => {
             CoreError::invalid("that device takes nothing from you without a link it gave out")
         }
@@ -962,6 +967,10 @@ impl Host for Serving {
     fn keeps(&self, peer: &str) -> bool {
         let contact = self.inner.contacts.get(&crate::ContactId(peer.into()));
         contact.is_some_and(|c| !c.blocked)
+    }
+
+    fn answer_within(&self) -> std::time::Duration {
+        self.inner.transfers.prompt_wait()
     }
 
     fn experiments(&self) -> Vec<String> {
@@ -2476,5 +2485,24 @@ mod tests {
         assert_eq!(ended(DeclineReason::TokenInvalid), expired);
         let changed = Err(End::Failed(CoreError::FilesChanged));
         assert_eq!(ended(DeclineReason::DeliveryConflict), changed);
+        let nobody = Err(End::Failed(CoreError::NoAnswer));
+        assert_eq!(ended(DeclineReason::NoAnswer), nobody);
+    }
+
+    /// Their device never said so itself: this side's own wait ran out (#773).
+    #[test]
+    fn a_wait_that_ran_out_is_no_answer_only_before_a_yes() {
+        let report = Said {
+            error: Some(peerdrop::Error::Timeout),
+            ..report(&[SendEnd::NotDelivered])
+        };
+        let (reporter, _steps) = Reporter::new();
+        let ended = || sent(&report, &[0], &reporter);
+        assert_eq!(ended(), Err(End::Failed(CoreError::NoAnswer)));
+        reporter.report(Step::Transferring);
+        assert!(matches!(
+            ended(),
+            Err(End::Failed(CoreError::Network { .. }))
+        ));
     }
 }

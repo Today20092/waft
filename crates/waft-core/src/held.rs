@@ -66,6 +66,9 @@ pub(crate) enum HeldOutcome {
     Expired,
     /// The holder dropped it, or removed the sender or recipient.
     Removed,
+    /// The recipient was asked and didn't answer in time (#773): not offered
+    /// again, which would ask them again.
+    NoAnswer,
     /// The recipient can't open its header: sealed by a Waft from before #377.
     Outdated,
 }
@@ -73,7 +76,10 @@ pub(crate) enum HeldOutcome {
 impl HeldOutcome {
     /// It ended for every holder of the send, not only this one (decision 9).
     pub(crate) fn is_last(self) -> bool {
-        matches!(self, Self::Delivered | Self::Declined | Self::Outdated)
+        matches!(
+            self,
+            Self::Delivered | Self::Declined | Self::NoAnswer | Self::Outdated
+        )
     }
 }
 
@@ -1163,6 +1169,7 @@ mod tests {
         for outcome in [
             HeldOutcome::Delivered,
             HeldOutcome::Declined,
+            HeldOutcome::NoAnswer,
             HeldOutcome::Expired,
             HeldOutcome::Removed,
         ] {

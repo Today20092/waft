@@ -184,6 +184,37 @@
 	{
 		"results": [
 			{
+				"delivery": "noAnswer",
+				"items": null
+			}
+		],
+		"parts": ["No answer yet"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "failed",
+				"items": null
+			},
+			{
+				"delivery": "noAnswer",
+				"items": null
+			},
+			{
+				"delivery": "declined",
+				"items": null
+			}
+		],
+		"parts": [
+			"0 of 3 delivered",
+			"1 declined",
+			"1 with no answer yet",
+			"1 failed"
+		]
+	},
+	{
+		"results": [
+			{
 				"delivery": "delivered",
 				"items": null
 			},

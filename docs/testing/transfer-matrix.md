@@ -122,6 +122,7 @@ Two debug builds of the app with their own `WAFT_DATA_DIR`, driven through the W
 | ------------------------------------------- | -------------------------------------- | -------------------------------- | -------------------------------------------------- |
 | Accepted: 3 MB and an empty file            | Sent                                   | Done                             | both, identical                                    |
 | Declined                                    | Declined                               | Declined                         | nothing                                            |
+| Nobody answers for 10 minutes (#773)        | No answer yet                          | Cancelled                        | nothing; by automated test only                    |
 | Same name, other content, keep both         | Sent                                   | Done                             | `photo (1).bin`, identical; the old file is kept   |
 | Same file sent twice                        | Sent                                   | Already on this device           | one copy                                           |
 | Cancelled midway by the sender (1.5 GB)     | Cancelled                              | Cancelled                        | nothing                                            |

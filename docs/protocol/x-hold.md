@@ -97,6 +97,7 @@ After a successful transfer or a duplicate, the holder asks for the receipt on t
 ```
 
 - `outcome` is `delivered`, `declined`, `expired`, `removed` (the holder dropped it, or its sender or recipient) or `outdated` (the recipient can't open a header sealed without `recipients`).
+- `no_answer: true`, beside `declined`, says that nobody answered the offer in time, and no person said no. The holder drops the send, since another offer would ask the person again. A sender that doesn't read the field shows a decline.
 - `receipt`, with `delivered`, is the recipient's word: `by`, the device that has it, signs `"waft/receipt/1\0"` ‖ `id` ‖ `"\0"` ‖ `for` with its Ed25519 key. A holder only passes it on. The sender closes a delivered send only on a receipt that checks out and whose `by` is one of the recipient's devices, whoever passes it on. A receipt that doesn't read is no receipt.
 
 The sender answers once it has the end. A holder that gets no answer tells it again later.

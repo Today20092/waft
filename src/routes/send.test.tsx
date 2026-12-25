@@ -770,6 +770,24 @@ describe('the Sending screen', () => {
 		).not.toBeNull()
 	})
 
+	it('says nobody answered, not that they declined, and offers to ask again (#773)', async () => {
+		const send = await sending()
+		send.publish({
+			states: {
+				'contact:sam': { kind: 'failed', error: { kind: 'noAnswer' } },
+			},
+			results: got('noAnswer'),
+			outcome: { kind: 'failed', error: { kind: 'noAnswer' } },
+		})
+		expect(screen.getByRole('heading', { name: 'No answer yet' })).toBeTruthy()
+		expect(text(/Declined/)).toBeNull()
+		expect(
+			screen.getByRole('button', { name: 'Send again to Sam' })
+		).toBeTruthy()
+		// Nothing broke, so there is nothing to report.
+		expect(screen.queryByRole('button', { name: /report/i })).toBeNull()
+	})
+
 	it('asks their device before it offers a second copy (#584, #589)', async () => {
 		const checkDelivery = vi.fn(async () => 'unknown')
 		const send = await sending({ checkDelivery } as never)

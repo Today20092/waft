@@ -542,6 +542,7 @@ impl Inner {
             Some(DeclineReason::UserDeclined | DeclineReason::Unauthorized) => {
                 return Ok((HeldOutcome::Declined, None));
             }
+            Some(DeclineReason::NoAnswer) => return Ok((HeldOutcome::NoAnswer, None)),
             Some(DeclineReason::DeliveryConflict) => {}
             None if report.arrived() => {}
             None if report.cancelled => return Ok((HeldOutcome::Declined, None)),

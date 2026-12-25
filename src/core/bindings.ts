@@ -461,6 +461,8 @@ export type CoreError =
  *  have saved the files or not.
  */
 { kind: "unconfirmed" } |
+/**  The other device asked, and nobody there said yes or no in time (#773). */
+{ kind: "noAnswer" } |
 /**  Cancelled after some of the items were saved: the rest weren't. */
 { kind: "cancelled" };
 
@@ -594,7 +596,9 @@ export type Delivery =
 /**  Kept by a holder until the recipient is online. */
 "held" |
 /**  Everything was sent, but the last reply never came: it may have arrived. */
-"unconfirmed" | "declined" | "failed" | "expired" |
+"unconfirmed" | "declined" |
+/**  Their device asked, and nobody said yes or no in time (#773). */
+"noAnswer" | "failed" | "expired" |
 /**  The holder dropped it before it was delivered. */
 "removed" | "cancelled";
 

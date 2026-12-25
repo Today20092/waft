@@ -366,7 +366,7 @@ const outcomesClient = () => {
 			sendAgainTo: recipients,
 			unverified: false,
 			alreadyHere: false,
-			needsAttention: ['partial', 'unconfirmed'].includes(
+			needsAttention: ['partial', 'unconfirmed', 'noAnswer'].includes(
 				results['contact:sara']?.delivery ?? ''
 			),
 			results,
@@ -444,6 +444,7 @@ const outcomesClient = () => {
 				true
 			),
 			send('Report', { 'contact:sara': all('unconfirmed') }, true),
+			send('Poster', { 'contact:sara': all('noAnswer') }, true),
 			send('Plan', { 'contact:sara': all('received') }),
 			{ ...mixed, missed: mixed.recipients.slice(1) },
 		],
@@ -1514,6 +1515,28 @@ export const flows: Flow[] = [
 									tone: 'error',
 									stage: 'failed',
 									action: rowAction('Send again', 'Send again to Omar'),
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'no-answer',
+				label: 'Nobody answered in time',
+				screen: (
+					<ScreenShell title="No answer yet" back action={P('Send more')}>
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: sara,
+									value: 0,
+									status: 'No answer yet',
+									hint: 'They were asked, but nobody answered in time. Try again when they’re there.',
+									tone: 'warning',
+									stage: 'declined',
+									action: rowAction('Send again', 'Send again to Sara'),
 								},
 							]}
 						/>

@@ -17,7 +17,7 @@ Issue #128 lets a desktop hold a send while its recipient is off. ADR 0012 makes
 
 ## Consequences
 
-- A refused held offer counts as declined, also when the recipient was only busy.
+- A refused held offer counts as declined, also when the recipient was only busy. One that nobody answers in 10 minutes ends as "No answer yet": the holder doesn't ask again by itself (#773).
 - A cancel that can't reach the holder is saved and told again (see "Cancelling a held send" below).
 - The second copy and collecting on another device (decisions 7 and 8) are below.
 
