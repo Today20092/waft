@@ -78,13 +78,12 @@ import {
 	toFace,
 } from '@/lib/format'
 import { spring } from '@/lib/motion'
-import { inSendOrder, onePerPerson, reachOf } from '@/lib/people'
+import { inSendOrder, onePerPerson } from '@/lib/people'
 import { IS_TAURI, IS_WEB } from '@/lib/platform'
-import { isRetrying, mayCopy, originOf, recoveryOf } from '@/lib/recovery'
+import { isRetrying, mayCopy } from '@/lib/recovery'
 import {
 	handOverStatus,
 	idleDesktop,
-	myHolder,
 	outboxRow,
 	waitingStatus,
 } from '@/lib/send-lifecycle'
@@ -483,13 +482,15 @@ export function SendPage() {
 			return undefined
 		}
 		// The send's one History row, which every further attempt ends up in (#593).
-		const recordOf = (a: SendAttempt) =>
-			originOf(records, a.transfer ?? a.outbox)
+		const recordOf = (a: SendAttempt) => {
+			const id = a.transfer ?? a.outbox
+			return id ? records?.find((r) => r.standsFor.includes(id)) : undefined
+		}
 		// The standby copy a holder keeps beside an offer still waiting (ADR 0013).
 		const besideOf = ({ standby }: SendAttempt) =>
 			standby ? outbox.find((e) => e.id === standby) : undefined
 		// "Hand to Office PC" once, for everyone the send still waits for (ADR 0013).
-		const holder = myHolder(allContacts)
+		const holder = allContacts?.find((c) => c.handTo)
 		// None of mine holds yet, but this desktop could (#571).
 		const idle = holder ? undefined : idleDesktop(allContacts)
 		const handable: { send: HandOver; name: string }[] = []
@@ -564,7 +565,9 @@ export function SendPage() {
 						waitingStatus(
 							'none',
 							contact.name,
-							recipient.kind === 'contact' ? reachOf(devices, recipient.id) : 0,
+							(recipient.kind === 'contact' &&
+								devices.find((c) => c.id === recipient.id)?.reach.length) ||
+								0,
 							d?.contact?.deviceKind,
 							t
 						),
@@ -763,7 +766,9 @@ export function SendPage() {
 			const rec = recordOf(attempt)
 			const ended = attempt.transfer && transfers[attempt.transfer]?.outcome
 			const id = rec?.id ?? (attempt.transfer || '')
-			const checked = ended ? delivery.of(id, to, row.result) : undefined
+			const next = rec?.next[sender.keyOf(to)]
+			const checked =
+				ended && next === 'check' ? delivery.of(id, to) : undefined
 			const ask = checked && !checked.inconclusive
 			const shared = {
 				...row,
@@ -773,7 +778,7 @@ export function SendPage() {
 			// Tried again from History or a notification: one attempt at a time.
 			if (rec && isRetrying(rec, to))
 				return { ...shared, status: t('history.sentAgain') }
-			if (rec && recoveryOf(rec, to) === 'retry')
+			if (rec && next === 'retryFailed')
 				return {
 					...shared,
 					action: (
@@ -816,7 +821,7 @@ export function SendPage() {
 		const retryable = attempts
 			.filter((a) => !a.filesGone && recordOf(a) === record)
 			.map((a) => a.recipient)
-			.filter((to) => record && recoveryOf(record, to) === 'retry')
+			.filter((to) => record?.next[sender.keyOf(to)] === 'retryFailed')
 		const settled: ProgressRow['stage'][] = [
 			'done',
 			'failed',

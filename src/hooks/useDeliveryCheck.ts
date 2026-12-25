@@ -1,12 +1,6 @@
 import { useState } from 'react'
-import {
-	type Recipient,
-	type RecipientResult,
-	recipientKey,
-	useClient,
-} from '@/core'
+import { type Recipient, recipientKey, useClient } from '@/core'
 import { useTranslation } from '@/i18n'
-import { mayHaveArrived } from '@/lib/recovery'
 
 interface Check {
 	busy?: boolean
@@ -28,10 +22,9 @@ export function useDeliveryCheck() {
 	return {
 		/** The latest news, for a live region. */
 		said,
-		/** How the check of one recipient stands; undefined once there is
-		 * nothing to ask about. */
-		of: (id: string, to: Recipient, result: RecipientResult | undefined) =>
-			mayHaveArrived(result) ? (checks[keyOf(id, to)] ?? {}) : undefined,
+		/** How the check of one recipient stands, while the core says to ask
+		 * them (`HistoryEntry.next`). */
+		of: (id: string, to: Recipient): Check => checks[keyOf(id, to)] ?? {},
 		check: async (id: string, to: Recipient) => {
 			const key = keyOf(id, to)
 			if (checks[key]?.busy) return

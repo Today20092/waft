@@ -129,8 +129,18 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	myDeviceRequest: null,
 	devices: [],
 	route: 'direct',
+	person: id,
+	others: [],
+	reach: [id],
+	handTo: false,
 	...extra,
 })
+const sarasLaptop = {
+	id: 'sara-laptop',
+	name: 'Sara’s laptop',
+	deviceKind: 'computer' as const,
+	holds: true,
+}
 const sampleDevices: CoreContact[] = [
 	device('Pixel 8', { kind: 'myDevice' }),
 	device('Office PC', {
@@ -144,16 +154,7 @@ const sampleDevices: CoreContact[] = [
 		online: false,
 		route: null,
 	}),
-	device('Sara', {
-		devices: [
-			{
-				id: 'sara-laptop',
-				name: 'Sara’s laptop',
-				deviceKind: 'computer',
-				holds: true,
-			},
-		],
-	}),
+	device('Sara', { devices: [sarasLaptop], others: [sarasLaptop] }),
 	device('Omar', { route: 'relay' }),
 	device('Mum', { online: false, route: null, deviceKind: 'tablet' }),
 ]
@@ -170,7 +171,7 @@ const olderIpad = device('iPad', {
 /** Office PC keeps a send for Mum's offline tablet. */
 const heldDevices = sampleDevices.map((c) =>
 	c.id === 'Office PC'
-		? { ...c, holds: true, route: 'direct' as const }
+		? { ...c, holds: true, route: 'direct' as const, handTo: true }
 		: c.id === 'Mum'
 			? { ...c, lastSeenMs: Date.now() - 3 * 3_600_000 }
 			: c
@@ -348,6 +349,17 @@ const outcomesClient = () => {
 				id: key.slice('contact:'.length),
 			})
 		)
+		const ends = Object.values(results).map((r) => r?.delivery ?? '')
+		const failed = (i: number) => ['failed', 'partial'].includes(ends[i] ?? '')
+		const missing = recipients.filter(
+			(_, i) => missed && ends[i] !== 'delivered'
+		)
+		const queued: HistoryEntry['queued'] = results['contact:Mum']
+			? [
+					[{ kind: 'contact', id: 'Mum' }, heldSend.id],
+					[{ kind: 'contact', id: 'omar' }, 'menu'],
+				]
+			: []
 		return {
 			id,
 			direction: 'send',
@@ -362,7 +374,7 @@ const outcomesClient = () => {
 			],
 			savedTo: null,
 			peerName: 'Sara',
-			missed: missed ? recipients : [],
+			missed: missing,
 			sendAgainTo: recipients,
 			unverified: false,
 			alreadyHere: false,
@@ -371,20 +383,23 @@ const outcomesClient = () => {
 			),
 			results,
 			retries: {
-				to: recipients.filter((_, i) =>
-					['failed', 'partial'].includes(
-						Object.values(results)[i]?.delivery ?? ''
-					)
-				),
+				to: recipients.filter((_, i) => failed(i)),
 				running: [],
 				rows: [],
 			},
-			queued: results['contact:Mum']
-				? [
-						[{ kind: 'contact', id: 'Mum' }, heldSend.id],
-						[{ kind: 'contact', id: 'omar' }, 'menu'],
-					]
-				: [],
+			queued,
+			// What the core would say for these ends.
+			next: Object.fromEntries(
+				Object.keys(results).flatMap(
+					(key, i): [string, HistoryEntry['next'][string]][] => {
+						const to = recipients[i]
+						if (failed(i)) return [[key, 'retryFailed']]
+						if (ends[i] === 'unconfirmed') return [[key, 'check']]
+						return to && missing.includes(to) ? [[key, 'sendAgain']] : []
+					}
+				)
+			),
+			standsFor: [id, ...queued.map(([, entry]) => entry)],
 		}
 	}
 	const all = (delivery: Delivery) => ({ delivery, items: null })
@@ -394,6 +409,7 @@ const outcomesClient = () => {
 		direction: 'receive',
 		sources: [],
 		savedTo,
+		next: {},
 	})
 	// One of each end in one send: only those it failed for are retried (#593).
 	const mixed = send(
@@ -446,7 +462,7 @@ const outcomesClient = () => {
 			send('Report', { 'contact:sara': all('unconfirmed') }, true),
 			send('Poster', { 'contact:sara': all('noAnswer') }, true),
 			send('Plan', { 'contact:sara': all('received') }),
-			{ ...mixed, missed: mixed.recipients.slice(1) },
+			mixed,
 		],
 	} as unknown as WaftClient
 }

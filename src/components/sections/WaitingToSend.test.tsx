@@ -22,6 +22,10 @@ const contact = (id: string, more: object = {}) => ({
 	pairedAtMs: 0,
 	online: false,
 	devices: [],
+	person: id,
+	others: [],
+	reach: [id],
+	handTo: false,
 	...more,
 })
 const entry = (id: string, state: object, more: object = {}) => ({
@@ -252,7 +256,8 @@ describe("History's Waiting to send", () => {
 	})
 
 	it('hands a queued send to my desktop from its card', async () => {
-		const online = { ...desk, online: true }
+		// Online, so the core says "Hand to …" gives sends to it.
+		const online = { ...desk, online: true, handTo: true }
 		const client = await waiting([entry('a', { kind: 'queued' })], [online])
 		fireEvent.click(
 			screen.getByRole('button', { name: 'Hand the send for Sara to Desktop' })
@@ -279,18 +284,15 @@ describe("History's Waiting to send", () => {
 		).toBeNull()
 	})
 
-	// Sara's phone and her other device, each listing the other.
+	// Sara's phone and her other device: the core says whether a send to
+	// the phone may go to it too (`Contact.reach`).
 	const pair = (holds: boolean) => [
 		contact('Sara', {
 			deviceKind: 'phone',
-			devices: [{ id: 'PC', name: 'PC', deviceKind: 'computer', holds }],
+			person: 'PC',
+			reach: holds ? ['Sara'] : ['Sara', 'PC'],
 		}),
-		contact('PC', {
-			holds,
-			devices: [
-				{ id: 'Sara', name: 'Sara', deviceKind: 'phone', holds: false },
-			],
-		}),
+		contact('PC', { holds, person: 'PC', reach: ['PC', 'Sara'] }),
 	]
 	const unanswered = [entry('a', { kind: 'queued' }, { wake: 'noAnswer' })]
 

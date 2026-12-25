@@ -74,6 +74,7 @@ const sara = {
 	holds: false,
 	blocked: false,
 	devices: [],
+	reach: ['sara'],
 } as unknown as Contact
 const office = {
 	id: 'office',
@@ -84,6 +85,9 @@ const office = {
 	blocked: false,
 	route: 'local',
 	devices: [],
+	reach: ['office'],
+	// The core's pick for "Hand to …" (`my_devices::my_holders`).
+	handTo: true,
 } as unknown as Contact
 
 describe('outboxRow', () => {

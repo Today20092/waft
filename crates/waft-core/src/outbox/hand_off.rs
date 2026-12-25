@@ -52,18 +52,6 @@ pub(super) enum Choice {
     CopyAlongside(Box<Contact>),
 }
 
-/// My own devices among `contacts` that hold sends and are online now, those
-/// on the same network first: where "Hand to …" and "take sends right away"
-/// go.
-fn own_holders(contacts: &[Contact]) -> Vec<Contact> {
-    let mut mine: Vec<Contact> = (contacts.iter())
-        .filter(|c| c.kind == ContactKind::MyDevice && c.holds && c.online && !c.blocked)
-        .cloned()
-        .collect();
-    mine.sort_by_key(|c| c.route != Some(Route::Local));
-    mine
-}
-
 /// Which holder a send for `to` goes to, and how (ADR 0013). `contacts` is
 /// everyone this device knows and `me` its own id.
 /// A queued entry is handed over, to the holders best first (decision 6): the
@@ -73,8 +61,8 @@ fn own_holders(contacts: &[Contact]) -> Vec<Contact> {
 pub(super) fn choose(waits: Waits, to: &Contact, contacts: &[Contact], me: &str) -> Choice {
     match waits {
         Waits::Queued { own_only } => {
-            let mine: Vec<String> = (own_holders(contacts).into_iter())
-                .map(|c| c.id.0)
+            let mine: Vec<String> = (my_devices::my_holders(contacts).into_iter())
+                .map(|c| c.id.0.clone())
                 .collect();
             let reachable = |c: &Contact| c.online && !c.blocked;
             let theirs = my_devices::person_devices(contacts, to)
@@ -104,10 +92,10 @@ pub(super) fn choose(waits: Waits, to: &Contact, contacts: &[Contact], me: &str)
         }
         Waits::Offer => {
             // The switch costs a second upload, so only over this network.
-            let local = |h: &Contact| h.holds_now && h.route == Some(Route::Local);
-            match own_holders(contacts).into_iter().find(local) {
+            let local = |h: &&Contact| h.holds_now && h.route == Some(Route::Local);
+            match my_devices::my_holders(contacts).into_iter().find(local) {
                 Some(holder) if to.seals && !to.blocked && to.id != holder.id => {
-                    Choice::CopyAlongside(Box::new(holder))
+                    Choice::CopyAlongside(Box::new(holder.clone()))
                 }
                 _ => Choice::Keep,
             }
@@ -816,10 +804,10 @@ impl Inner {
             .collect()
     }
 
-    /// My own devices that hold sends and are online now, those on the same
-    /// network first: where "Hand to …" and "take sends right away" go.
+    /// [`my_devices::my_holders`] over my contacts now.
     pub(crate) fn my_holders(&self) -> Vec<Contact> {
-        own_holders(&self.contacts.list())
+        let contacts = self.contacts.list();
+        (my_devices::my_holders(&contacts).into_iter().cloned()).collect()
     }
 
     /// The state of a send going to `holder`, before it says how much it has.

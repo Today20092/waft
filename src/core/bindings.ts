@@ -328,6 +328,26 @@ export type Contact_Deserialize = {
 	 *  it yet.
 	 */
 	faceWaiting?: boolean,
+	/**
+	 *  The person this device belongs to: the same on each of their devices
+	 *  paired here (`my_devices::people`). Its own id when it stands alone.
+	 */
+	person?: ContactId,
+	/**
+	 *  The person's devices this one isn't paired with, as they shared them
+	 *  (`my_devices::person_devices`).
+	 */
+	others?: SharedDevice_Deserialize[],
+	/**
+	 *  The contacts a send to this one may go to, itself first
+	 *  (`my_devices::person_reach`).
+	 */
+	reach?: ContactId[],
+	/**
+	 *  "Hand to …" gives waiting sends to this one: the first of
+	 *  `my_devices::my_holders`. One contact at most.
+	 */
+	handTo?: boolean,
 };
 
 export type Contact_Serialize = {
@@ -396,6 +416,26 @@ export type Contact_Serialize = {
 	 *  it yet.
 	 */
 	faceWaiting: boolean,
+	/**
+	 *  The person this device belongs to: the same on each of their devices
+	 *  paired here (`my_devices::people`). Its own id when it stands alone.
+	 */
+	person: ContactId,
+	/**
+	 *  The person's devices this one isn't paired with, as they shared them
+	 *  (`my_devices::person_devices`).
+	 */
+	others: SharedDevice_Serialize[],
+	/**
+	 *  The contacts a send to this one may go to, itself first
+	 *  (`my_devices::person_reach`).
+	 */
+	reach: ContactId[],
+	/**
+	 *  "Hand to …" gives waiting sends to this one: the first of
+	 *  `my_devices::my_holders`. One contact at most.
+	 */
+	handTo: boolean,
 };
 
 /**  What sort of thing an item is, told by its name. */
@@ -870,6 +910,18 @@ export type HistoryEntry_Deserialize = {
 	needsAttention?: boolean,
 	/**  Who Retry failed goes to, and the further attempts so far (#593). */
 	retries?: Retries,
+	/**
+	 *  What is left to do for each recipient, by `recipient_key`: nothing for
+	 *  one who has it, nor while another attempt for them runs.
+	 *  The one rule for every screen and for a notification's button.
+	 */
+	next?: { [key in string]: SendAction },
+	/**
+	 *  Every id this row is the one that counts for (`History::origin`): its
+	 *  own unless it was an attempt at another send, its further attempts',
+	 *  and the Outbox entries its recipients waited in. Each id is on one row.
+	 */
+	standsFor?: TransferId[],
 };
 
 export type HistoryEntry_Serialize = {
@@ -933,6 +985,18 @@ export type HistoryEntry_Serialize = {
 	needsAttention: boolean,
 	/**  Who Retry failed goes to, and the further attempts so far (#593). */
 	retries: Retries,
+	/**
+	 *  What is left to do for each recipient, by `recipient_key`: nothing for
+	 *  one who has it, nor while another attempt for them runs.
+	 *  The one rule for every screen and for a notification's button.
+	 */
+	next: { [key in string]: SendAction },
+	/**
+	 *  Every id this row is the one that counts for (`History::origin`): its
+	 *  own unless it was an attempt at another send, its further attempts',
+	 *  and the Outbox entries its recipients waited in. Each id is on one row.
+	 */
+	standsFor: TransferId[],
 };
 
 /**  What the holder settings show. */
