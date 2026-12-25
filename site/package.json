@@ -7,7 +7,7 @@
 	"scripts": {
 		"dev": "astro dev",
 		"build": "astro build",
-		"check": "astro check",
+		"check": "astro sync && tsrs --noEmit --runExternalCode",
 		"test": "node --test src/data/*.test.ts",
 		"assemble": "node scripts/assemble.mjs",
 		"deploy": "pnpm -C .. build:web && astro build && node scripts/assemble.mjs && wrangler deploy",
@@ -22,10 +22,10 @@
 	},
 	"private": true,
 	"devDependencies": {
-		"@astrojs/check": "^0.9.12",
+		"@astrojs/ts-content-mapper": "^0.2.1",
 		"@tailwindcss/vite": "^4.3.5",
 		"tailwindcss": "^4.3.5",
-		"typescript": "^6.0.3",
+		"tsrs": "^7.1.0",
 		"wrangler": "^4.170.0"
 	}
 }
