@@ -641,6 +641,11 @@ impl History {
         lock(&self.document).entries.clone()
     }
 
+    /// When `id` ended; now, if its row is gone.
+    pub(crate) fn ended_at(&self, id: &TransferId) -> u64 {
+        self.get(id).map_or_else(now_ms, |row| row.finished_at_ms)
+    }
+
     pub(crate) fn get(&self, id: &TransferId) -> Option<HistoryEntry> {
         lock(&self.document)
             .entries
@@ -1456,6 +1461,7 @@ mod tests {
             past_roots: Vec::new(),
             delivery: None,
             unsure: None,
+            uncounted: true,
         }
     }
 

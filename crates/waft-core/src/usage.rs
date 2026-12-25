@@ -49,6 +49,18 @@ pub struct UsageReport {
     pub held_unreachable: u32,
     /// Queued sends that waited 7 days without being delivered.
     pub stale: u32,
+    /// Sends that went through the Outbox and whose recipient confirmed them
+    /// here within a minute, an hour, a day and a week of being queued. Each
+    /// includes the ones before it. A cancelled or declined send isn't
+    /// counted; any other counts once, when it closes or turns 7 days old.
+    pub delivered_1m: u32,
+    pub delivered_1h: u32,
+    pub delivered_24h: u32,
+    pub delivered_7d: u32,
+    /// The rest of those sends: not confirmed within 7 days.
+    pub undelivered: u32,
+    /// Of `delivered_7d` and `undelivered`, sends a holder took.
+    pub via_holder: u32,
     /// Bytes of completed sends, rounded to the nearest 10 MiB.
     pub bytes_direct: u64,
     pub bytes_relay: u64,
@@ -66,6 +78,12 @@ struct State {
     /// Outbox events since the last report, which History doesn't keep.
     held_unreachable: u32,
     stale: u32,
+    delivered_1m: u32,
+    delivered_1h: u32,
+    delivered_24h: u32,
+    delivered_7d: u32,
+    undelivered: u32,
+    via_holder: u32,
 }
 
 pub(crate) struct Usage {
@@ -98,7 +116,13 @@ impl Usage {
     /// Consent was just given: count from now on, nothing earlier.
     pub(crate) fn start(&self, now_ms: u64) {
         let mut state = lock(&self.state);
-        state.since_ms = now_ms;
+        *state = State {
+            last_day: state.last_day,
+            last_week: state.last_week,
+            since_ms: now_ms,
+            // Drops what was counted before an earlier consent was withdrawn.
+            ..State::default()
+        };
         // shortcut: a failed write starts over at the next launch; the count is best effort.
         let _ = save_json(self.storage.as_ref(), KEY, &*state);
     }
@@ -132,6 +156,24 @@ impl Usage {
         if n > 0 {
             self.count(|s| s.stale = (s.stale + n).min(MAX_COUNT));
         }
+    }
+
+    /// A send through the Outbox is settled: confirmed `after_ms` after it was
+    /// queued, or (`None`) not delivered.
+    pub(crate) fn count_delivery(&self, after_ms: Option<u64>, via_holder: bool) {
+        let within = |limit_ms| u32::from(after_ms.is_some_and(|ms| ms <= limit_ms));
+        self.count(|s| {
+            for (n, add) in [
+                (&mut s.delivered_1m, within(60_000)),
+                (&mut s.delivered_1h, within(3_600_000)),
+                (&mut s.delivered_24h, within(DAY_MS)),
+                (&mut s.delivered_7d, within(7 * DAY_MS)),
+                (&mut s.undelivered, 1 - within(7 * DAY_MS)),
+                (&mut s.via_holder, u32::from(via_holder)),
+            ] {
+                *n = (*n + add).min(MAX_COUNT);
+            }
+        });
     }
 
     fn count(&self, add: impl FnOnce(&mut State)) {
@@ -190,6 +232,12 @@ impl Usage {
 fn add_events(r: &mut UsageReport, state: &State) {
     r.held_unreachable = state.held_unreachable;
     r.stale = state.stale;
+    r.delivered_1m = state.delivered_1m;
+    r.delivered_1h = state.delivered_1h;
+    r.delivered_24h = state.delivered_24h;
+    r.delivered_7d = state.delivered_7d;
+    r.undelivered = state.undelivered;
+    r.via_holder = state.via_holder;
 }
 
 /// Counts sends that finished in `(since_ms, now_ms]`.
@@ -417,7 +465,7 @@ mod tests {
         let json = serde_json::to_string(&UsageReport::default()).unwrap();
         assert_eq!(
             json,
-            r#"{"new_week":false,"ok":0,"failed":0,"declined":0,"failed_network":0,"direct":0,"relay":0,"localsend":0,"wormhole":0,"held":0,"held_unreachable":0,"stale":0,"bytes_direct":0,"bytes_relay":0}"#
+            r#"{"new_week":false,"ok":0,"failed":0,"declined":0,"failed_network":0,"direct":0,"relay":0,"localsend":0,"wormhole":0,"held":0,"held_unreachable":0,"stale":0,"delivered_1m":0,"delivered_1h":0,"delivered_24h":0,"delivered_7d":0,"undelivered":0,"via_holder":0,"bytes_direct":0,"bytes_relay":0}"#
         );
     }
 
@@ -452,5 +500,30 @@ mod tests {
         assert_eq!((r.held_unreachable, r.stale), (1, 2));
         let next = u.take(&[], true, MONDAY + DAY_MS).expect("next day");
         assert_eq!((next.held_unreachable, next.stale), (0, 0));
+    }
+
+    #[test]
+    fn a_delivery_counts_in_every_bucket_it_was_in_time_for() {
+        let u = usage();
+        u.count_delivery(Some(0), true); // before consent
+        u.start(MONDAY);
+        for after in [60_000, 60_001, DAY_MS, 7 * DAY_MS, 7 * DAY_MS + 1] {
+            u.count_delivery(Some(after), false);
+        }
+        u.count_delivery(None, true);
+        let r = u.take(&[], true, MONDAY + 1).expect("a count");
+        let buckets = [
+            r.delivered_1m,
+            r.delivered_1h,
+            r.delivered_24h,
+            r.delivered_7d,
+        ];
+        assert_eq!(buckets, [1, 2, 3, 4]);
+        assert_eq!((r.undelivered, r.via_holder), (2, 1));
+
+        // Counted while consent was withdrawn: gone when it is given again.
+        u.count_delivery(None, false);
+        u.start(MONDAY + 2);
+        assert_eq!(u.preview(&[], MONDAY + 3).undelivered, 0);
     }
 }

@@ -78,11 +78,9 @@ const call = (
 	path: string,
 	init: RequestInit<IncomingRequestCfProperties> = {}
 ) =>
-	worker.fetch(
-		new Request(`https://api.usewaft.app${path}`, init),
-		env,
-		{} as ExecutionContext
-	)
+	worker.fetch(new Request(`https://api.usewaft.app${path}`, init), env, {
+		waitUntil: () => {},
+	} as unknown as ExecutionContext)
 
 const signed = (payload: string, event = 'issues') =>
 	call('/github', {
@@ -260,4 +258,52 @@ test('/health answers 200 while D1 works and 503 when it does not', async () => 
 	const down = await call('/health')
 	assert.equal(down.status, 503)
 	assert.deepEqual(await down.json(), { ok: false })
+})
+
+test('/ping counts arrivals and /stats shows the share within each time (#325)', async (t) => {
+	const day = 86_400_000
+	const today = Date.UTC(2026, 11, 20, 12)
+	t.mock.timers.enable({ apis: ['Date'], now: today - day })
+	Object.assign(globalThis, {
+		caches: { default: { match: async () => undefined, put: async () => {} } },
+	})
+	t.after(() => Reflect.deleteProperty(globalThis, 'caches'))
+	const ping = async (counts: Record<string, number>) => {
+		const body = JSON.stringify({
+			platform: 'android',
+			version: '0.17.0',
+			new_week: false,
+			ok: 0,
+			failed: 0,
+			direct: 0,
+			relay: 0,
+			localsend: 0,
+			wormhole: 0,
+			bytes_direct: 0,
+			bytes_relay: 0,
+			...counts,
+		})
+		assert.equal((await call('/ping', { method: 'POST', body })).status, 200)
+	}
+	const arrival = async () => {
+		const res = await call('/stats')
+		return ((await res.json()) as { arrival: unknown }).arrival
+	}
+
+	// An app from before the counts: nothing to divide by, so no rate.
+	await ping({})
+	t.mock.timers.setTime(today)
+	const none = { minute: null, hour: null, day: null, week: null }
+	assert.deepEqual(await arrival(), { sends: 0, viaHolder: 0, within: none })
+
+	t.mock.timers.setTime(today - day)
+	const first = { delivered_1m: 1, delivered_1h: 2, delivered_24h: 3 }
+	await ping({ ...first, delivered_7d: 4, undelivered: 1, via_holder: 2 })
+	await ping({ delivered_24h: 3, delivered_7d: 5, via_holder: 1 })
+	t.mock.timers.setTime(today)
+	assert.deepEqual(await arrival(), {
+		sends: 10,
+		viaHolder: 3,
+		within: { minute: 0.1, hour: 0.2, day: 0.6, week: 0.9 },
+	})
 })

@@ -85,10 +85,25 @@ describe('nearBudget', () => {
 })
 
 describe('timings', () => {
-	it('are a trend, never a failure, and never get a budget', () => {
+	it('are a trend, never a failure, and --accept gives them no budget', () => {
 		const measured = { 'net.pair.ms': { value: 20, unit: 'ms', trend: true } }
 		expect(compare({}, measured)[0].status).toBe('trend')
 		expect(accept({}, measured, 'why')).toEqual({})
+	})
+
+	it('say when they pass a ceiling set by hand, and still never fail', () => {
+		const ceiling = { 'net.held.deliver.ms': { unit: 'ms', budget: 100 } }
+		const at = (value) =>
+			compare(ceiling, {
+				'net.held.deliver.ms': { value, unit: 'ms', trend: true },
+			})
+		expect(at(100)[0].status).toBe('ok')
+		expect(at(101)[0].status).toBe('over')
+		expect(failures(at(101))).toEqual([])
+		const measured = {
+			'net.held.deliver.ms': { value: 5, unit: 'ms', trend: true },
+		}
+		expect(accept(ceiling, measured, 'why')).toEqual(ceiling)
 	})
 
 	it('take the median, so one slow run does not move them', () => {

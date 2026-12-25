@@ -6482,6 +6482,7 @@ async fn a_held_send_sealed_by_an_older_waft_is_refused_as_outdated() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_outdated_held_send_fails_on_the_sender_not_declined() {
     let (mut a, h, r) = holder_and_offline_contact().await;
+    share_counts(&a);
     let r_id = r.id();
     let entry = send_held(&mut a, &r_id, "old.txt", b"pre-377").await;
     let OutboxState::Held { root, .. } = entry.state.clone() else {
@@ -6497,6 +6498,8 @@ async fn an_outdated_held_send_fails_on_the_sender_not_declined() {
         panic!("not a failure: {:?}", a.core.history());
     };
     assert!(error.to_string().contains("older version"), "{error}");
+    // The daily count has it as not delivered (#325).
+    counted(&a, [0, 0, 1, 1]).await;
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
@@ -11358,12 +11361,14 @@ impl Schedule {
 }
 
 /// Soak (#325): Alpha, its own holder Hotel and its Contact Romeo go off, come
-/// back and restart in a seeded random order while Alpha keeps sending. There
-/// is no relay on loopback. Presence settles between steps, but a hand-off or
-/// a delivery may still be under way when the next step stops a device. In the
-/// end every send has arrived exactly once, and Alpha's row for it is proven:
-/// delivered, not on a holder's word. Sizes: SOAK_SEED (325), SOAK_ROUNDS (24;
-/// History keeps 500 rows, so at most about 900).
+/// back and restart in a seeded random order while Alpha keeps sending. The
+/// relay is down throughout (`net::relay_mode` names a closed port). Presence
+/// settles between steps, but a hand-off or a delivery may still be under way
+/// when the next step stops a device. In the end every send has arrived exactly
+/// once, and Alpha's row for it is proven: delivered, not on a holder's word.
+/// Alpha's daily count has each send that went through its Outbox once. Sizes:
+/// SOAK_SEED (325), SOAK_ROUNDS (24; History keeps 500 rows, so at most about
+/// 900).
 #[tokio::test(flavor = "multi_thread")]
 async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
     const NAMES: [&str; 3] = ["Alpha", "Hotel", "Romeo"];
@@ -11372,6 +11377,7 @@ async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
     let mut schedule = Schedule(seed);
 
     let (mut a, h, r) = holder_and_offline_contact().await;
+    share_counts(&a);
     let ids = [a.id(), h.id(), r.id()];
     // Each send's name, its bytes, and its Transfer if it went direct.
     let mut sent: Vec<(String, Vec<u8>, Option<TransferId>)> = Vec::new();
@@ -11520,8 +11526,113 @@ async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
             || row.outcome == unconfirmed && direct.as_ref() == Some(&row.id);
         assert!(proven, "{name} at Alpha\n{log}\n{row:#?}");
     }
+    // A send that went direct is in the count only if it fell back to the Outbox.
+    let queued = sent.iter().filter(|(.., direct)| direct.is_none()).count();
+    a.until(|core| core.usage_preview().delivered_7d as usize >= queued)
+        .await;
+    let count = a.core.usage_preview();
+    assert!(
+        (queued..=sent.len()).contains(&(count.delivered_7d as usize)),
+        "{queued} of {} sends were queued\n{log}\n{count:#?}",
+        sent.len()
+    );
+    assert_eq!(count.undelivered, 0, "{log}");
+    assert!(count.via_holder >= 1, "{log}\n{count:#?}");
     for d in [a, h, r] {
         d.core.shutdown().await;
+    }
+}
+
+/// Alpha agrees to the anonymous daily count.
+fn share_counts(a: &Device) {
+    let patch = SettingsPatch {
+        usage_counts: Some(true),
+        ..Default::default()
+    };
+    a.core.patch_settings(patch).unwrap();
+}
+
+/// What the next daily count says of sends through the Outbox: delivered
+/// within a minute and within a week, undelivered, and through a holder.
+fn arrivals(core: &Core) -> [u32; 4] {
+    let r = core.usage_preview();
+    [r.delivered_1m, r.delivered_7d, r.undelivered, r.via_holder]
+}
+
+/// The entry leaves the Outbox just before the count has it.
+async fn counted(a: &Device, expected: [u32; 4]) {
+    a.until(|core| arrivals(core) == expected).await;
+}
+
+/// The daily count's arrivals (#325): a held send counts once when its receipt
+/// is here, a declined and a cancelled one never, and nothing without consent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daily_count_has_each_waiting_send_once_when_it_ends() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    // Before the yes: not counted.
+    send_held(&mut a, &r_id, "early.txt", b"early").await;
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    assert_eq!(arrivals(&a.core), [0; 4]);
+
+    share_counts(&a);
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let cancelled = send_held(&mut a, &r_id, "cancelled.txt", b"no").await;
+    a.core.cancel_outbox(&cancelled.id).unwrap();
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    send_held(&mut a, &r_id, "held.txt", b"yes").await;
+    assert_eq!(arrivals(&a.core), [0; 4], "still waiting");
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    counted(&a, [1, 1, 0, 1]).await;
+
+    // Kept over a restart.
+    let a = a.restart().await;
+    assert_eq!(arrivals(&a.core), [1, 1, 0, 1]);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Alpha stops after History has the send's end and before the delivery loop
+/// saw it: the next start counts it, once, and never a declined one (#325).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daily_count_has_a_send_that_ended_just_before_a_restart() {
+    for (accept, expected) in [(true, [1, 1, 0, 0]), (false, [0; 4])] {
+        let (a, mut r) = paired().await;
+        share_counts(&a);
+        let r_id = r.id();
+        a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online))
+            .await;
+        let entry = a.core.enqueue(r_id, vec![a.file("late.txt", b"late")]);
+        let id = entry.unwrap().id;
+        let offer = r.asked().await;
+        let stop = &a.core.inner.outbox.stop_delivery;
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        r.core.respond_to_offer(&offer.id, accept).unwrap();
+        r.finished(&offer.id).await;
+        let ended = |e: &HistoryEntry| {
+            let ends = [TransferOutcome::Completed, TransferOutcome::Declined];
+            e.direction == Direction::Send && ends.contains(&e.outcome)
+        };
+        a.until(|core| core.history().iter().any(ended)).await;
+        assert_eq!(a.core.outbox().first().map(|e| &e.id), Some(&id));
+        assert_eq!(arrivals(&a.core), [0; 4]);
+
+        let a = a.restart().await;
+        assert!(a.core.outbox().is_empty());
+        a.until(|core| contact_of(core, &r.id()).is_some_and(|c| c.online))
+            .await;
+        counted(&a, expected).await;
+        for d in [a, r] {
+            d.core.shutdown().await;
+        }
     }
 }
 

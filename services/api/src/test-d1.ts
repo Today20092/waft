@@ -17,20 +17,21 @@ export function testD1() {
 			meta: { changes: db.prepare(sql).run(...args).changes },
 		}),
 		all: async () => ({ results: db.prepare(sql).all(...args) }),
-		exec: () => db.prepare(sql).run(...args),
+		allNow: () => ({ results: db.prepare(sql).all(...args) }),
 	})
 	const DB = {
 		prepare: (sql: string) => statement(sql),
 		batch: async (list: ReturnType<typeof statement>[]) => {
 			db.exec('BEGIN')
 			try {
-				for (const s of list) s.exec()
+				// In one go: a second batch can't begin inside this one.
+				const results = list.map((s) => s.allNow())
 				db.exec('COMMIT')
+				return results
 			} catch (e) {
 				db.exec('ROLLBACK')
 				throw e
 			}
-			return []
 		},
 	}
 	return { db, DB: DB as unknown as D1Database }

@@ -2424,6 +2424,20 @@ export type UsageReport = {
 	held_unreachable: number,
 	/**  Queued sends that waited 7 days without being delivered. */
 	stale: number,
+	/**
+	 *  Sends that went through the Outbox and whose recipient confirmed them
+	 *  here within a minute, an hour, a day and a week of being queued. Each
+	 *  includes the ones before it. A cancelled or declined send isn't
+	 *  counted; any other counts once, when it closes or turns 7 days old.
+	 */
+	delivered_1m: number,
+	delivered_1h: number,
+	delivered_24h: number,
+	delivered_7d: number,
+	/**  The rest of those sends: not confirmed within 7 days. */
+	undelivered: number,
+	/**  Of `delivered_7d` and `undelivered`, sends a holder took. */
+	via_holder: number,
 	/**  Bytes of completed sends, rounded to the nearest 10 MiB. */
 	bytes_direct: number,
 	bytes_relay: number,

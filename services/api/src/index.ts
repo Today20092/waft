@@ -205,14 +205,19 @@ async function ping(request: Request, env: Env) {
 		seen?.known || (seen?.n ?? 0) < VERSIONS_PER_DAY ? p.version : 'other'
 	await env.DB.prepare(
 		`INSERT INTO daily (day, platform, version, devices, new_week, ok, failed, direct, relay, localsend, wormhole, bytes_direct, bytes_relay,
-		                    declined, failed_network, held, held_unreachable, stale)
-		 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+		                    declined, failed_network, held, held_unreachable, stale,
+		                    delivered_1m, delivered_1h, delivered_24h, delivered_7d, undelivered, via_holder)
+		 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+		         ?18, ?19, ?20, ?21, ?22, ?23)
 		 ON CONFLICT (day, platform, version) DO UPDATE SET
 		   devices = devices + 1, new_week = new_week + ?4, ok = ok + ?5, failed = failed + ?6,
 		   direct = direct + ?7, relay = relay + ?8, localsend = localsend + ?9, wormhole = wormhole + ?10,
 		   bytes_direct = bytes_direct + ?11, bytes_relay = bytes_relay + ?12,
 		   declined = declined + ?13, failed_network = failed_network + ?14, held = held + ?15,
-		   held_unreachable = held_unreachable + ?16, stale = stale + ?17`
+		   held_unreachable = held_unreachable + ?16, stale = stale + ?17,
+		   delivered_1m = delivered_1m + ?18, delivered_1h = delivered_1h + ?19,
+		   delivered_24h = delivered_24h + ?20, delivered_7d = delivered_7d + ?21,
+		   undelivered = undelivered + ?22, via_holder = via_holder + ?23`
 	)
 		.bind(
 			day,
@@ -231,7 +236,13 @@ async function ping(request: Request, env: Env) {
 			d.failed_network,
 			d.held,
 			d.held_unreachable,
-			d.stale
+			d.stale,
+			d.delivered_1m,
+			d.delivered_1h,
+			d.delivered_24h,
+			d.delivered_7d,
+			d.undelivered,
+			d.via_holder
 		)
 		.run()
 	return json({ ok: true })
@@ -301,7 +312,10 @@ async function computeStats(env: Env) {
 			`SELECT SUM(ok) AS ok, SUM(failed) AS failed, SUM(direct) AS direct, SUM(relay) AS relay,
 			        TOTAL(bytes_direct) AS bd, TOTAL(bytes_relay) AS br,
 			        SUM(declined) AS declined, SUM(failed_network) AS failed_network, SUM(held) AS held,
-			        SUM(held_unreachable) AS held_unreachable, SUM(stale) AS stale
+			        SUM(held_unreachable) AS held_unreachable, SUM(stale) AS stale,
+			        SUM(delivered_1m) AS delivered_1m, SUM(delivered_1h) AS delivered_1h,
+			        SUM(delivered_24h) AS delivered_24h, SUM(delivered_7d) AS delivered_7d,
+			        SUM(undelivered) AS undelivered, SUM(via_holder) AS via_holder
 			 FROM daily WHERE day BETWEEN ? AND ?`
 		).bind(sevenDaysAgo, yesterday),
 		env.DB.prepare(
@@ -323,6 +337,7 @@ async function computeStats(env: Env) {
 		whole ? (part ?? 0) / whole : null
 	const viaIroh = (r.direct ?? 0) + (r.relay ?? 0)
 	const bytesWeek = (r.bd ?? 0) + (r.br ?? 0)
+	const queued = (r.delivered_7d ?? 0) + (r.undelivered ?? 0)
 
 	const [snapshot, visitors] = await Promise.all([
 		githubSnapshot(env),
@@ -352,6 +367,18 @@ async function computeStats(env: Env) {
 			held: r.held ?? 0,
 			heldUnreachable: r.held_unreachable ?? 0,
 			stale: r.stale ?? 0,
+		},
+		// Sends through the Outbox that were settled in the last 7 days, and the share of them
+		// confirmed within each time (#325). A lost or wiped phone never reports, so it reads high.
+		arrival: {
+			sends: queued,
+			viaHolder: r.via_holder ?? 0,
+			within: {
+				minute: share(r.delivered_1m, queued),
+				hour: share(r.delivered_1h, queued),
+				day: share(r.delivered_24h, queued),
+				week: share(r.delivered_7d, queued),
+			},
 		},
 		bytes: { week: bytesWeek, total: t.bytes ?? 0 },
 		relayShare: {
@@ -389,7 +416,7 @@ async function computeStats(env: Env) {
 
 async function stats(request: Request, env: Env, ctx: ExecutionContext) {
 	const cache = caches.default
-	const key = new Request(new URL('/stats?v=2', request.url).toString())
+	const key = new Request(new URL('/stats?v=3', request.url).toString())
 	const hit = await cache.match(key)
 	if (hit) return hit
 	const res = json(await computeStats(env), 200, {

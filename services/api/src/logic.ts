@@ -18,6 +18,14 @@ export const DELIVERY = [
 	'held',
 	'held_unreachable',
 	'stale',
+	// Sends through the Outbox (#325): confirmed within each time, each including the ones
+	// before it; the ones that weren't; and, of all those, the ones a holder took.
+	'delivered_1m',
+	'delivered_1h',
+	'delivered_24h',
+	'delivered_7d',
+	'undelivered',
+	'via_holder',
 ] as const
 export const TEN_MB = 10 * 1024 * 1024
 

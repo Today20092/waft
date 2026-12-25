@@ -21,6 +21,16 @@ const groups = [
 		],
 	},
 	{
+		title: 'Sends that had to wait',
+		note: "When the other device is off or out of reach, a send waits for it. These are the ones settled in the last 7 days: each counts once, when it arrives or turns 7 days old. Cancelled and declined sends are left out. A lost or wiped phone never reports its sends, so the real rates are lower.",
+		tiles: [
+			['arrived-minute', 'Arrived within 1 minute'],
+			['arrived-hour', 'Arrived within 1 hour'],
+			['arrived-day', 'Arrived within 24 hours'],
+			['arrived-week', 'Arrived within 7 days'],
+		],
+	},
+	{
 		title: 'Data moved',
 		tiles: [
 			['bytes-week', 'In the last 7 days'],
@@ -72,6 +82,7 @@ const charts = [
 		groups.map((g, i) => (
 			<section class="group" aria-labelledby={`stats-${i}`}>
 				<h2 id={`stats-${i}`}>{g.title}</h2>
+				{'note' in g && <p class="note text-muted-foreground">{g.note}</p>}
 				<dl class="tiles">
 					{g.tiles.map(([key, label]) => (
 						<div class="tile surface">
@@ -117,6 +128,7 @@ const charts = [
 		bytes: { week: number; total: number }
 		relayShare: { transfers: number | null; bytes: number | null }
 		delivery?: { declined: number; failedNetwork: number; held: number; heldUnreachable: number; stale: number }
+		arrival?: { sends: number; viaHolder: number; within: Record<'minute' | 'hour' | 'day' | 'week', number | null> }
 		downloads: { github: number | null; play: number | null }
 		websiteVisitorsWeek: number | null
 		stars: number | null
@@ -131,6 +143,8 @@ const charts = [
 	}
 	const count = new Intl.NumberFormat('en-GB')
 	const percent = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 0 })
+	// One decimal: 99.6% must not read as 100%.
+	const rate = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 1 })
 	const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0)
 	const split = (o: Record<string, number>) =>
 		Object.entries(o)
@@ -261,6 +275,17 @@ const charts = [
 						.filter(Boolean)
 						.join(' · '),
 				)
+				const a = s.arrival
+				for (const time of ['minute', 'hour', 'day', 'week'] as const) {
+					const share = a?.within[time] ?? null
+					set(
+						`arrived-${time}`,
+						share === null ? null : rate.format(share),
+						a?.sends && time === 'week'
+							? `of ${count.format(a.sends)} sends · ${count.format(a.viaHolder)} went through a holder`
+							: '',
+					)
+				}
 				const downloads = (s.downloads.github ?? 0) + (s.downloads.play ?? 0)
 				set(
 					'downloads',
@@ -365,6 +390,10 @@ const charts = [
 		font-size: 1.125rem;
 		font-weight: 800;
 		letter-spacing: -0.01em;
+	}
+	.note {
+		max-width: 70ch;
+		margin: 0 0 1rem;
 	}
 	.tiles {
 		display: grid;

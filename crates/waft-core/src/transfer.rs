@@ -1417,7 +1417,7 @@ impl Inner {
                                 return ended;
                             };
                             let queued = entry.id.clone();
-                            inner.end_alongside(entry, false);
+                            inner.end_alongside(entry, None);
                             if to.len() == 1 {
                                 inner.history.forget(task_id);
                             }

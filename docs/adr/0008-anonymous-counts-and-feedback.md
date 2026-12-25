@@ -51,3 +51,18 @@ The count showed whether sends finished, but not why some didn't, so trouble con
 - `stale`: queued sends that waited 7 days.
 
 The first three come from History; the last two are Outbox events, which the core counts as they happen, only after consent. Older apps leave the fields out and the Worker stores 0. The "What's sent" sheet, usewaft.app/stats and the privacy page show them.
+
+## Addendum: how often a send arrives, and how fast (2026-12-24)
+
+`stale` says how many sends gave up, but not how many arrived or how long they took (#325). The count adds six numbers about sends that went through the Outbox, still counts only:
+
+- `delivered_1m`, `delivered_1h`, `delivered_24h`, `delivered_7d`: sends whose recipient's confirmation reached the sender within that time of being queued. Each includes the ones before it.
+- `undelivered`: the rest. The send turned 7 days old, its last held copy can't be opened, or the user cleared one away that had already given up.
+- `via_holder`: of all those, sends a Holder took.
+
+The delivery rate for a time is its count divided by `delivered_7d + undelivered`.
+
+- **Each send counts once**, when it closes or turns 7 days old, so sends still waiting don't move the rate. The age runs from when it was queued: pressing Keep doesn't start it again. A held copy that is lost puts the send back in the queue, so it counts only when it closes or turns 7 days old. A send to several people is one per person.
+- **Left out:** cancelled and declined sends, sends a Holder calls delivered without the recipient's receipt, sends that went straight through without waiting in the Outbox, and sends queued by a version before this one.
+- **Only after consent.** Turning the switch off and on again drops what was counted in between.
+- **It is measured at the sender, which bends it two ways.** A lost or wiped phone never reports, so the rate reads high. A sender that is off when the receipt arrives counts the send from when it hears, so a time can read slow.

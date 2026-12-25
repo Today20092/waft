@@ -18,7 +18,7 @@ import {
 	useHistory,
 	useSettings,
 } from '@/core'
-import { useTranslation } from '@/i18n'
+import { type MessageKey, useTranslation } from '@/i18n'
 import { PRIVACY_URL } from '@/lib/feedback'
 import { formatFileSize } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WINDOWS } from '@/lib/platform'
@@ -71,33 +71,38 @@ export function UsageSheet({
 	const report = useUsageReport(open)
 
 	const os = platform()
-	const ways = report
-		? (
-				[
-					[report.direct, 'usage.direct'],
-					[report.relay, 'usage.relay'],
-					[report.localsend, 'usage.localsend'],
-					[report.wormhole, 'usage.wormhole'],
-					[report.held, 'usage.held'],
-				] as const
-			)
-				.filter(([count]) => count > 0)
-				.map(([count, key]) => t(key, { count }))
-				.join(', ')
-		: ''
-	const trouble = report
-		? (
-				[
-					[report.declined, 'usage.declined'],
-					[report.failed_network, 'usage.failedNetwork'],
-					[report.held_unreachable, 'usage.heldUnreachable'],
-					[report.stale, 'usage.stale'],
-				] as const
-			)
-				.filter(([count]) => count > 0)
-				.map(([count, key]) => t(key, { count }))
-				.join(', ')
-		: ''
+	const list = (counts: [number, MessageKey][]) =>
+		counts
+			.filter(([count]) => count > 0)
+			.map(([count, key]) => t(key, { count }))
+			.join(', ')
+	const ways =
+		report &&
+		list([
+			[report.direct, 'usage.direct'],
+			[report.relay, 'usage.relay'],
+			[report.localsend, 'usage.localsend'],
+			[report.wormhole, 'usage.wormhole'],
+			[report.held, 'usage.held'],
+		])
+	const trouble =
+		report &&
+		list([
+			[report.declined, 'usage.declined'],
+			[report.failed_network, 'usage.failedNetwork'],
+			[report.held_unreachable, 'usage.heldUnreachable'],
+			[report.stale, 'usage.stale'],
+		])
+	const waited =
+		report &&
+		list([
+			[report.delivered_1m, 'usage.delivered1m'],
+			[report.delivered_1h, 'usage.delivered1h'],
+			[report.delivered_24h, 'usage.delivered24h'],
+			[report.delivered_7d, 'usage.delivered7d'],
+			[report.undelivered, 'usage.undelivered'],
+			[report.via_holder, 'usage.viaHolder'],
+		])
 
 	return (
 		<Drawer
@@ -131,6 +136,7 @@ export function UsageSheet({
 									value={ways || t('usage.none')}
 								/>
 								{trouble && <Row label={t('usage.trouble')} value={trouble} />}
+								{waited && <Row label={t('usage.waited')} value={waited} />}
 								<Row
 									label={t('usage.data')}
 									value={t('usage.about', {
