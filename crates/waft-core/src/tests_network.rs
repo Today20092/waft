@@ -3108,14 +3108,8 @@ async fn only_my_own_devices_send_without_asking() {
 /// not only the one it names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_to_a_person_goes_to_another_of_their_devices() {
-    let (mut a, b) = paired().await;
-    make_mine(&a, &b).await;
-    let mut p = Device::start("Papa").await;
-    pair(&mut p, &a).await;
-    pair(&mut p, &b).await;
-    let (a_id, b_id, p_id) = (a.id(), b.id(), p.id());
-    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
-        .await;
+    let (mut a, b, p) = person_with_two_devices().await;
+    let (b_id, p_id) = (b.id(), p.id());
     // `b` is off (a block would sync to `a` too, ADR 0017).
     b.core.shutdown().await;
     p.until(|core| contact_of(core, &b_id).is_some_and(|c| !c.online))
@@ -7220,7 +7214,7 @@ async fn answer_on_tablet(accept: bool, late: bool) {
     pair(&mut a, &tablet).await;
     make_mine(&phone, &tablet).await;
     a.until(|c| {
-        contact_of(c, &phone.id()).is_some_and(|p| p.devices.iter().any(|d| d.id == tablet.id()))
+        contact_of(c, &phone.id()).is_some_and(|p| c.inner.person_reach(&p).contains(&tablet.id()))
     })
     .await;
     let transfer = a
@@ -8377,8 +8371,9 @@ async fn a_send_to_a_persons_laptop_wakes_their_phone() {
     pair(&mut p, &laptop).await;
     let (phone_id, laptop_id) = (phone.id(), laptop.id());
     p.until(|core| {
-        contact_of(core, &phone_id)
-            .is_some_and(|c| c.push_id.is_some() && c.devices.iter().any(|d| d.id == laptop_id))
+        contact_of(core, &phone_id).is_some_and(|c| c.push_id.is_some())
+            && contact_of(core, &laptop_id)
+                .is_some_and(|c| core.inner.person_reach(&c).contains(&phone_id))
     })
     .await;
     phone.core.shutdown().await;
@@ -10585,15 +10580,17 @@ async fn phone_laptop_and_holder() -> (Device, Device, Device, Device) {
     let laptop_id = laptop.id();
     h.until(|core| kind_of(core, &laptop_id) == Some(ContactKind::MyDevice))
         .await;
-    // Alpha knows the phone and the laptop; the phone shares its devices.
+    // Alpha knows the phone and the laptop. Both must have shared their devices
+    // before they go off, or the laptop isn't the phone's to Alpha (#347).
     let mut a = Device::start("Alpha").await;
     pair(&mut phone, &a).await;
     pair(&mut a, &laptop).await;
     let (a_id, phone_id, h_id) = (a.id(), phone.id(), h.id());
     a.until(|core| {
         contact_of(core, &phone_id).is_some_and(|c| {
-            c.devices.iter().any(|d| d.id == h_id && d.holds)
-                && c.devices.iter().any(|d| d.id == laptop_id)
+            let devices = core.inner.person_devices(&c);
+            devices.iter().any(|d| d.id == h_id && d.holds)
+                && devices.iter().any(|d| d.id == laptop_id)
         })
     })
     .await;
