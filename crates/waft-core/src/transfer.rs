@@ -2954,22 +2954,7 @@ pub(crate) fn parse_link(link: &str) -> Result<BlobTicket> {
 mod tests {
     use super::*;
     use crate::event::Questions;
-
-    struct NoPlatform;
-
-    impl Platform for NoPlatform {
-        fn default_device_name(&self) -> String {
-            String::new()
-        }
-        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
-            Ok(None)
-        }
-        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
-            Ok(())
-        }
-        fn notify(&self, _: crate::notify::Notification) {}
-        fn keep_alive(&self, _: bool) {}
-    }
+    use crate::platform::test_double::PlainPlatform;
 
     /// Reports, when the last transfer stops running, whether History had
     /// already recorded it: the Outbox reads both and tells "still running" from
@@ -3116,7 +3101,7 @@ mod tests {
             Arc::new(crate::platform::MemoryStorage::default()),
             events.clone(),
         ));
-        let transfers = Transfers::new(events, history, Arc::new(NoPlatform));
+        let transfers = Transfers::new(events, history, Arc::new(PlainPlatform::default()));
         let peer = || iroh::SecretKey::generate().public().to_string();
         let one = peer();
         let first = transfers.reserve_offer(&one).unwrap();
@@ -3172,7 +3157,7 @@ mod tests {
             events.clone(),
         ));
         let rx = events.subscribe();
-        let transfers = Transfers::new(events, history, Arc::new(NoPlatform));
+        let transfers = Transfers::new(events, history, Arc::new(PlainPlatform::default()));
         (transfers, rx, TransferId("t".into()))
     }
 

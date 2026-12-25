@@ -79,7 +79,7 @@ impl Identity {
     pub(super) fn generate() -> Self {
         Self::load(
             &crate::platform::MemoryStorage::default(),
-            &tests::Secrets::default(),
+            &crate::platform::test_double::PlainPlatform::default(),
         )
         .unwrap()
     }
@@ -292,32 +292,11 @@ impl ClientCertVerifier for AnyCert {
 mod tests {
     use super::*;
     use crate::platform::MemoryStorage;
-
-    /// An OS secret store in memory.
-    #[derive(Default)]
-    pub(super) struct Secrets(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
-
-    impl Platform for Secrets {
-        fn data_dir(&self) -> Option<std::path::PathBuf> {
-            None
-        }
-        fn default_device_name(&self) -> String {
-            "Test".into()
-        }
-        fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
-            Ok(crate::platform::lock(&self.0).get(name).cloned())
-        }
-        fn store_secret(&self, name: &str, secret: &[u8]) -> Result<()> {
-            crate::platform::lock(&self.0).insert(name.into(), secret.to_vec());
-            Ok(())
-        }
-        fn notify(&self, _: crate::notify::Notification) {}
-        fn keep_alive(&self, _: bool) {}
-    }
+    use crate::platform::test_double::PlainPlatform;
 
     #[test]
     fn the_certificate_is_created_once_and_kept() {
-        let (storage, secrets) = (MemoryStorage::default(), Secrets::default());
+        let (storage, secrets) = (MemoryStorage::default(), PlainPlatform::default());
         let first = Identity::load(&storage, &secrets).unwrap();
         assert_eq!(first.fingerprint.len(), 64);
         assert_eq!(first.fingerprint, first.fingerprint.to_uppercase());
@@ -337,8 +316,8 @@ mod tests {
     /// Storage keeps only the certificate: the fingerprint stays the same.
     #[test]
     fn a_key_in_storage_moves_to_the_secret_store() {
-        let (storage, secrets) = (MemoryStorage::default(), Secrets::default());
-        let made = Identity::load(&storage, &Secrets::default()).unwrap();
+        let (storage, secrets) = (MemoryStorage::default(), PlainPlatform::default());
+        let made = Identity::load(&storage, &PlainPlatform::default()).unwrap();
         let b64 = data_encoding::BASE64;
         let old = Stored {
             cert: b64.encode(&made.cert),

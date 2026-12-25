@@ -947,32 +947,13 @@ mod tests {
     use super::*;
     use crate::event::CoreEvent;
     use crate::platform::MemoryStorage;
+    use crate::platform::test_double::PlainPlatform;
 
     const GB: u64 = 1 << 30;
 
-    /// A desktop, with its data folder when the test moves held sends.
-    struct Desktop(Option<PathBuf>);
-
-    impl Platform for Desktop {
-        fn data_dir(&self) -> Option<PathBuf> {
-            self.0.clone()
-        }
-        fn default_device_name(&self) -> String {
-            String::new()
-        }
-        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
-            Ok(None)
-        }
-        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
-            Ok(())
-        }
-        fn notify(&self, _: crate::notify::Notification) {}
-        fn keep_alive(&self, _: bool) {}
-    }
-
     fn load(storage: Arc<MemoryStorage>, blobs: Blobs) -> HeldStore {
         let events = crate::event::EventBus::new();
-        HeldStore::load(storage, events, Arc::new(Desktop(None)), blobs)
+        HeldStore::load(storage, events, Arc::new(PlainPlatform::default()), blobs)
     }
 
     fn store() -> (HeldStore, Arc<MemoryStorage>) {
@@ -987,7 +968,7 @@ mod tests {
         let s = HeldStore::load(
             Arc::new(MemoryStorage::default()),
             crate::event::EventBus::new(),
-            Arc::new(Desktop(Some(dir.to_path_buf()))),
+            Arc::new(PlainPlatform::in_dir(dir)),
             blobs,
         );
         let files = Files::new();
@@ -1241,7 +1222,7 @@ mod tests {
         let s = HeldStore::load(
             storage.clone(),
             crate::event::EventBus::new(),
-            Arc::new(Desktop(Some(dir.into()))),
+            Arc::new(PlainPlatform::in_dir(dir)),
             blobs,
         );
         let id = iroh_blobs::Hash::new(b"sealed").to_string();
@@ -1293,7 +1274,7 @@ mod tests {
         let reloaded = HeldStore::load(
             storage,
             crate::event::EventBus::new(),
-            Arc::new(Desktop(Some(dir.path().into()))),
+            Arc::new(PlainPlatform::in_dir(dir.path())),
             to.clone(),
         );
         let (moved_dir, sizes) = reloaded.files(&id, "laptop").unwrap();
@@ -1383,7 +1364,7 @@ mod tests {
         let s = HeldStore::load(
             storage,
             crate::event::EventBus::new(),
-            Arc::new(Desktop(Some(dir.path().into()))),
+            Arc::new(PlainPlatform::in_dir(dir.path())),
             blobs.clone(),
         );
         admit(&s, &id, "laptop", 17).unwrap();

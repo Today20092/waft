@@ -1189,44 +1189,12 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    #[derive(Default)]
-    struct TestPlatform {
-        secrets: Mutex<Vec<(String, Vec<u8>)>>,
-    }
-
-    impl Platform for TestPlatform {
-        fn default_device_name(&self) -> String {
-            "Test device".into()
-        }
-
-        fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
-            let secrets = self.secrets.lock().unwrap();
-            Ok(secrets
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, s)| s.clone()))
-        }
-
-        fn store_secret(&self, name: &str, secret: &[u8]) -> Result<()> {
-            self.secrets
-                .lock()
-                .unwrap()
-                .push((name.into(), secret.to_vec()));
-            Ok(())
-        }
-
-        fn notify(&self, _: Notification) {}
-
-        fn keep_alive(&self, _: bool) {}
-    }
+    use crate::platform::test_double::PlainPlatform;
 
     #[tokio::test]
     async fn facade_keeps_identity_and_reports_changes() {
-        let platform = Arc::new(TestPlatform::default());
+        let platform = Arc::new(PlainPlatform::default());
         let storage = Arc::new(MemoryStorage::default());
         let core = Core::start(platform.clone(), storage.clone())
             .await
@@ -1275,7 +1243,7 @@ mod tests {
     #[tokio::test]
     async fn allowing_counts_once_a_day_even_after_switching_back_on() {
         let core = Core::start(
-            Arc::new(TestPlatform::default()),
+            Arc::new(PlainPlatform::default()),
             Arc::new(MemoryStorage::default()),
         )
         .await
