@@ -46,7 +46,7 @@
 			"icons/icon.ico"
 		],
 		"android": {
-			"versionCode": 160299
+			"versionCode": 170099
 		},
 		"macOS": {
 			"signingIdentity": "-"
