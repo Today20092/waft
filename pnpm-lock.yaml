@@ -38,6 +38,9 @@ importers:
       motion:
         specifier: ^12.31.1
         version: 12.43.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      qr:
+        specifier: 0.7.2
+        version: 0.7.2
       react:
         specifier: ^18.2.0
         version: 18.3.1
@@ -1062,6 +1065,10 @@ packages:
     resolution: {integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==}
     engines: {node: '>=6'}
 
+  qr@0.7.2:
+    resolution: {integrity: sha512-yovYRuacJBJkG9fWSwcB2bKZhr58c04DpOXguDU+rAAoJZdi6/J3DtlomkKqdd1MutIptIK+kigWmT7LKz8y7A==}
+    engines: {node: '>= 20.19.0'}
+
   qrcode-generator@2.0.4:
     resolution: {integrity: sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==}
 
@@ -2061,6 +2068,8 @@ snapshots:
       react-is: 16.13.1
 
   punycode@2.3.1: {}
+
+  qr@0.7.2: {}
 
   qrcode-generator@2.0.4: {}
 

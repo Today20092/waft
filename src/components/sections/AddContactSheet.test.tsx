@@ -34,7 +34,6 @@ async function openNearby(
 			<AddContactSheet open onOpenChange={() => {}} />
 		</CoreProvider>
 	)
-	fireEvent.click(screen.getByRole('button', { name: 'Nearby' }))
 	await wait(0)
 }
 
@@ -47,64 +46,54 @@ describe('Nearby with no one to show', () => {
 		vi.useRealTimers()
 	})
 
-	it('offers a code or an invite link after 10 seconds of finding no one', async () => {
+	it('says no one was found only after 10 seconds of looking', async () => {
 		await openNearby()
 		await wait(9_000)
-		expect(button('Pair with a code')).toBeNull()
-		expect(button('Share an invite link')).toBeNull()
+		expect(screen.queryByText('Looking for devices nearby…')).not.toBeNull()
+		expect(screen.queryByText(/No one found yet/)).toBeNull()
 
 		await wait(1_000)
-		expect(button('Pair with a code')).not.toBeNull()
-		expect(button('Share an invite link')).not.toBeNull()
+		expect(screen.queryByText(/No one found yet/)).not.toBeNull()
 	})
 
-	it('offers both at once when Nearby cannot run', async () => {
+	it('says at once when Nearby cannot run', async () => {
 		await openNearby('mDNS is blocked')
-		expect(button('Pair with a code')).not.toBeNull()
-		expect(button('Share an invite link')).not.toBeNull()
-	})
-
-	it('opens the code pairing screen', async () => {
-		await openNearby('mDNS is blocked')
-		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 		expect(
-			screen.queryByRole('textbox', { name: 'Enter their code or link' })
+			screen.queryByText("Nearby can't run on this network")
 		).not.toBeNull()
 	})
+})
 
-	it('moves focus to the tab it opens', async () => {
-		await openNearby('mDNS is blocked')
-		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
-		expect(document.activeElement).toBe(button('My code'))
-
-		fireEvent.click(button('Nearby') as HTMLElement)
-		await wait(0)
-		fireEvent.click(
-			screen.getByRole('button', { name: 'Share an invite link' })
-		)
-		expect(document.activeElement).toBe(button('Link'))
+describe('my invite', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
 	})
 
-	it('shares the current QR invite and follows its refresh without making another code', async () => {
+	it('is one invite for the QR code, the code and the link, and follows its refresh', async () => {
 		let n = 0
 		const createInviteLink = vi.fn(async () => ({
 			url: `waft://pair#${++n}`,
 			code: '417-apple-river-stone',
 			expiresAtMs: Date.now() + 600_000,
 		}))
+		const writeText = vi.fn(async () => {})
+		Object.defineProperty(navigator, 'clipboard', {
+			configurable: true,
+			value: { writeText, readText: async () => '' },
+		})
 		await openNearby(null, { createInviteLink })
-		fireEvent.click(screen.getByRole('button', { name: 'Link' }))
-		fireEvent.click(
-			screen.getByRole('button', { name: 'Create an invite link' })
-		)
-		expect(screen.getByText('waft://pair#1')).toBeTruthy()
 		expect(createInviteLink).toHaveBeenCalledTimes(1)
 		await wait(595_000)
-		expect(screen.getByText('waft://pair#2')).toBeTruthy()
 		expect(createInviteLink).toHaveBeenCalledTimes(2)
+		fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+		expect(writeText).toHaveBeenCalledWith('waft://pair#2')
 	})
 
-	it('retries a failed sheet invite from the link tab', async () => {
+	it('makes the invite again after it failed', async () => {
 		const createInviteLink = vi
 			.fn(async () => ({
 				url: 'waft://pair#retried',
@@ -113,19 +102,10 @@ describe('Nearby with no one to show', () => {
 			}))
 			.mockRejectedValueOnce({ kind: 'network', message: 'Offline' })
 		await openNearby(null, { createInviteLink })
-		fireEvent.click(screen.getByRole('button', { name: 'Link' }))
 		fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
 		await wait(0)
-		expect(screen.getByText('waft://pair#retried')).toBeTruthy()
+		expect(screen.queryByText('417 apple')).not.toBeNull()
 		expect(createInviteLink).toHaveBeenCalledTimes(2)
-	})
-
-	it('opens the invite link screen', async () => {
-		await openNearby('mDNS is blocked')
-		fireEvent.click(
-			screen.getByRole('button', { name: 'Share an invite link' })
-		)
-		expect(button('Create an invite link')).not.toBeNull()
 	})
 })
 
@@ -233,15 +213,14 @@ describe('pairing with a code', () => {
 
 	it('shows the code a friend types on their device, with a copy action', async () => {
 		await openNearby('mDNS is blocked')
-		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
-		await wait(0)
-		expect(screen.queryByText('417-apple-river-stone')).not.toBeNull()
+		// Always two lines, whatever the words: the sheet keeps its size.
+		expect(screen.queryByText('417 apple')).not.toBeNull()
+		expect(screen.queryByText('river stone')).not.toBeNull()
 		expect(button('Copy code')).not.toBeNull()
 	})
 
 	it('shapes a typed code like the one on the other screen', async () => {
 		await openNearby('mDNS is blocked')
-		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 		const field = () =>
 			screen.getByRole<HTMLInputElement>('textbox', {
 				name: 'Enter their code or link',
@@ -258,7 +237,6 @@ describe('pairing with a code', () => {
 		const pairByCode = vi.fn(async () => ({}))
 		const pairByLink = vi.fn(async () => ({}))
 		await openNearby('mDNS is blocked', { pairByCode, pairByLink } as never)
-		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 
 		type('417 apple river stone')
 		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
@@ -273,7 +251,6 @@ describe('pairing with a code', () => {
 
 	it('turns on Add only once the code is whole', async () => {
 		await openNearby('mDNS is blocked')
-		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 		const field = screen.getByRole('textbox', {
 			name: 'Enter their code or link',
 		}) as HTMLInputElement
@@ -299,7 +276,6 @@ describe('pairing with a code', () => {
 			value: { readText: async () => '  9 Zoo Able Ocean ' },
 		})
 		await openNearby('mDNS is blocked', { pairByCode } as never)
-		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 		fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
 		await wait(0)
 		expect(pairByCode).toHaveBeenCalledWith('9-zoo-able-ocean')

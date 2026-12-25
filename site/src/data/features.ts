@@ -422,7 +422,7 @@ export const entries: Entry[] = [
 		name: 'Scan a code inside Waft',
 		group: 'people',
 		issue: 177,
-		state: 'idea',
+		state: 'building',
 		text: 'Add a contact with the camera, without leaving the app.',
 	},
 	{

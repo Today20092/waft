@@ -43,7 +43,6 @@ import {
 } from '@/components/sections/IncomingRequestSheet'
 import { LogText } from '@/components/sections/LogSheet'
 import { MenuPanel } from '@/components/sections/MenuPanel'
-import { NearbyFallback } from '@/components/sections/NearbyFallback'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
 import { SettingsList } from '@/components/sections/SettingsList'
@@ -2082,34 +2081,6 @@ export const flows: Flow[] = [
 					<SheetPreview title="Add a contact" behind={sendIdle}>
 						{addTabs('nearby')}
 						<Waiting title="Looking for people on this Wi-Fi…" />
-					</SheetPreview>
-				),
-			},
-			{
-				id: 'nearby-empty',
-				label: 'Nearby: no one found',
-				screen: (
-					<SheetPreview title="Add a contact" behind={sendIdle}>
-						{addTabs('nearby')}
-						<NearbyFallback
-							primary={{ label: 'Show QR code', onClick: () => {} }}
-							secondary={{ label: 'Share link', onClick: () => {} }}
-						/>
-					</SheetPreview>
-				),
-			},
-			{
-				id: 'nearby-blocked',
-				label: 'Nearby: network blocks it',
-				screen: (
-					<SheetPreview title="Add a contact" behind={sendIdle}>
-						{addTabs('nearby')}
-						<NearbyFallback
-							blocked="This network doesn’t let devices find each other"
-							details="mDNS: failed to bind multicast socket: Address in use (os error 10048)"
-							primary={{ label: 'Share link', onClick: () => {} }}
-							secondary={{ label: 'Type a code instead', onClick: () => {} }}
-						/>
 					</SheetPreview>
 				),
 			},
