@@ -111,6 +111,8 @@ async function receiveFile(
 				needsAttention: false,
 				results: {},
 				retries: { to: [], running: [], rows: [] },
+				next: {},
+				standsFor: ['t1'],
 			},
 		],
 	})

@@ -87,7 +87,7 @@ import {
 	toFace,
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
-import { mayCopy, originOf, recoveryOf } from '@/lib/recovery'
+import { mayCopy } from '@/lib/recovery'
 import { outboxRow } from '@/lib/send-lifecycle'
 import { cn } from '@/lib/utils'
 
@@ -297,9 +297,8 @@ export function HistoryPage() {
 	/** Sent whole but never confirmed: worth asking before a second copy. */
 	const toCheck = (rec: HistoryRecord) =>
 		rec.recipients.flatMap((to) => {
-			if (recoveryOf(rec, to) !== 'check') return []
-			const check = delivery.of(rec.id, to, rec.results[recipientKey(to)])
-			return check ? [{ to, ...check }] : []
+			if (rec.next[recipientKey(to)] !== 'check') return []
+			return [{ to, ...delivery.of(rec.id, to) }]
 		})
 	const checkAll = (rec: HistoryRecord) => {
 		for (const c of toCheck(rec))
@@ -307,9 +306,10 @@ export function HistoryPage() {
 	}
 	/** What to offer for one person; a check that settled nothing is done with. */
 	const nextFor = (rec: HistoryRecord, to: Recipient) => {
-		const next = recoveryOf(rec, to)
-		const check = delivery.of(rec.id, to, rec.results[recipientKey(to)])
-		return next === 'check' && check?.inconclusive ? 'again' : next
+		const next = rec.next[recipientKey(to)]
+		return next === 'check' && delivery.of(rec.id, to).inconclusive
+			? 'sendAgain'
+			: next
 	}
 	/** Who Send again on the whole row goes to: the one person left without it
 	 * (several each get their own in the sheet), or everyone again (null) when
@@ -317,13 +317,15 @@ export function HistoryPage() {
 	const againTo = (rec: HistoryRecord): Recipient[] | null | undefined => {
 		if (!rec.sources.length) return undefined
 		const next = rec.recipients.map((to) => nextFor(rec, to))
-		if (next.some((n) => n === 'retry' || n === 'check')) return undefined
-		const left = rec.recipients.filter((_, i) => next[i] === 'again')
+		if (next.some((n) => n === 'retryFailed' || n === 'check')) return undefined
+		const left = rec.recipients.filter((_, i) => next[i] === 'sendAgain')
 		if (left.length === 1) return left
 		return rec.missed.length ? undefined : null
 	}
 	// An attempt's own row is part of the send it was for.
-	const open = originOf(records, openId)
+	const open = openId
+		? records?.find((r) => r.standsFor.includes(openId))
+		: undefined
 	// Its record takes over in the open sheet once it ends.
 	const openRunning = open ? undefined : live.find((v) => v.id === openId)
 	useExternalLinkTarget(!open && !openRunning && !!records)
@@ -599,7 +601,7 @@ export function HistoryPage() {
 		const next = nextFor(rec, to)
 		if (!next) return null
 		const [label, ariaLabel, onClick] = {
-			retry: [
+			retryFailed: [
 				t('history.retryFailed'),
 				t('history.retryFailedFor', { name }),
 				() => retryFailed(rec, [to]),
@@ -609,7 +611,7 @@ export function HistoryPage() {
 				t('deliveryCheck.checkWith', { name }),
 				() => void delivery.check(rec.id, to),
 			] as const,
-			again: [
+			sendAgain: [
 				t('history.sendAgain'),
 				t('sendScreen.sendAgainTo', { name }),
 				() => sendAgain(rec, [to]),

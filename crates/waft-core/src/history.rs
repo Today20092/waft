@@ -89,6 +89,16 @@ pub struct HistoryEntry {
     /// Who Retry failed goes to, and the further attempts so far (#593).
     #[serde(default)]
     pub retries: Retries,
+    /// What is left to do for each recipient, by `recipient_key`: nothing for
+    /// one who has it, nor while another attempt for them runs.
+    /// The one rule for every screen and for a notification's button.
+    #[serde(default)]
+    pub next: BTreeMap<String, SendAction>,
+    /// Every id this row is the one that counts for (`History::origin`): its
+    /// own unless it was an attempt at another send, its further attempts',
+    /// and the Outbox entries its recipients waited in. Each id is on one row.
+    #[serde(default)]
+    pub stands_for: Vec<TransferId>,
 }
 
 /// Whether `to`'s `result` is worth the user's look: something went wrong,
@@ -130,6 +140,7 @@ impl HistoryEntry {
             .collect();
         self.send_again_to = send_again_to(&settled, &self.missed);
         self.retries.to = self.retry_to();
+        self.next = self.next_steps();
         // One being tried again is dealt with, until that ends.
         self.needs_attention &= (self.recipients.iter())
             .filter(|to| !self.retries.running.contains(to))
@@ -170,22 +181,48 @@ impl HistoryEntry {
         self.recipients.iter().filter(may).cloned().collect()
     }
 
+    /// What is left to do for each recipient (`next`), after `retries.to`
+    /// and `missed`: try again what certainly failed, else ask a device that
+    /// may have it (#589), else send everything again, on purpose.
+    fn next_steps(&self) -> BTreeMap<String, SendAction> {
+        if self.direction != Direction::Send {
+            return BTreeMap::new();
+        }
+        let step = |to: &Recipient| {
+            let key = recipient_key(to);
+            let step = if self.retries.running.contains(to) {
+                return None;
+            } else if self.retries.to.contains(to) {
+                SendAction::RetryFailed
+            } else if (self.results.get(&key)).is_some_and(|r| r.unconfirmed()) {
+                SendAction::Check
+            } else if !self.sources.is_empty() && self.missed.contains(to) {
+                SendAction::SendAgain
+            } else {
+                return None;
+            };
+            Some((key, step))
+        };
+        self.recipients.iter().filter_map(step).collect()
+    }
+
     /// What a notification about this send can do with one tap.
     pub(crate) fn action(&self) -> Option<SendAction> {
-        if !self.retries.to.is_empty() {
+        let any = |step| self.next.values().any(|next| *next == step);
+        if any(SendAction::RetryFailed) {
             return Some(SendAction::RetryFailed);
         }
-        if (self.results.values()).any(|r| r.unconfirmed()) {
+        if any(SendAction::Check) {
             return Some(SendAction::Check);
         }
         let [to] = &self.recipients[..] else {
             return None;
         };
+        let key = recipient_key(to);
         // A part may be saved twice, which a notification has no room to say.
         let localsend = matches!(to, Recipient::Nearby { device_id } if is_localsend(device_id));
-        let missed = (self.results.get(&recipient_key(to)))
-            .is_some_and(|r| r.delivery.missed() && r.delivery != Delivery::Partial);
-        (missed && !localsend && !self.retries.running.contains(to))
+        let partial = (self.results.get(&key)).is_some_and(|r| r.delivery == Delivery::Partial);
+        (self.next.get(&key) == Some(&SendAction::SendAgain) && !partial && !localsend)
             .then_some(SendAction::SendAgain)
     }
 
@@ -356,6 +393,28 @@ pub(crate) fn origin_of(entries: &[HistoryEntry], id: &TransferId) -> Option<usi
         .or_else(own)
 }
 
+/// Says on each row which ids it counts for (`stands_for`), so a screen
+/// handed any of them finds the row without knowing how attempts fold.
+fn stand(entries: &mut [HistoryEntry]) {
+    let mut ids = vec![Vec::new(); entries.len()];
+    for e in entries.iter() {
+        let queued = e.queued.iter().map(|(_, q)| TransferId(q.0.clone()));
+        for id in (e.retries.rows.iter().cloned())
+            .chain(queued)
+            .chain([e.id.clone()])
+        {
+            if let Some(i) = origin_of(entries, &id)
+                && !ids[i].contains(&id)
+            {
+                ids[i].push(id);
+            }
+        }
+    }
+    for (e, ids) in entries.iter_mut().zip(ids) {
+        e.stands_for = ids;
+    }
+}
+
 /// The one copy of Send again's default.
 fn send_again_to(recipients: &[Recipient], missed: &[Recipient]) -> Vec<Recipient> {
     if missed.is_empty() {
@@ -477,6 +536,8 @@ impl Running {
             peer_name: details.peer_name,
             missed: Vec::new(),
             send_again_to: Vec::new(),
+            next: BTreeMap::new(),
+            stands_for: Vec::new(),
             results,
             queued,
             unverified: details.unverified.is_some(),
@@ -628,12 +689,14 @@ impl History {
                 e.outcome = TransferOutcome::Declined;
             }
             e.retries.to = e.retry_to();
+            e.next = e.next_steps();
             // The restart ended every attempt but those the Outbox has: it
             // says which when it loads.
             for attempt in e.retries.attempts.values_mut() {
                 attempt.queued = true;
             }
         }
+        stand(&mut doc.entries);
         Self {
             storage,
             events,
@@ -975,6 +1038,7 @@ impl History {
 
     /// Saves and shows the rows as they are now.
     fn changed(&self, mut doc: std::sync::MutexGuard<'_, Document>) {
+        stand(&mut doc.entries);
         self.persist(&mut doc);
         let snapshot = doc.entries.clone();
         drop(doc);
@@ -2365,6 +2429,88 @@ mod tests {
 
     fn got_whole() -> RecipientResult {
         Delivery::Delivered.into()
+    }
+
+    /// The screens' buttons read `next`: try again what failed, ask one who
+    /// may have it, send again to one who said no; nothing for one who has
+    /// it, nor while an attempt for them runs.
+    #[test]
+    fn each_recipient_has_one_next_step() {
+        let (h, _) = history();
+        let id = TransferId("s".into());
+        let lost = RecipientState::Failed {
+            error: CoreError::Unconfirmed,
+        };
+        let ends = [
+            ("fail", failed()),
+            ("lost", lost),
+            ("no", RecipientState::Declined),
+            ("has", RecipientState::Done),
+        ];
+        sent(&h, "s", "s", &ends);
+        let key = |who: &str| format!("contact:{who}");
+        let steps = |row: &HistoryEntry| -> Vec<(String, SendAction)> {
+            row.next.clone().into_iter().collect()
+        };
+        let row = h.get(&id).unwrap();
+        assert_eq!(
+            steps(&row),
+            [
+                (key("fail"), SendAction::RetryFailed),
+                (key("lost"), SendAction::Check),
+                (key("no"), SendAction::SendAgain),
+            ]
+        );
+        assert_eq!(row.action(), Some(SendAction::RetryFailed));
+
+        // One attempt at a time: nothing is offered while theirs runs.
+        h.claim_failed(&id, None).unwrap();
+        let running = h.get(&id).unwrap();
+        assert!(!running.next.contains_key(&key("fail")));
+        assert_eq!(running.action(), Some(SendAction::Check));
+
+        // Nothing to send again from: Send again isn't offered.
+        let mut gone = row.clone();
+        gone.sources.clear();
+        gone.settle();
+        assert!(!gone.next.contains_key(&key("no")));
+        // A receive has no next step.
+        let mut received = row;
+        received.direction = Direction::Receive;
+        received.settle();
+        assert!(received.next.is_empty() && received.action().is_none());
+    }
+
+    /// A screen handed any id finds its row by `stands_for`: an attempt's
+    /// row, and an Outbox entry a recipient waited in, lead to the send.
+    #[test]
+    fn a_row_says_every_id_it_counts_for() {
+        let (h, _) = history();
+        let id = |id: &str| TransferId(id.into());
+        sent(&h, "s", "s", &[("sam", failed())]);
+        h.claim_failed(&id("s"), None).unwrap();
+        sent(&h, "t", "s", &[("sam", RecipientState::Done)]);
+        let rows = h.list();
+        let of = |id: &TransferId| rows.iter().find(|r| r.stands_for.contains(id));
+        assert_eq!(of(&id("t")).unwrap().id, id("s"));
+        assert_eq!(of(&id("s")).unwrap().id, id("s"));
+        assert!(of(&id("nothing")).is_none());
+
+        // An entry it waited in, on a row that was itself another's attempt.
+        let mut first = rows[0].clone();
+        first.id = id("first");
+        first.retries.rows = vec![id("mid")];
+        let mut mid = rows[0].clone();
+        mid.id = id("mid");
+        mid.retries.rows.clear();
+        mid.queued = vec![(mid.recipients[0].clone(), OutboxId("o".into()))];
+        let mut rows = [first, mid];
+        stand(&mut rows);
+        assert_eq!(rows[0].stands_for, [id("mid"), id("first"), id("o")]);
+        assert!(rows[1].stands_for.is_empty());
+        for id in &rows[0].stands_for {
+            assert_eq!(origin_of(&rows, id), Some(0));
+        }
     }
 
     /// An attempt discarded from the Outbox, or ended by a restart, leaves

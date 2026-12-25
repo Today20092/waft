@@ -4,10 +4,16 @@
 // the three lists overlap otherwise, and the order they change in, is the
 // core's to decide and is tested there (`crates/waft-core/src/activity.rs`).
 // A test about that states its rows with `listActivity` and `activity` events.
+//
+// A fake contact or record that leaves out what the core says of it gets what
+// the core says of one by itself: a device alone, a row for its own id with
+// nothing left to do. Who is one person, what a send reaches and what is next
+// are the core's rules: a test about them states those fields.
 
 import type { WaftClient } from '@/core/client'
 import { recipientKey } from '@/core/transfers'
 import type {
+	Contact,
 	CoreEvent,
 	HistoryEntry,
 	OutboxEntry,
@@ -107,10 +113,9 @@ const settled = (r: HistoryEntry, outbox: OutboxEntry[]) => (to: Recipient) => {
 /**
  * `client`, a fake core, saying the Activity of its own lists: at the start,
  * and again after each list it sends. One that has `listActivity` says its
- * own, and is returned as it is.
+ * own.
  */
 export function withActivity<C extends object>(client: C): C {
-	if ('listActivity' in client) return client
 	const known = wrapped.get(client)
 	if (known) return known as C
 	const fake = wrap(client)
@@ -120,14 +125,34 @@ export function withActivity<C extends object>(client: C): C {
 
 const wrapped = new WeakMap<object, object>()
 
+const alone = (c: Partial<Contact> & Pick<Contact, 'id'>) =>
+	({
+		person: c.id,
+		others: [],
+		reach: [c.id],
+		handTo: false,
+		...c,
+	}) as Contact
+const own = (r: Partial<HistoryEntry> & Pick<HistoryEntry, 'id'>) =>
+	({ next: {}, standsFor: [r.id], ...r }) as HistoryEntry
+/** `event` with its contacts or records as a core would send them. */
+const whole = (event: CoreEvent): CoreEvent =>
+	event.kind === 'contacts'
+		? { ...event, data: event.data.map(alone) }
+		: event.kind === 'history'
+			? { ...event, data: event.data.map(own) }
+			: event
+
 function wrap<C extends object>(fake: C): C {
 	// Test fakes are loose: only the lists they have are read.
 	const client = fake as Partial<WaftClient>
 	const lists: Lists = {}
+	const listHistory = async () =>
+		((await client.listHistory?.()) ?? []).map(own)
 	const load = async () => ({
 		transfers: (await client.listTransfers?.()) ?? [],
 		outbox: (await client.listOutbox?.()) ?? [],
-		records: ((await client.listHistory?.()) ?? []) as HistoryEntry[],
+		records: await listHistory(),
 		asking: ((await client.questions?.())?.conflicts ?? []).map(
 			(c) => c.transfer
 		),
@@ -140,10 +165,16 @@ function wrap<C extends object>(fake: C): C {
 	const now = () => placedFrom({ ...base, ...lists })
 	return {
 		...fake,
-		listActivity: () => loaded.then(now),
+		...(client.listContacts && {
+			listContacts: async () => (await client.listContacts?.())?.map(alone),
+		}),
+		...(client.listHistory && { listHistory }),
+		...(!client.listActivity && { listActivity: () => loaded.then(now) }),
 		onEvent: (listener: (event: CoreEvent) => void) =>
-			client.onEvent?.((event) => {
+			client.onEvent?.((sent) => {
+				const event = whole(sent)
 				listener(event)
+				if (client.listActivity) return
 				if (event.kind === 'transfers') lists.transfers = event.data
 				else if (event.kind === 'outbox') lists.outbox = event.data
 				else if (event.kind === 'history') lists.records = event.data

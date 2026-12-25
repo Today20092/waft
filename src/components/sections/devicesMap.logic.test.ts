@@ -30,14 +30,11 @@ const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	myDeviceRequest: null,
 	devices: [],
 	route: 'direct',
+	person: id,
+	others: [],
+	reach: [id],
+	handTo: false,
 	...extra,
-})
-
-const shared = (id: string, holds = false) => ({
-	id,
-	name: id,
-	deviceKind: 'computer' as const,
-	holds,
 })
 
 const ring = (layout: ReturnType<typeof layoutOrbit>, key: string) => {
@@ -52,7 +49,7 @@ const ring = (layout: ReturnType<typeof layoutOrbit>, key: string) => {
 describe('devices orbit layout', () => {
 	it('shows my devices one by one and folds each person into one node', () => {
 		const sam = contact('sam', {
-			devices: [
+			others: [
 				{ id: 'sam-phone', name: 'Phone', deviceKind: 'phone', holds: true },
 			],
 		})
@@ -169,8 +166,8 @@ describe('devices orbit layout', () => {
 	it('badges a person whose paired desktop holds for its owner', () => {
 		const layout = layoutOrbit({
 			contacts: [
-				contact('phone', { devices: [shared('pc')] }),
-				contact('pc', { holds: true, devices: [shared('phone')] }),
+				contact('phone', { person: 'pc' }),
+				contact('pc', { holds: true, person: 'pc' }),
 			],
 			width: 360,
 		})

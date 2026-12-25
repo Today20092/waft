@@ -424,14 +424,15 @@ describe('a person with two devices (#129)', () => {
 
 	it('shows once and sends to the device that is online', async () => {
 		const send = vi.fn(async () => ({ transfer: 't1', queued: [] }))
-		const sara = (id: string, online: boolean, devices: unknown[] = []) => ({
+		// The core says both are one person (`Contact.person`, #347).
+		const sara = (id: string, online: boolean) => ({
 			id,
 			name: `Sara ${id}`,
 			kind: 'person',
 			blocked: false,
 			pairedAtMs: 0,
 			online,
-			devices,
+			person: 'laptop',
 		})
 		const client = {
 			onEvent: () => () => {},
@@ -445,15 +446,7 @@ describe('a person with two devices (#129)', () => {
 					to: null,
 				},
 			],
-			listContacts: async () => [
-				sara('phone', false, [
-					{ id: 'laptop', name: 'L', deviceKind: 'computer', holds: false },
-				]),
-				// Each lists the other: one person (#347).
-				sara('laptop', true, [
-					{ id: 'phone', name: 'P', deviceKind: 'phone', holds: false },
-				]),
-			],
+			listContacts: async () => [sara('phone', false), sara('laptop', true)],
 			listNearby: async () => [],
 			listOutbox: async () => [],
 			listHistory: async () => [],
@@ -729,6 +722,9 @@ describe('the Sending screen', () => {
 						'contact:ana': result(now),
 					},
 					retries: { to: [], running: [], rows: [], ...change },
+					// What the core says is next for Ana, and which ids are this row's.
+					next: change.to ? { 'contact:ana': 'retryFailed' } : {},
+					standsFor: ['t1', ...(change.rows ?? [])],
 				},
 			] as unknown as HistoryEntry[]
 		const retryFailed = vi.fn(async () => [
@@ -836,6 +832,21 @@ describe('the Sending screen', () => {
 			results: got('unconfirmed'),
 			outcome: { kind: 'failed', error: { kind: 'unconfirmed' } },
 		})
+		// The core says to ask Sam's device first.
+		send.emit({
+			kind: 'history',
+			data: [
+				{
+					id: 't1',
+					direction: 'send',
+					recipients: [sam],
+					results: got('unconfirmed'),
+					queued: [],
+					retries: { to: [], running: [], rows: [] },
+					next: { 'contact:sam': 'check' },
+				},
+			],
+		} as never)
 		expect(
 			screen.getByRole('heading', { name: 'Delivery unconfirmed' })
 		).toBeTruthy()

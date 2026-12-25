@@ -59,6 +59,8 @@ const row = (
 	queued: [],
 	retries: { to: [], running: [], rows: [] },
 	needsAttention: false,
+	next: {},
+	standsFor: [id],
 	...more,
 })
 
@@ -282,6 +284,7 @@ describe('History rows', () => {
 				row('lost', { kind: 'failed', error: { kind: 'unconfirmed' } }, null, {
 					missed: [sam],
 					results: { 'contact:sam': { delivery: 'unconfirmed', items: null } },
+					next: { 'contact:sam': 'check' },
 					sources: [
 						{
 							name: 'lost.txt',
@@ -319,6 +322,7 @@ describe('History rows', () => {
 			recipients: [sam, ana] as Recipient[],
 			missed: [ana],
 			sendAgainTo: [ana],
+			next: { 'contact:ana': 'sendAgain' },
 			sources: [
 				{ name: 'two.txt', size: 1, source: { kind: 'path', path: 'two.txt' } },
 			] as HistoryEntry['sources'],
@@ -346,6 +350,12 @@ describe('History rows', () => {
 			missed: people.slice(1),
 			sendAgainTo: people.slice(1),
 			retries: { to: people.slice(1, 3), running: [], rows: [] },
+			next: {
+				'contact:ana': 'retryFailed',
+				'contact:leo': 'retryFailed',
+				'contact:kim': 'check',
+				'contact:noa': 'sendAgain',
+			},
 			sources: [
 				{ name: 'mix.txt', size: 1, source: { kind: 'path', path: 'mix.txt' } },
 			] as HistoryEntry['sources'],
@@ -442,6 +452,7 @@ describe('History rows', () => {
 			},
 			missed: [ana],
 			retries: { to: [], running: [], rows: [] },
+			next: { 'contact:ana': 'sendAgain' },
 		})
 		await showing([part], { resend } as never)
 		fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
@@ -454,9 +465,14 @@ describe('History rows', () => {
 	})
 
 	it("opens the send's row from an attempt's notification (#593)", async () => {
-		const sent = mixed({ retries: { to: [], running: [], rows: ['t2'] } })
+		// The core says which row an attempt's id leads to.
+		const sent = mixed({
+			retries: { to: [], running: [], rows: ['t2'] },
+			standsFor: ['mix', 't2'],
+		})
 		const attempt = row('t2', { kind: 'completed' }, null, {
 			results: { 'contact:ana': { delivery: 'delivered', items: null } },
+			standsFor: [],
 		})
 		await showing([attempt, sent], named as never, { row: 't2' })
 		const sheet = await screen.findByRole('dialog')

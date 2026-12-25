@@ -1,72 +1,40 @@
 import { describe, expect, it } from 'vitest'
 import type { Contact } from '@/core'
-import { devicesOfPerson, groupPeople, reachOf } from './people'
+import { groupPeople, onePerPerson } from './people'
 
-const contact = (id: string, extra: Partial<Contact> = {}) =>
-	({ id, kind: 'person', holds: false, devices: [], ...extra }) as Contact
-
-const shared = (id: string, holds = false) => ({
-	id,
-	name: id,
-	deviceKind: 'computer' as const,
-	holds,
-})
+const contact = (id: string, person = id, extra: Partial<Contact> = {}) =>
+	({ id, person, others: [], online: false, ...extra }) as Contact
 
 describe('people', () => {
-	it('treats contacts that share each other’s devices as one person', () => {
+	// Who is one person is the core's rule (`my_devices::people`).
+	it('groups contacts by the person the core says they belong to', () => {
+		const watch = { id: 'watch', name: 'Watch', deviceKind: 'phone' as const }
 		const people = groupPeople([
-			contact('phone', { devices: [shared('laptop')] }),
-			contact('laptop', { devices: [shared('phone')] }),
+			contact('phone', 'laptop', { others: [{ ...watch, holds: false }] }),
 			contact('other'),
+			contact('laptop', 'laptop', { others: [{ ...watch, holds: false }] }),
 		])
-		expect(people.map((p) => p.contacts.map((c) => c.id).sort())).toEqual([
-			['laptop', 'phone'],
-			['other'],
+		expect(people.map((p) => [p.key, p.contacts.map((c) => c.id)])).toEqual([
+			['other', ['other']],
+			['laptop', ['laptop', 'phone']],
 		])
-		expect(people[0]?.others).toEqual([])
+		expect(people[1]?.others.map((d) => d.id)).toEqual(['watch'])
 	})
 
-	it('takes no one’s word alone: only both listing each other is one person', () => {
-		// Mallory claims Sam's laptop; the laptop doesn't list it back.
-		const people = groupPeople([
-			contact('mallory', { devices: [shared('laptop')] }),
-			contact('laptop'),
-		])
-		expect(people.map((p) => p.contacts.map((c) => c.id))).toEqual([
-			['mallory'],
-			['laptop'],
-		])
-		// Nor is the paired laptop one of Mallory's unpaired devices.
-		expect(people[0]?.others).toEqual([])
-	})
-
-	it('sends to a person’s paired devices, but my own devices alone', () => {
-		const laptop = {
-			id: 'laptop',
-			name: 'L',
-			deviceKind: 'computer' as const,
-			holds: false,
-		}
+	it('lists a person once, addressed to a device that is online', () => {
 		const contacts = [
-			contact('phone', { devices: [laptop] }),
-			contact('laptop', { devices: [shared('phone')] }),
-			contact('mine', { kind: 'myDevice', devices: [laptop] }),
+			contact('phone', 'laptop'),
+			contact('mine'),
+			contact('laptop', 'laptop', { online: true }),
 		]
 		expect(
-			devicesOfPerson(contacts, 'laptop')
-				.map((c) => c.id)
-				.sort()
-		).toEqual(['laptop', 'phone'])
-		expect(devicesOfPerson(contacts, 'mine').map((c) => c.id)).toEqual(['mine'])
-	})
-
-	it('counts the devices a send may reach, not the ones only holding for them', () => {
-		const contacts = [
-			contact('phone', { devices: [shared('desk', true)] }),
-			contact('desk', { holds: true, devices: [shared('phone')] }),
-		]
-		expect(reachOf(contacts, 'phone')).toBe(1)
-		// Sent to the holding desk itself: it counts.
-		expect(reachOf(contacts, 'desk')).toBe(2)
+			onePerPerson(contacts).map(({ to, devices }) => [
+				to.id,
+				devices.map((d) => d.id),
+			])
+		).toEqual([
+			['laptop', ['phone', 'laptop']],
+			['mine', ['mine']],
+		])
 	})
 })

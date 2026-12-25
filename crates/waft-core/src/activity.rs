@@ -387,6 +387,8 @@ mod tests {
             peer_name: None,
             missed: Vec::new(),
             send_again_to: Vec::new(),
+            next: BTreeMap::new(),
+            stands_for: Vec::new(),
             unverified: false,
             held_root: None,
             already_here: false,

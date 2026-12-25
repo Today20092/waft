@@ -11,6 +11,7 @@ const contact = (id: string, more: Partial<Contact> = {}) =>
 		blocked: false,
 		favorite: false,
 		devices: [],
+		person: id,
 		...more,
 	}) as unknown as Contact
 const send = (
@@ -57,11 +58,9 @@ test('lists favourites, my devices, then who is online, without the blocked', ()
 })
 
 test("a person's devices are one row, found by any of their names", () => {
-	const shares = (id: string) =>
-		[{ id, name: id }] as unknown as Contact['devices']
 	const contacts = [
-		contact('Sara', { online: false, devices: shares('Sara’s laptop') }),
-		contact('Sara’s laptop', { devices: shares('Sara') }),
+		contact('Sara', { online: false }),
+		contact('Sara’s laptop', { person: 'Sara' }),
 	]
 	const found = show(contacts, [], { query: ' SARA ' })
 	expect(found.map((p) => p.to.id)).toEqual(['Sara’s laptop'])

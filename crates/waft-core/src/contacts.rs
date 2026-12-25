@@ -17,7 +17,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::faces::photo_hash;
 use crate::history::now_ms;
-use crate::my_devices::{MyDeviceRequest, SharedDevice};
+use crate::my_devices::{self, MyDeviceRequest, SharedDevice};
 use crate::net;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::Discoverability;
@@ -155,7 +155,7 @@ impl Redials {
 }
 
 /// A contact's device key (its iroh endpoint id).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct ContactId(pub String);
 
@@ -272,6 +272,41 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub said_photo: Option<String>,
+    /// The person this device belongs to: the same on each of their devices
+    /// paired here (`my_devices::people`). Its own id when it stands alone.
+    #[serde(default)]
+    pub person: ContactId,
+    /// The person's devices this one isn't paired with, as they shared them
+    /// (`my_devices::person_devices`).
+    #[serde(default)]
+    pub others: Vec<SharedDevice>,
+    /// The contacts a send to this one may go to, itself first
+    /// (`my_devices::person_reach`).
+    #[serde(default)]
+    pub reach: Vec<ContactId>,
+    /// "Hand to …" gives waiting sends to this one: the first of
+    /// `my_devices::my_holders`. One contact at most.
+    #[serde(default)]
+    pub hand_to: bool,
+}
+
+/// Says on each contact what the core counts for it (`person`, `others`,
+/// `reach`, `hand_to`), so no screen works it out again.
+fn derive(list: &mut [Contact]) {
+    let people = my_devices::people(list);
+    let hand_to = my_devices::my_holders(list).first().map(|c| c.id.clone());
+    let paired = |id: &ContactId| list.iter().any(|c| &c.id == id);
+    let facts: Vec<_> = (list.iter())
+        .map(|c| {
+            let mut others = my_devices::person_devices(list, c);
+            others.retain(|d| !paired(&d.id));
+            (others, my_devices::person_reach(list, c))
+        })
+        .collect();
+    for ((c, person), (others, reach)) in list.iter_mut().zip(people).zip(facts) {
+        c.hand_to = hand_to.as_ref() == Some(&c.id);
+        (c.person, c.others, c.reach) = (person, others, reach);
+    }
 }
 
 /// What a holder or sender can take, by its protocol level or, for v0.10.0
@@ -304,6 +339,10 @@ impl Contact {
     pub(crate) fn new(id: ContactId, name: &str, device_kind: DeviceKind) -> Self {
         let name = valid_name(name).unwrap_or_else(|_| "Device".into());
         Self {
+            person: id.clone(),
+            others: Vec::new(),
+            reach: vec![id.clone()],
+            hand_to: false,
             id,
             own_name: name.clone(),
             name,
@@ -401,6 +440,7 @@ impl Contacts {
             contact.online = false;
             contact.route = None;
         }
+        derive(&mut list);
         Self {
             storage,
             events,
@@ -721,6 +761,7 @@ impl Contacts {
         let mut list = lock(&self.list);
         let mut next = list.clone();
         edit(&mut next)?;
+        derive(&mut next);
         if next == *list {
             return Ok(());
         }
@@ -734,14 +775,16 @@ impl Contacts {
     }
 }
 
-/// Whether `new` differs from `old` only in presence, which isn't saved.
+/// Whether `new` differs from `old` only in presence, and in who takes
+/// hand-offs, which follows it: neither is saved.
 fn same_on_disk(old: &[Contact], new: &mut [Contact]) -> bool {
     old.len() == new.len()
         && old.iter().zip(new.iter_mut()).all(|(o, n)| {
             let online = std::mem::replace(&mut n.online, o.online);
             let route = std::mem::replace(&mut n.route, o.route);
+            let hand_to = std::mem::replace(&mut n.hand_to, o.hand_to);
             let same = o == n;
-            (n.online, n.route) = (online, route);
+            (n.online, n.route, n.hand_to) = (online, route, hand_to);
             same
         })
 }
@@ -1939,7 +1982,44 @@ mod tests {
             face_synced: false,
             face_waiting: false,
             said_photo: None,
+            person: ContactId(id.into()),
+            others: Vec::new(),
+            reach: vec![ContactId(id.into())],
+            hand_to: false,
         }
+    }
+
+    /// What the screens read of a person and of my holder, in place of
+    /// working it out from the list.
+    #[test]
+    fn each_contact_says_its_person_its_reach_and_who_takes_hand_offs() {
+        let shared = |id: &str, holds| SharedDevice {
+            id: ContactId(id.into()),
+            name: id.into(),
+            device_kind: DeviceKind::default(),
+            holds,
+            at_ms: 1,
+        };
+        let mut phone = contact("phone");
+        phone.devices = vec![shared("desk", true), shared("watch", false)];
+        let mut desk = contact("desk");
+        (desk.holds, desk.devices) = (true, vec![shared("phone", false)]);
+        let mut mine = contact("mine");
+        (mine.kind, mine.holds) = (ContactKind::MyDevice, true);
+        let mut list = vec![phone, desk, mine, contact("other")];
+        derive(&mut list);
+        let ids = |ids: &[ContactId]| -> Vec<String> { ids.iter().map(|c| c.0.clone()).collect() };
+        let people: Vec<ContactId> = list.iter().map(|c| c.person.clone()).collect();
+        assert_eq!(ids(&people), ["desk", "desk", "mine", "other"]);
+        // The desk only holds for them: a send to the phone reaches one device.
+        assert_eq!(ids(&list[0].reach), ["phone"]);
+        assert_eq!(ids(&list[1].reach), ["desk", "phone"]);
+        // Only a device I'm not paired with is one of their others.
+        let others: Vec<ContactId> = list[0].others.iter().map(|d| d.id.clone()).collect();
+        assert_eq!(ids(&others), ["watch"]);
+        assert_eq!(list[1].others, list[0].others);
+        let hand_to: Vec<bool> = list.iter().map(|c| c.hand_to).collect();
+        assert_eq!(hand_to, [false, false, true, false]);
     }
 
     #[test]

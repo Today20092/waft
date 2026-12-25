@@ -11,7 +11,6 @@ import type {
 } from '@/core'
 import type { t } from '@/i18n'
 import { percent } from '@/lib/format'
-import { devicesOfPerson, reachOf } from '@/lib/people'
 import { IS_MOBILE } from './platform'
 
 type Translate = typeof t
@@ -58,11 +57,8 @@ export function outboxRow(
 	const state = entry.state
 	const device = contacts.find((c) => c.id === entry.contact)
 	const name = device?.name ?? ''
-	const reach = reachOf(
-		contacts.filter((c) => !c.blocked),
-		entry.contact
-	)
-	const holder = myHolder(contacts)
+	const reach = device?.reach ?? []
+	const holder = contacts.find((c) => c.handTo)
 	const idle = idleDesktop(contacts)
 	const filesGone = state.kind === 'stale' && !!entry.filesGone
 	const row = {
@@ -83,7 +79,7 @@ export function outboxRow(
 			state.kind === 'queued' && device?.seals && idle?.id !== entry.contact
 				? idle
 				: undefined,
-		reach,
+		reach: reach.length,
 	}
 	const handing =
 		handOverStatus(entry, contacts, t) ?? heldStatus(entry, name, contacts, t)
@@ -104,26 +100,21 @@ export function outboxRow(
 	// Tried, or about to be: not waiting for them to come back.
 	if (
 		entry.wake === 'none' &&
-		devicesOfPerson(contacts, entry.contact).some((d) => d.online)
+		contacts.some((c) => c.online && reach.includes(c.id))
 	)
 		return { ...row, status: t('outboxScreen.retrying', { name }) }
 	return {
 		...row,
-		status: waitingStatus(entry.wake, name, reach, device?.deviceKind, t),
+		status: waitingStatus(
+			entry.wake,
+			name,
+			reach.length,
+			device?.deviceKind,
+			t
+		),
 		// With more devices it says it goes to the first online, no warning.
-		tone: entry.wake === 'noAnswer' && reach <= 1 ? 'warning' : 'muted',
+		tone: entry.wake === 'noAnswer' && reach.length <= 1 ? 'warning' : 'muted',
 	}
-}
-
-/**
- * My own desktop that holds sends and is online now, one on this network
- * first: where "Hand to …" sends go (ADR 0013, "take sends right away").
- */
-export function myHolder(contacts: Contact[] | undefined): Contact | undefined {
-	const mine = (contacts ?? []).filter(
-		(c) => c.kind === 'myDevice' && c.holds && c.online && !c.blocked
-	)
-	return mine.find((c) => c.route === 'local') ?? mine[0]
 }
 
 /**

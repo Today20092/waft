@@ -274,6 +274,44 @@ pub(crate) fn person_devices(contacts: &[Contact], to: &Contact) -> Vec<SharedDe
     merged
 }
 
+/// The person each of `contacts` is a device of, as the smallest id among
+/// that person's devices paired here. Two contacts that each list the other
+/// are one person (#347), and so are two with such a device between them,
+/// while one of them hasn't heard of the other yet. A blocked contact, and
+/// each of my own devices, stands alone.
+pub(crate) fn people(contacts: &[Contact]) -> Vec<ContactId> {
+    let lists = |c: &Contact, id: &ContactId| c.devices.iter().any(|d| &d.id == id);
+    let person = |c: &Contact| c.kind == ContactKind::Person && !c.blocked;
+    let one =
+        |a: &Contact, b: &Contact| person(a) && person(b) && lists(a, &b.id) && lists(b, &a.id);
+    let mut keys: Vec<ContactId> = contacts.iter().map(|c| c.id.clone()).collect();
+    // The smallest id spreads until everyone joined agrees on it.
+    loop {
+        let mut changed = false;
+        for (i, a) in contacts.iter().enumerate() {
+            for (j, b) in contacts.iter().enumerate() {
+                if keys[j].0 < keys[i].0 && one(a, b) {
+                    keys[i] = keys[j].clone();
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return keys;
+        }
+    }
+}
+
+/// My own devices that hold sends and are online now, those on the same
+/// network first: where "Hand to …" and "take sends right away" go.
+pub(crate) fn my_holders(contacts: &[Contact]) -> Vec<&Contact> {
+    let mut mine: Vec<&Contact> = (contacts.iter())
+        .filter(|c| c.kind == ContactKind::MyDevice && c.holds && c.online && !c.blocked)
+        .collect();
+    mine.sort_by_key(|c| c.route != Some(crate::transfer::Route::Local));
+    mine
+}
+
 /// The devices of `to`'s person that I'm paired with and haven't blocked,
 /// `to` first (#129, #309). Just `to` for my own devices, which are
 /// picked on purpose.
@@ -749,6 +787,62 @@ mod tests {
     }
 
     #[test]
+    fn contacts_that_list_each_other_are_one_person() {
+        let keys = |contacts: &[Contact]| -> Vec<String> {
+            people(contacts).into_iter().map(|c| c.0).collect()
+        };
+        let phone = person("phone", &[("laptop", 1, false)]);
+        let laptop = person("laptop", &[("phone", 1, false)]);
+        let all = [phone.clone(), laptop.clone(), person("other", &[])];
+        assert_eq!(keys(&all), ["laptop", "laptop", "other"]);
+
+        // Mallory claims Sam's laptop; the laptop doesn't list her back.
+        let mallory = person("mallory", &[("laptop", 1, false)]);
+        let claimed = [mallory, person("laptop", &[])];
+        assert_eq!(keys(&claimed), ["mallory", "laptop"]);
+
+        // A new tablet: the phone lists it, the laptop hasn't heard yet.
+        let tablet = person("tablet", &[("phone", 1, false)]);
+        let both = person("phone", &[("laptop", 1, false), ("tablet", 1, false)]);
+        let joining = [tablet, both, laptop.clone()];
+        assert_eq!(keys(&joining), ["laptop", "laptop", "laptop"]);
+
+        // A blocked device stands alone, and so does one of my own.
+        let mut blocked = laptop.clone();
+        blocked.blocked = true;
+        assert_eq!(keys(&[phone.clone(), blocked]), ["phone", "laptop"]);
+        let mut mine = laptop;
+        mine.kind = ContactKind::MyDevice;
+        assert_eq!(keys(&[phone, mine]), ["phone", "laptop"]);
+    }
+
+    #[test]
+    fn my_holders_are_online_and_mine_one_on_this_network_first() {
+        use crate::transfer::Route;
+        let holder = |id: &str, route| {
+            let mut c = person(id, &[]);
+            (c.kind, c.holds, c.online) = (ContactKind::MyDevice, true, true);
+            c.route = Some(route);
+            c
+        };
+        let mut off = holder("off", Route::Local);
+        off.online = false;
+        let mut idle = holder("idle", Route::Local);
+        idle.holds = false;
+        let mut blocked = holder("blocked", Route::Local);
+        blocked.blocked = true;
+        let mut theirs = holder("theirs", Route::Local);
+        theirs.kind = ContactKind::Person;
+        let far = holder("far", Route::Relay);
+        let near = holder("near", Route::Local);
+        let contacts = [off, idle, blocked, theirs, far, near];
+        let ids: Vec<&str> = (my_holders(&contacts).iter())
+            .map(|c| c.id.0.as_str())
+            .collect();
+        assert_eq!(ids, ["near", "far"]);
+    }
+
+    #[test]
     fn a_persons_devices_count_only_when_both_list_each_other() {
         // Phone and laptop list each other; the tablet I'm not paired with
         // is taken on their word.
@@ -794,6 +888,9 @@ mod tests {
         // The tablet isn't paired here; the holder holds, it isn't reached.
         assert_eq!(reach(&contacts, &phone), ["phone", "laptop"]);
         assert_eq!(reach(&contacts, &laptop), ["laptop", "phone"]);
+
+        // Sent to the holder itself: it counts.
+        assert_eq!(reach(&contacts, &contacts[2]), ["holder", "phone"]);
 
         // A blocked device is not reached.
         let mut blocked = contacts.clone();

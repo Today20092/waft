@@ -764,6 +764,14 @@ mod tests {
         // The offer and the pair request were answered.
         questions(|q| *q = Questions::default());
         settled(&core, &platform, 5).await;
+        // A send keeps what it sent: without it, nothing can be offered.
+        let again = vec![crate::SendItem {
+            name: "a.txt".into(),
+            size: 1,
+            files: None,
+            source: crate::ItemSource::Text { text: "a".into() },
+        }];
+        (core.inner.history).remember_sources(&TransferId("bad".into()), again);
         for event in [
             started("in", Direction::Receive),
             finished("in", TransferOutcome::Completed),
@@ -819,7 +827,7 @@ mod tests {
                     error: Some(error),
                     peer: None,
                     sending: true,
-                    action: Some(SendAction::SendAgain),
+                    action: Some(SendAction::RetryFailed),
                 },
             ],
         )
