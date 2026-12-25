@@ -177,6 +177,10 @@ unverified. In two 1 MiB browser tests we closed the receiver after the filename
 A fresh session fetched the whole file each time. After **Stop sharing**, a new receiver
 reported failure and downloaded nothing.
 
+Since #695 the web app opens relay connections without the dot that ends n0's host names, which
+Safari's certificate check refused. Playwright's WebKit makes a link with dotted names blocked.
+Safari on a real Mac still needs a retest, sending and receiving.
+
 **Paired retest on 2026-12-21 ([#631](https://github.com/Today20092/waft/issues/631)).**
 Used a separate Waft Dev debug install on the Galaxy S25 Ultra with notifications and
 local network access enabled. Both sides used `eea578e` plus the #707 fix in progress,

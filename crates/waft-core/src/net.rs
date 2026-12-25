@@ -335,7 +335,9 @@ pub(crate) async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr> {
     })
     .await;
     found.ok().flatten().ok_or_else(|| {
-        CoreError::network("this device can't be reached yet; check the internet connection")
+        CoreError::network(
+            "Waft couldn't reach its relay server; check your internet connection and any VPN, then try again",
+        )
     })
 }
 

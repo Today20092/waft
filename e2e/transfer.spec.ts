@@ -20,6 +20,10 @@ async function client(browser: Browser): Promise<Page> {
 		delete w.showSaveFilePicker
 		delete w.showDirectoryPicker
 	})
+	// As Safari does: it refuses the certificate of a host name ending in a dot (#695).
+	const dotted = /^(https|wss):\/\/[^/]+\.(:\d+)?\//
+	await context.route(dotted, (route) => route.abort())
+	await context.routeWebSocket(dotted, (socket) => socket.close())
 	await watchMoves(context)
 	const page = await context.newPage()
 	await page.goto('/contacts')

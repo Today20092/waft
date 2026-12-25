@@ -413,7 +413,7 @@ export function SendPage() {
 	const linkError = linkFailure && (
 		<StatusNotice
 			tone="error"
-			title={t('sendScreen.failed')}
+			title={t('sendScreen.linkFailed')}
 			action={
 				<ReportThis
 					what="send"

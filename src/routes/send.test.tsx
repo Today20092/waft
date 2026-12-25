@@ -1329,10 +1329,14 @@ describe('a link share', () => {
 			link: null,
 			outcome: {
 				kind: 'failed',
-				error: { kind: 'other', message: 'No relay' },
-			} as unknown as TransferStatus['outcome'],
+				error: { kind: 'network', reason: 'no relay; try again' },
+			},
 		})
 		expect(screen.queryByText('Making your link…')).toBeNull()
+		expect(screen.getByText("Couldn't make a link")).toBeTruthy()
+		expect(
+			screen.getByText('Network problem: no relay; try again')
+		).toBeTruthy()
 		fireEvent.click(screen.getByRole('button', { name: 'Create new link' }))
 		await act(async () => {})
 		expect(sent()).toBe(2)
