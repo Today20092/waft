@@ -1,6 +1,6 @@
-import { LinkIcon, QrCodeIcon, WifiHighIcon } from '@phosphor-icons/react'
-import { motion } from 'motion/react'
+import { ShareNetworkIcon } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import QRCode from 'react-qr-code'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -21,25 +21,25 @@ import {
 	useNearbyUnavailable,
 	usePairWaiting,
 } from '@/core'
+import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import { deviceLabel, nearbyAppName, toFace } from '@/lib/format'
 import { inviteKind } from '@/lib/invite'
-import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
+import { IS_ANDROID, IS_NEARBY_CAPABLE } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { ContactFace } from './ContactFace'
 import { ContactList } from './ContactList'
 import { CopyButton } from './CopyButton'
 import { InviteField } from './InviteField'
-import { NearbyFallback } from './NearbyFallback'
+import { OfflineNetworkSheet } from './OfflineNetworkSheet'
 import { VerificationSheet } from './PairRequestSheet'
-import { Segmented } from './Segmented'
-import { ShareLink } from './ShareLink'
 import { StatusNotice } from './StatusNotice'
 import { Waiting } from './Waiting'
 
-type Tab = 'qr' | 'nearby' | 'link'
-
-/** Add a contact (My QR / Nearby / Link) or, with `mine`, add one of my own devices. */
+/**
+ * Add a contact or, with `mine`, one of my own devices. One screen, top to
+ * bottom: take their code (scan or type), show mine, pick someone nearby.
+ */
 export function AddContactSheet({
 	open,
 	onOpenChange,
@@ -50,7 +50,6 @@ export function AddContactSheet({
 	mine?: boolean
 }) {
 	const { t } = useTranslation()
-	const [tab, setTab] = useState<Tab>('qr')
 	const [added, setAdded] = useState<string | null>(null)
 	const known = useRef<Set<string> | null>(null)
 	// Devices that paired here while the sheet is open, from either side.
@@ -68,8 +67,6 @@ export function AddContactSheet({
 	const inviteRequest = useRef(0)
 	// Why the last invite failed (a browser waits for its relay and can time out); null while one is on its way.
 	const [inviteError, setInviteError] = useState<string | null>(null)
-	// Set when a fallback button opened a tab, so its focus doesn't vanish.
-	const [focusTab, setFocusTab] = useState(false)
 
 	const makeInvite = useCallback(() => {
 		const request = ++inviteRequest.current
@@ -96,7 +93,7 @@ export function AddContactSheet({
 			setPaired(new Set())
 			return
 		}
-		// The invite link is the QR code; its short code is for typing in person.
+		// One invite is the QR code, the link and the code to say.
 		makeInvite()
 	}, [open, makeInvite])
 
@@ -130,74 +127,13 @@ export function AddContactSheet({
 
 	const addedDevice = devices.find((d) => d.id === added)
 
-	// Shared by the code and link fields: a link carries its own address, a code is looked up.
+	// A link carries its own address, a code is looked up.
 	const pairWith = async (entered: string) => {
 		const contact = await (inviteKind(entered) === 'link'
 			? client.pairByLink(entered)
 			: client.pairByCode(entered))
 		pairedWith(contact.id)
 	}
-
-	const qr = (
-		<>
-			{invite ? (
-				<>
-					<ShareLink
-						url={invite.url}
-						note={t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
-					/>
-					{/* No code where it can't be found: a browser has no local network. */}
-					{invite.code && (
-						<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
-							<div className="flex items-center justify-between gap-3">
-								<div className="min-w-0">
-									<p className="text-muted-foreground text-xs">
-										{t('contacts.add.codeTitle')}
-									</p>
-									<p className="break-words font-mono text-xl" translate="no">
-										{invite.code}
-									</p>
-								</div>
-								<CopyButton
-									text={invite.code}
-									label={t('contacts.add.copyCode')}
-								/>
-							</div>
-							<p className="text-muted-foreground text-xs">
-								{t('contacts.add.codeNote')}
-							</p>
-						</section>
-					)}
-				</>
-			) : inviteError ? (
-				<StatusNotice
-					tone="warning"
-					title={t('contacts.add.noCode')}
-					action={
-						<Button size="sm" variant="outline" onClick={makeInvite}>
-							{t('contacts.add.retryCode')}
-						</Button>
-					}
-				>
-					{inviteError}
-				</StatusNotice>
-			) : (
-				// As tall as the code that replaces it, so the sheet opens at its size.
-				<div
-					className={cn(
-						'flex flex-col justify-center',
-						IS_NEARBY_CAPABLE ? 'min-h-108' : 'min-h-76'
-					)}
-				>
-					<Waiting title={t('contacts.add.makingCode')} />
-				</div>
-			)}
-			<InviteField
-				onPair={pairWith}
-				exclude={invite ? [invite.code, invite.url] : []}
-			/>
-		</>
-	)
 
 	return (
 		<Drawer open={open} onOpenChange={onOpenChange}>
@@ -216,48 +152,43 @@ export function AddContactSheet({
 						<div className="flex justify-center py-2">
 							<ContactFace contact={toFace(addedDevice)} size={80} />
 						</div>
-					) : mine ? (
-						qr
 					) : (
 						<>
-							<AddTabs
-								tab={tab}
-								focusSelected={focusTab}
-								onChange={(next) => {
-									setTab(next)
-									setFocusTab(false)
-								}}
+							<InviteField
+								onPair={pairWith}
+								exclude={invite ? [invite.code, invite.url] : []}
 							/>
-							{/* Each tab's content rises in, so it visibly belongs to the tab just picked. */}
-							<motion.div
-								key={tab}
-								initial={{ opacity: 0, y: 8 }}
-								animate={{ opacity: 1, y: 0 }}
-								// One height for every tab, so the tabs stay under the finger.
-								className={cn(
-									'flex flex-col gap-4',
-									IS_NEARBY_CAPABLE ? 'min-h-134' : 'min-h-101'
-								)}
-							>
-								{tab === 'qr' && qr}
-								{tab === 'nearby' && (
-									<NearbyTab
-										onSent={() => onOpenChange(false)}
-										onFallback={(next) => {
-											setTab(next)
-											setFocusTab(true)
-										}}
-									/>
-								)}
-								{tab === 'link' && (
-									<LinkTab
-										invite={invite}
-										error={inviteError}
-										retry={makeInvite}
-										onSent={() => onOpenChange(false)}
-									/>
-								)}
-							</motion.div>
+							<p className="flex items-center gap-3 text-muted-foreground text-xs before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+								{t(mine ? 'contacts.add.orShowDevice' : 'contacts.add.orShow')}
+							</p>
+							{invite ? (
+								<MyCode invite={invite} mine={mine} />
+							) : inviteError ? (
+								<StatusNotice
+									tone="warning"
+									title={t('contacts.add.noCode')}
+									action={
+										<Button size="sm" variant="outline" onClick={makeInvite}>
+											{t('contacts.add.retryCode')}
+										</Button>
+									}
+								>
+									{inviteError}
+								</StatusNotice>
+							) : (
+								// As tall as the code that replaces it, so the sheet opens at its size.
+								<div
+									className={cn(
+										'flex flex-col justify-center',
+										IS_NEARBY_CAPABLE ? 'min-h-92' : 'min-h-70'
+									)}
+								>
+									<Waiting title={t('contacts.add.makingCode')} />
+								</div>
+							)}
+							{!mine && IS_NEARBY_CAPABLE && (
+								<Nearby onSent={() => onOpenChange(false)} />
+							)}
 						</>
 					)}
 				</DrawerPanel>
@@ -273,161 +204,98 @@ export function AddContactSheet({
 	)
 }
 
-function AddTabs({
-	tab,
-	focusSelected,
-	onChange,
-}: {
-	tab: Tab
-	/** The tab was chosen from a button that is gone now: put focus on it. */
-	focusSelected: boolean
-	onChange: (t: Tab) => void
-}) {
+/** This device's invite: a QR code to scan, a code to say, a link to send. */
+function MyCode({ invite, mine }: { invite: InviteLink; mine: boolean }) {
 	const { t } = useTranslation()
-	const tabs = {
-		qr: [t('contacts.add.tabQr'), QrCodeIcon],
-		nearby: [t('contacts.add.tabNearby'), WifiHighIcon],
-		link: [t('contacts.add.tabLink'), LinkIcon],
-	} as const
+	const share = useShare()
+	// 417-apple-river-stone, always on two lines: the box keeps its height
+	// whatever the words are.
+	const [number, first, ...rest] = invite.code.split('-')
 	return (
-		<Segmented
-			value={tab}
-			options={['qr', 'nearby', 'link'] as const}
-			label={(k) => tabs[k][0]}
-			icon={(k) => tabs[k][1]}
-			focusSelected={focusSelected}
-			onChange={onChange}
-		/>
-	)
-}
-
-/** One-time 10-minute invite links; both sides confirm before pairing. */
-function LinkTab({
-	invite,
-	error,
-	retry,
-	onSent,
-}: {
-	invite: InviteLink | null
-	error: string | null
-	retry: () => void
-	onSent: () => void
-}) {
-	const { t } = useTranslation()
-	// A second invite would invalidate the spoken code on the QR tab.
-	const [revealed, setRevealed] = useState(false)
-	const link = revealed && invite?.url
-	const client = useClient()
-
-	// Throws to InviteField, which shows why under the field.
-	const accept = async (entered: string) => {
-		await (inviteKind(entered) === 'link'
-			? client.pairByLink(entered)
-			: client.pairByCode(entered))
-		toastManager.add({ title: t('contacts.add.linkSent'), type: 'success' })
-		onSent()
-	}
-
-	return (
-		<>
-			{link ? (
-				<ShareLink
-					url={link}
-					note={t('contacts.add.linkNote')}
-					expiresAtMs={invite?.expiresAtMs}
-				/>
-			) : error ? (
-				<StatusNotice
-					tone="warning"
-					title={t('contacts.failed')}
-					action={
-						<Button
-							onClick={() => {
-								setRevealed(true)
-								retry()
-							}}
-						>
-							{t('contacts.add.retryCode')}
-						</Button>
-					}
-				>
-					{error}
-				</StatusNotice>
-			) : (
-				<Button
-					className="rounded-full"
-					disabled={!invite}
-					onClick={() => setRevealed(true)}
-				>
-					{t('contacts.add.createLink')}
-				</Button>
+		<section className="flex flex-col items-center gap-3">
+			<div className="rounded-2xl border bg-white p-2">
+				<QRCode value={invite.url} size={148} />
+			</div>
+			<p className="text-center text-muted-foreground text-xs">
+				{t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
+			</p>
+			{/* No code where it can't be found: a browser has no local network. */}
+			{invite.code && (
+				<div className="w-full rounded-3xl bg-muted/60 px-4 py-3 text-center">
+					<p className="text-muted-foreground text-xs">
+						{t(
+							mine ? 'contacts.add.codeTitleDevice' : 'contacts.add.codeTitle'
+						)}
+					</p>
+					<p className="whitespace-nowrap font-semibold text-xl" translate="no">
+						<span className="block">
+							{number} {first}
+						</span>
+						<span className="block">{rest.join(' ')}</span>
+					</p>
+				</div>
 			)}
-			<InviteField onPair={accept} exclude={link ? [link] : []} />
-		</>
+			<div className={cn('grid w-full gap-2', invite.code && 'grid-cols-2')}>
+				{invite.code && (
+					<CopyButton
+						size="lg"
+						className="rounded-full"
+						text={invite.code}
+						label={t('contacts.add.copyCode')}
+					/>
+				)}
+				{share ? (
+					<Button
+						size="lg"
+						variant="outline"
+						className="rounded-full"
+						// A closed share sheet rejects; nothing to tell anyone.
+						onClick={() => void share(invite.url).catch(() => {})}
+					>
+						<ShareNetworkIcon aria-hidden />
+						{t('contacts.add.sendLink')}
+					</Button>
+				) : (
+					<CopyButton
+						size="lg"
+						className="rounded-full"
+						text={invite.url}
+						label={t('contacts.add.copyLink')}
+					/>
+				)}
+			</div>
+			<p className="text-center text-muted-foreground text-xs">
+				{t(invite.code ? 'contacts.add.codeNote' : 'contacts.add.linkNote')}
+			</p>
+		</section>
 	)
 }
 
-/** How long to look before offering another way to pair. */
+/** How long to look before saying no one was found. */
 const FIRST_SCAN_MS = 10_000
 
-function NearbyTab({
-	onSent,
-	onFallback,
-}: {
-	onSent: () => void
-	onFallback: (tab: Tab) => void
-}) {
+/** People on this network, each one tap away. */
+function Nearby({ onSent }: { onSent: () => void }) {
 	const { t } = useTranslation()
 	const client = useClient()
 	const devices = useNearby().data ?? []
-	const unavailableReason = useNearbyUnavailable()?.reason ?? null
+	const unavailable = useNearbyUnavailable()?.reason ?? null
 	const [pending, setPending] = useState<{ id: string; name: string } | null>(
 		null
 	)
 	const [hidden, setHidden] = useState(false)
 	const [waiting, clearWaiting] = usePairWaiting()
 	const [scanned, setScanned] = useState(false)
+	const [offline, setOffline] = useState(false)
 	// Set once you've confirmed the code; it stays up while they decide.
 	const code =
 		pending && waiting?.deviceId === pending.id ? waiting.code : undefined
 
-	// Hold the empty state through the first scan so it doesn't flash.
+	// Hold "looking" through the first scan so "no one found" doesn't flash.
 	useEffect(() => {
 		const id = setTimeout(() => setScanned(true), FIRST_SCAN_MS)
 		return () => clearTimeout(id)
 	}, [])
-
-	if (!IS_NEARBY_CAPABLE || unavailableReason || devices.length === 0) {
-		const blocked = !IS_NEARBY_CAPABLE
-			? t('contacts.add.nearbyNotSupported')
-			: unavailableReason
-				? t('contacts.add.nearbyBlocked')
-				: undefined
-		if (!blocked && !scanned)
-			return <Waiting title={t('contacts.add.nearbyScanning')} />
-		const withCode = {
-			label: t('contacts.add.pairWithCode'),
-			onClick: () => onFallback('qr'),
-		}
-		const withLink = {
-			label: t('contacts.add.shareInvite'),
-			onClick: () => onFallback('link'),
-		}
-		return (
-			<NearbyFallback
-				blocked={blocked}
-				details={
-					IS_NEARBY_CAPABLE
-						? unavailableReason
-						: t('contacts.add.nearbyBrowserDetails')
-				}
-				scanning={!blocked}
-				// Phones show a code to the person beside them; desktops share a link.
-				primary={IS_MOBILE ? withCode : withLink}
-				secondary={IS_MOBILE ? withLink : withCode}
-			/>
-		)
-	}
 
 	const add = async (endpointId: string, name: string) => {
 		clearWaiting()
@@ -447,49 +315,83 @@ function NearbyTab({
 	}
 
 	return (
-		<>
-			<VerificationSheet
-				target={code && !hidden ? pending : null}
-				code={code}
-				onClose={() => setHidden(true)}
-			/>
-			<ContactList
-				rows={devices.map((d) => {
-					const name = d.name || `${d.id.slice(0, 8)}…`
-					// Other apps take sends but can't be paired: no Add.
-					const app = nearbyAppName(d)
-					if (app)
-						return {
-							contact: { name },
-							status: t('contacts.add.localSendNote'),
-							badge: app,
-						}
-					return {
-						contact: {
-							name,
-							seed: d.id,
-							device: deviceLabel(d.deviceKind),
-						},
-						status: t('contacts.add.onThisNetwork'),
-						trailing: (
+		<section className="flex flex-col gap-2">
+			<h3 className="font-medium text-sm">{t('contacts.add.nearby')}</h3>
+			{unavailable || devices.length === 0 ? (
+				<>
+					<p className="text-muted-foreground text-sm" role="status">
+						{unavailable ? (
+							// The engine's own reason, kept for support.
+							<span title={unavailable}>{t('contacts.add.nearbyBlocked')}</span>
+						) : scanned ? (
+							t('contacts.add.nearbyEmpty')
+						) : (
+							t('contacts.add.nearbyScanning')
+						)}
+					</p>
+					{/* No shared Wi-Fi at all: an Android phone can make one. */}
+					{IS_ANDROID && (unavailable || scanned) && (
+						<>
 							<Button
-								size="sm"
+								variant="ghost"
 								className="rounded-full"
-								disabled={pending != null}
-								onClick={(e) => {
-									e.stopPropagation()
-									void add(d.id, name)
-								}}
+								onClick={() => setOffline(true)}
 							>
-								{t('contacts.add.add')}
+								{t('offline.open')}
 							</Button>
-						),
-					}
-				})}
-			/>
-			<p className="text-muted-foreground text-xs">
-				{t('contacts.add.nearbyNote')}
-			</p>
-		</>
+							<OfflineNetworkSheet
+								open={offline}
+								onClose={() => setOffline(false)}
+							/>
+						</>
+					)}
+				</>
+			) : (
+				<>
+					<VerificationSheet
+						target={code && !hidden ? pending : null}
+						code={code}
+						onClose={() => setHidden(true)}
+					/>
+					<ContactList
+						rows={devices.map((d) => {
+							const name = d.name || `${d.id.slice(0, 8)}…`
+							// Other apps take sends but can't be paired: no Add.
+							const app = nearbyAppName(d)
+							if (app)
+								return {
+									contact: { name },
+									status: t('contacts.add.localSendNote'),
+									badge: app,
+								}
+							return {
+								contact: {
+									name,
+									seed: d.id,
+									device: deviceLabel(d.deviceKind),
+								},
+								status: t('contacts.add.onThisNetwork'),
+								trailing: (
+									<Button
+										size="sm"
+										className="rounded-full"
+										disabled={pending != null}
+										onClick={(e) => {
+											e.stopPropagation()
+											void add(d.id, name)
+										}}
+									>
+										{t('contacts.add.add')}
+									</Button>
+								),
+							}
+						})}
+					/>
+					<p className="text-muted-foreground text-xs">
+						{t('contacts.add.nearbyNote')}
+					</p>
+				</>
+			)}
+		</section>
 	)
 }

@@ -17,7 +17,10 @@ export function CopyButton({
 }: {
 	text: string
 	label?: string
-} & Pick<ComponentProps<typeof Button>, 'size' | 'variant' | 'disabled'>) {
+} & Pick<
+	ComponentProps<typeof Button>,
+	'size' | 'variant' | 'disabled' | 'className'
+>) {
 	const { t } = useTranslation()
 	const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
 	useEffect(() => {

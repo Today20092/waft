@@ -23,10 +23,13 @@ export function ScanSheet({
 	open,
 	onClose,
 	onScan,
+	onType,
 	exclude,
 }: {
 	open: boolean
 	onClose: () => void
+	/** They would rather type the code. */
+	onType: () => void
 	/** A pairing link, ready to pair with. */
 	onScan: (link: string) => void
 	/** This device's own code and link. */
@@ -53,7 +56,7 @@ export function ScanSheet({
 					)}
 				</DrawerPanel>
 				<DrawerFooter className="*:rounded-full">
-					<Button size="lg" variant="secondary" onClick={onClose}>
+					<Button size="lg" variant="secondary" onClick={onType}>
 						{t('contacts.scan.enterInstead')}
 					</Button>
 				</DrawerFooter>

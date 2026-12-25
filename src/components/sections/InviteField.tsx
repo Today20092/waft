@@ -18,9 +18,10 @@ type Note = { tone: 'muted' | 'error'; text: string; detail?: string }
 
 /**
  * Where a pairing code or invite link goes in. Shapes a code as it's typed
- * (417-apple-river-stone), offers Paste (and on phones the camera) while empty, fills in a copied code or link
+ * (417-apple-river-stone), offers Paste while empty, fills in a copied code or link
  * when it shows or the app comes back, and says what's happening while it
- * pairs and what to do if it fails, right under the field.
+ * pairs and what to do if it fails, right under the field. A phone starts
+ * with one button, Scan their code; the field shows once they'd rather type.
  */
 export function InviteField({
 	onPair,
@@ -38,6 +39,7 @@ export function InviteField({
 	const [slow, setSlow] = useState(false)
 	const [note, setNote] = useState<Note | null>(null)
 	const [scanning, setScanning] = useState(false)
+	const [typing, setTyping] = useState(false)
 	// The listeners below outlive renders; they read the latest through refs.
 	const state = useRef({ value, busy, exclude })
 	state.current = { value, busy, exclude }
@@ -104,76 +106,94 @@ export function InviteField({
 
 	const kind = inviteKind(value)
 	const typingCode = !!value && !value.includes('://') && !value.includes('#')
+	const scanFirst = CAN_SCAN && !typing && !value && !busy
 
 	return (
 		<div className="flex flex-col gap-2">
-			<form
-				className="flex gap-2"
-				onSubmit={(e) => {
-					e.preventDefault()
-					void pair(value)
-				}}
-			>
-				<Input
-					className={cn('rounded-full', typingCode && 'font-mono')}
-					value={value}
-					readOnly={busy}
-					onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-						setValue(formatInvite(e.target.value))
-						if (note?.tone === 'error') setNote(null)
+			{scanFirst ? (
+				<Button
+					size="lg"
+					className="rounded-full"
+					onClick={() => setScanning(true)}
+				>
+					<ScanIcon aria-hidden />
+					{t('contacts.scan.title')}
+				</Button>
+			) : (
+				<form
+					className="flex gap-2"
+					onSubmit={(e) => {
+						e.preventDefault()
+						void pair(value)
 					}}
-					placeholder={t('contacts.add.pastePlaceholder')}
-					aria-label={t('contacts.add.pastePlaceholder')}
-					aria-describedby={note || busy ? noteId : undefined}
-					aria-invalid={note?.tone === 'error' || undefined}
-					autoCapitalize="none"
-					autoCorrect="off"
-					autoComplete="off"
-					spellCheck={false}
-					enterKeyHint="go"
-					translate="no"
-				/>
-				{/* Empty: Paste is the likely next step. Filled: Add sends it. */}
-				{value || busy ? (
-					<Button
-						type="submit"
-						className="min-w-24 rounded-full"
-						// The line below says what it's doing; the button keeps its size.
-						loading={busy}
-						disabled={!kind}
-					>
-						{t('contacts.add.join')}
-					</Button>
-				) : (
-					<>
-						{CAN_SCAN && (
+				>
+					<Input
+						className={cn('rounded-full', typingCode && 'font-mono')}
+						value={value}
+						readOnly={busy}
+						onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+							setValue(formatInvite(e.target.value))
+							if (note?.tone === 'error') setNote(null)
+						}}
+						placeholder={t('contacts.add.pastePlaceholder')}
+						aria-label={t('contacts.add.pastePlaceholder')}
+						aria-describedby={note || busy ? noteId : undefined}
+						aria-invalid={note?.tone === 'error' || undefined}
+						autoCapitalize="none"
+						autoCorrect="off"
+						autoComplete="off"
+						spellCheck={false}
+						enterKeyHint="go"
+						// They chose to type: the keyboard comes up without another tap.
+						autoFocus={typing && !value}
+						translate="no"
+					/>
+					{/* Empty: Paste is the likely next step. Filled: Add sends it. */}
+					{value || busy ? (
+						<Button
+							type="submit"
+							className="min-w-24 rounded-full"
+							// The line below says what it's doing; the button keeps its size.
+							loading={busy}
+							disabled={!kind}
+						>
+							{t('contacts.add.join')}
+						</Button>
+					) : (
+						<>
+							{CAN_SCAN && (
+								<Button
+									type="button"
+									variant="outline"
+									size="icon"
+									className="rounded-full"
+									aria-label={t('contacts.scan.title')}
+									onClick={() => setScanning(true)}
+								>
+									<ScanIcon />
+								</Button>
+							)}
 							<Button
 								type="button"
 								variant="outline"
-								size="icon"
-								className="rounded-full"
-								aria-label={t('contacts.scan.title')}
-								onClick={() => setScanning(true)}
+								className={cn('rounded-full', !CAN_SCAN && 'min-w-24')}
+								onClick={() => void paste()}
 							>
-								<ScanIcon />
+								<ClipboardTextIcon />
+								{t('contacts.add.paste')}
 							</Button>
-						)}
-						<Button
-							type="button"
-							variant="outline"
-							className={cn('rounded-full', !CAN_SCAN && 'min-w-24')}
-							onClick={() => void paste()}
-						>
-							<ClipboardTextIcon />
-							{t('contacts.add.paste')}
-						</Button>
-					</>
-				)}
-			</form>
+						</>
+					)}
+				</form>
+			)}
 			{CAN_SCAN && (
 				<ScanSheet
 					open={scanning}
 					onClose={() => setScanning(false)}
+					onType={() => {
+						setScanning(false)
+						setTyping(true)
+					}}
 					onScan={(link) => {
 						setScanning(false)
 						setValue(link)
@@ -182,7 +202,11 @@ export function InviteField({
 					exclude={exclude}
 				/>
 			)}
-			<div id={noteId} aria-live="polite" className="min-h-10 px-3 text-sm">
+			<div
+				id={noteId}
+				aria-live="polite"
+				className={cn('px-3 text-sm', !scanFirst && 'min-h-10')}
+			>
 				<AnimatePresence mode="wait" initial={false}>
 					{busy ? (
 						<motion.div
