@@ -809,7 +809,13 @@ internal object NetworkWatch {
       .build()
     cm.registerNetworkCallback(wifi, object : ConnectivityManager.NetworkCallback() {
       override fun onLost(network: Network) = changed()
-      override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = changed()
+      override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+        // Set the route before iroh observes the new interface.
+        handler.post {
+          if (open) selectWifi()
+          changed()
+        }
+      }
       override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
         if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
           caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) {
