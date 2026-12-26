@@ -329,7 +329,7 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     let to = Recipient::Contact { id: b.device.id() };
     let item = a.device.file("photo.jpg", b"a photo");
     let sent = a.device.core.send_one(vec![item], to).await.unwrap();
-    let offer = b.device.offered().await;
+    let offer = b.offer_from(&mut a, &sent).await;
     assert_eq!(offer.from, a.device.id());
     assert!(a.radio.hosts());
     b.device.core.respond_to_offer(&offer.id, true).unwrap();
@@ -337,6 +337,12 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     assert_eq!(b.device.downloaded("photo.jpg"), b"a photo");
     a.back_to_normal().await;
     b.back_to_normal().await;
+
+    a.device.core.network_changed().await;
+    assert!(
+        a.hears(&b),
+        "a Wi-Fi change must not hide a Bluetooth Contact"
+    );
 
     // A new hint, as after a quarter of an hour, and they still know each other.
     let before = b.radio.hint();

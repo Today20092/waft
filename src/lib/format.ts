@@ -84,7 +84,7 @@ export function olderVersion(contact: Contact): string | undefined {
 }
 
 /** Whether a send reaches it now: over a network, or through Bluetooth. */
-export const isReachable = (c: Contact) => c.online || c.overBluetooth
+export const isReachable = (c: Contact) => c.online || c.overBluetooth === true
 
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {

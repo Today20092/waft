@@ -283,12 +283,14 @@ impl Inner {
             // A Wi-Fi change invalidates LAN sightings, not Bluetooth ones.
             // The joining phone must still know the sender when its offer arrives.
             let mut heard = lock(&self.nearby.bluetooth);
-            if value != Discoverability::Everyone {
-                heard.clear();
+            match value {
+                Discoverability::Everyone => {}
+                Discoverability::ContactsOnly => heard.retain(|_, (device, ..)| device.is_none()),
+                Discoverability::Off => heard.clear(),
             }
             self.nearby.edit(|devices| {
                 devices.clear();
-                devices.extend(heard.values().map(|(device, ..)| device.clone()));
+                devices.extend(heard.values().filter_map(|(device, ..)| device.clone()));
             });
             drop(heard);
             lock(&self.nearby.asked).clear();
