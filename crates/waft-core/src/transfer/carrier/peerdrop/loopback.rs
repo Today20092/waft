@@ -162,6 +162,9 @@ async fn backgrounded_fetch_resumes_the_same_delivery() {
     let offer = Offer {
         ticket: v2::link::expose(&link),
     };
+    // Hold the next write partway through. Just seeing a part on disk
+    // leaves time for the fetch to finish before the app backgrounds.
+    stop_writes_after(&waft, 8_000_000, true);
     let id = waft
         .core
         .receive(
@@ -173,7 +176,7 @@ async fn backgrounded_fetch_resumes_the_same_delivery() {
         .await
         .unwrap();
     let part = waft.downloads_dir().join("big.bin.part");
-    waft.until(|_| part.metadata().is_ok_and(|meta| meta.len() > 0))
+    waft.until(|_| waft.platform.sink_stop.lock().unwrap().is_none())
         .await;
     waft.core.set_backgrounded(true);
     waft.until(|_| !app.host.shared.lock().unwrap().is_empty())
