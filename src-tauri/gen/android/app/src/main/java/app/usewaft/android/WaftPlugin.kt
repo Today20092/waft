@@ -684,11 +684,7 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
     invoke.resolve()
   }
 
-  private val hotspotAlias get() = when {
-    Build.VERSION.SDK_INT >= 37 -> "offlineWifi"
-    Build.VERSION.SDK_INT >= 33 -> "nearbyWifi"
-    else -> "location"
-  }
+  private val hotspotAlias = offlineWifiPermission(Build.VERSION.SDK_INT)
 
   /** Starts the offline network ([OfflineHotspot]); resolves its name, password and security. */
   @Command
@@ -835,6 +831,12 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
      */
     val io: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newFixedThreadPool(4)
   }
+}
+
+internal fun offlineWifiPermission(api: Int) = when {
+  api >= 37 -> "offlineWifi"
+  api >= 33 -> "nearbyWifi"
+  else -> "location"
 }
 
 /** A VPN or an administrator can forbid selecting another network. */
