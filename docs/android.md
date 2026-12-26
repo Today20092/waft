@@ -165,7 +165,11 @@ The sender waits for an address on its new interface before it hands over the co
 - After pairing on a shared network, we removed that network and used Contacts only. Each phone saw the other as reachable over Bluetooth. An unpaired third phone saw neither. A photo arrived intact. Two overlapping sends, a JPEG and a 64 MiB file, completed on separate Wi-Fi Direct groups. Both hashes matched. Two sends started back to back also completed with matching hashes.
 - Closing the receiver from Recents during a file offer released its Wi-Fi request while the process stayed alive. The sender took down the network after its connection timed out. We reopened the receiver and sent photos both ways.
 
-An Android 17 emulator and an Android 15 emulator also sent the JPEG both ways over Bluetooth discovery and temporary Wi-Fi with no saved networks or mobile data. Both copies matched. Android 17 initially hosted the group but blocked the file offer. Asking explicitly for local network access along with Wi-Fi permission fixed that failure.
+We repeated the test through the screens on unpaired Android 15 and 17 emulators, with mobile data off and no saved networks.
+
+- Both phones shared the JPEG into Waft from Android and picked the other phone, marked **Unpaired**, on Send. One Android Wi-Fi prompt needed **Try again**. Both files matched.
+- Android 17 hosted the Wi-Fi group but initially blocked the offer. Requesting local network access with Wi-Fi permission fixed that failure. Revoking and granting Bluetooth permission again on both phones restarted discovery without an app restart.
+- We picked the 500,236,472-byte video in Files on Android 17, accepted it on Android 15, then picked that saved copy and sent it back. Both downloads had the same SHA-256 as the original. After each send both phones left Wi-Fi, had no saved networks and had empty Outboxes. The QR sheet could not read the temporary network’s credentials.
 
 An Android 9 emulator reported Bluetooth discovery as unsupported and could still start and stop its QR hotspot through the native commands. Its bundled WebView could not render the app. On an Android 10 emulator without Bluetooth LE, using WebView 124, Settings disabled the switch and explained the hardware requirement.
 
