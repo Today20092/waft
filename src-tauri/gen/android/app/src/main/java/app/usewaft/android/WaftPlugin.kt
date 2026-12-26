@@ -120,6 +120,12 @@ class PermissionArgs {
     Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "localNetwork"),
     // Hosting the offline network: Android 13+ asks for nearby Wi-Fi devices, older ones for location.
     Permission(strings = ["android.permission.NEARBY_WIFI_DEVICES"], alias = "nearbyWifi"),
+    // Android 17 may approve the second permission without another dialog,
+    // but local sockets still fail until the app asks for it explicitly.
+    Permission(
+      strings = ["android.permission.NEARBY_WIFI_DEVICES", "android.permission.ACCESS_LOCAL_NETWORK"],
+      alias = "offlineWifi",
+    ),
     Permission(
       strings = ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"],
       alias = "location",
@@ -579,7 +585,11 @@ class WaftPlugin(first: Activity) : Plugin(first) {
     activity.startActivity(intent)
   }
 
-  private val hotspotAlias get() = if (Build.VERSION.SDK_INT >= 33) "nearbyWifi" else "location"
+  private val hotspotAlias get() = when {
+    Build.VERSION.SDK_INT >= 37 -> "offlineWifi"
+    Build.VERSION.SDK_INT >= 33 -> "nearbyWifi"
+    else -> "location"
+  }
 
   /** Starts the offline network ([OfflineHotspot]); resolves its name, password and security. */
   @Command
