@@ -747,6 +747,13 @@ impl Nearby {
         bluetooth.get_mut(id).map(|(_, _, at)| *at = now).is_some()
     }
 
+    /// Opting out removes Bluetooth-only devices immediately. A Wi-Fi
+    /// sighting of the same device remains usable.
+    pub(crate) fn stop_bluetooth(&self) {
+        lock(&self.bluetooth).clear();
+        self.edit(|devices| devices.retain(|d| !d.over_bluetooth));
+    }
+
     /// Drops devices Bluetooth hasn't heard for a while.
     pub(crate) fn forget_quiet_bluetooth(&self, now: n0_future::time::Instant) {
         let quiet = |at| now.duration_since(at) >= crate::peer_link::FORGET_AFTER;

@@ -1130,6 +1130,9 @@ impl Core {
         }
         #[cfg(not(target_family = "wasm"))]
         if settings.bluetooth_nearby != before.bluetooth_nearby {
+            if !settings.bluetooth_nearby {
+                self.inner.nearby.stop_bluetooth();
+            }
             self.inner.show_over_bluetooth();
         }
         Ok(settings)

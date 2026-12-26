@@ -277,9 +277,20 @@ async fn bluetooth_is_on_only_when_asked_for_and_on_screen() {
     assert!(!a.radio.visible(), "off screen");
     a.device.core.set_in_view(true);
     assert!(a.radio.visible());
+    let b = Phone::start(&air, "Bravo").await;
+    a.lists(&b).await;
     a.opt_in(false);
     assert!(!a.radio.visible());
-    shutdown([a]).await;
+    assert!(a.device.core.nearby().is_empty());
+    assert!(
+        a.device
+            .core
+            .inner
+            .nearby
+            .bluetooth_only(&b.device.id().0)
+            .is_none()
+    );
+    shutdown([a, b]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
