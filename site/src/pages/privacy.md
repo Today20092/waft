@@ -3,7 +3,7 @@
 layout: ../layouts/ProseLayout.astro
 title: Privacy policy
 description: What Waft collects and where your files go.
-updated: 8 December 2026
+updated: 26 December 2026
 ---
 
 Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one, and its developer never receives your files or your contacts. It sends us something only when you choose to: a report you write, a crash report you agree to send, or an anonymous daily note of whether your sends worked, if you choose to share it. This page covers the Waft apps for Windows, macOS, Linux and Android, the web version and this website.
@@ -23,7 +23,7 @@ Your device name, profile photo, contacts, transfer history and settings are sto
 ## What other people see
 
 - People you've paired with see your name, your photo and when your device is online, so they can send to you.
-- If you're visible in Nearby, devices on the same local network can see your device name. You can limit this to contacts or turn it off in Settings.
+- When Nearby is set to Everyone, devices on the same local network can see your device name. If you turn on Bluetooth discovery, nearby Waft users can also see your name and device type while Waft is open. Your photo stays private until pairing. You can limit discovery to contacts or turn it off in Settings.
 - Anyone with a share link you made can download what it shares until it expires.
 
 ## Feedback and crash reports
@@ -41,6 +41,10 @@ The next time you open Waft after your first transfer, it asks once whether to s
 ## Permissions on Android
 
 Waft asks for access to the local network (to find nearby devices), notifications (to tell you about incoming files) and, when you choose to, files and photos you pick to send, and the camera when you scan a pairing code. Waft reads the code on your phone: no picture is saved or sent. It runs a background service only while it's set to stay reachable.
+
+If you turn on Find phones over Bluetooth, Waft asks to use Bluetooth while the app is in view. Other people nearby can detect that a device is running Waft even when only contacts can see your name. For an offline send, the sender shares the temporary Wi-Fi password with the selected phone over an encrypted connection. Android can ask you to join that network. Waft releases the connection when the transfer ends.
+
+Android 10 and 11 require location permission for Bluetooth discovery. Android 8 through 12 require it for temporary Wi-Fi networks. Waft does not request your coordinates or use either radio to determine your location.
 
 ## Waking Waft on Android
 

@@ -18,7 +18,7 @@ internal class DirectGroup(
   private val app: Context,
   private val handler: Handler,
   private val manager: WifiP2pManager,
-  private val ready: (JSObject) -> Unit,
+  private val ready: (JSObject, String) -> Unit,
   private val lost: () -> Unit,
 ) : BroadcastReceiver(), WifiP2pManager.ActionListener {
   // DIRECT- followed by two letters or digits is mandatory. A fresh name
@@ -96,7 +96,7 @@ internal class DirectGroup(
               put("ssid", ssid)
               put("password", password)
               put("wpa3Only", false)
-            })
+            }, group.getInterface())
           }
           !ours && active -> {
             close()

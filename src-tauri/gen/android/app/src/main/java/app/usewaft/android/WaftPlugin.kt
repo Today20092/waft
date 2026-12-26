@@ -243,6 +243,9 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
   private val shares = ShareTargets(app)
 
   private val hotspot = OfflineHotspot(app, handler, changed = ::networkChanged, stopped = ::nativeHotspotStopped)
+  private val join = if (Build.VERSION.SDK_INT >= 29) WifiJoin(app, handler, ::nativeNetworkChanged) else null
+  private var wifiPermission: Invoke? = null
+  internal val usingWifi get() = hotspot.busy || join?.busy == true
 
   /** Tells the core the network changed; run by the process-wide [NetworkWatch]. */
   internal fun notifyNetworkNow() {
@@ -286,7 +289,10 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
     holdMulticast(false)
     // The network watch stays: the core outlives the Activity (swiped from
     // Recents) and must still hear of Wi-Fi and mobile data switches.
-    if (hotspot.stop()) nativeHotspotStopped()
+    cancelWifiPermission()
+    join?.leave()
+    hotspot.stop(transfer = true)
+    if (hotspot.stop(transfer = false)) nativeHotspotStopped()
     NetworkWatch.closed()
   }
 
@@ -693,36 +699,93 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
     if (running == null) invoke.resolve() else invoke.resolve(running)
   }
 
-  /** Starts the offline network ([OfflineHotspot]); resolves its name, password and security. */
+  /** The QR sheet and a send share the radios, but only their owner may
+   * obtain credentials or stop a network. A permission prompt may outlive
+   * the command that showed it. */
   @Command
   fun startHotspot(invoke: Invoke) {
     if (Build.VERSION.SDK_INT < 26) return invoke.reject("This needs Android 8 or later.")
     hotspot.running?.let { return invoke.resolve(it) }
+    requestWifi(invoke)
+  }
+
+  @Command
+  fun hostWifi(invoke: Invoke) = requestWifi(invoke)
+
+  @Command
+  fun joinWifi(invoke: Invoke) = requestWifi(invoke)
+
+  private fun requestWifi(invoke: Invoke) {
+    if (invoke.command != "startHotspot" && Build.VERSION.SDK_INT < 29) {
+      return invoke.reject("This needs Android 10 or later.")
+    }
+    if (wifiPermission != null || usingWifi) {
+      return invoke.reject("Another Wi-Fi connection is in use.")
+    }
     when (access(hotspotAlias)) {
-      "granted" -> openHotspot(invoke)
-      "ask" -> requestPermissionForAlias(hotspotAlias, invoke, "hotspotAnswered")
+      "granted" -> openWifi(invoke)
+      "ask" -> {
+        wifiPermission = invoke
+        requestPermissionForAlias(hotspotAlias, invoke, "wifiAnswered")
+      }
       else -> {
-        openPermissionSettings(hotspotAlias)
+        if (invoke.command == "startHotspot") openPermissionSettings(hotspotAlias)
         invoke.reject(HOTSPOT_PERMISSION)
       }
     }
   }
 
   @PermissionCallback
-  private fun hotspotAnswered(invoke: Invoke) {
-    if (access(hotspotAlias) == "granted") openHotspot(invoke) else invoke.reject(HOTSPOT_PERMISSION)
+  private fun wifiAnswered(invoke: Invoke) {
+    if (wifiPermission !== invoke) return
+    wifiPermission = null
+    if (access(hotspotAlias) == "granted") openWifi(invoke) else invoke.reject(HOTSPOT_PERMISSION)
   }
 
-  private fun openHotspot(invoke: Invoke) = hotspot.start(
-    forceDirect = BuildConfig.DEBUG && activity.intent.getBooleanExtra("waftForceWifiDirect", false),
-    started = { invoke.resolve(it) },
-    failed = { invoke.reject(it) },
-  )
+  private fun cancelWifiPermission(command: String? = null) {
+    val pending = wifiPermission ?: return
+    if (command != null && pending.command != command) return
+    wifiPermission = null
+    pending.reject("Wi-Fi request cancelled.")
+  }
+
+  private fun openWifi(invoke: Invoke) {
+    // A previous QR join may still be using a Wi-Fi without internet.
+    // Only give up the binding Waft itself made for that network.
+    NetworkWatch.releaseLocalWifi()
+    if (invoke.command == "joinWifi") {
+      if (Build.VERSION.SDK_INT >= 29) join?.start(invoke) else invoke.reject("This needs Android 10 or later.")
+      return
+    }
+    val transfer = invoke.command == "hostWifi"
+    hotspot.start(
+      forceDirect = BuildConfig.DEBUG && activity.intent.getBooleanExtra("waftForceWifiDirect", false),
+      transfer = transfer,
+      started = { invoke.resolve(it) },
+      failed = { invoke.reject(it) },
+    )
+  }
+
+  @Command
+  fun stopHosting(invoke: Invoke) {
+    cancelWifiPermission("hostWifi")
+    hotspot.stop(transfer = true)
+    networkChanged()
+    invoke.resolve()
+  }
+
+  @Command
+  fun leaveWifi(invoke: Invoke) {
+    cancelWifiPermission("joinWifi")
+    join?.leave()
+    networkChanged()
+    invoke.resolve()
+  }
 
   @Command
   fun stopHotspot(invoke: Invoke) {
-    hotspot.stop()
-    networkChanged()
+    cancelWifiPermission("startHotspot")
+    if (hotspot.stop(transfer = false)) networkChanged()
     invoke.resolve()
   }
 
@@ -883,6 +946,10 @@ internal object NetworkWatch {
 
   fun closed() {
     open = false
+    releaseLocalWifi()
+  }
+
+  fun releaseLocalWifi() {
     if (unbind()) changed()
   }
 
@@ -896,6 +963,8 @@ internal object NetworkWatch {
    * Use the local Wi-Fi only inside Waft, until it goes away, gets internet
    * or Android picks a different route. Leave VPNs and other bindings alone. */
   private fun selectWifi() {
+    // Don't rebind to the old route while Android is showing the chooser.
+    if (plugin?.usingWifi == true) return
     val bound = cm.boundNetworkForProcess
     if (bound != null && bound != local) return
     val active = cm.getNetworkCapabilities(cm.activeNetwork)

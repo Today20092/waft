@@ -275,7 +275,7 @@ function MyCode({ invite, mine }: { invite: InviteLink; mine: boolean }) {
 /** How long to look before saying no one was found. */
 const FIRST_SCAN_MS = 10_000
 
-/** People on this network, each one tap away. */
+/** Bluetooth can find phones for a send. Pairing needs a shared network. */
 function Nearby({ onSent }: { onSent: () => void }) {
 	const { t } = useTranslation()
 	const client = useClient()
@@ -330,7 +330,11 @@ function Nearby({ onSent }: { onSent: () => void }) {
 							// The engine's own reason, kept for support.
 							<span title={unavailable}>{t('contacts.add.nearbyBlocked')}</span>
 						) : scanned ? (
-							t('contacts.add.nearbyEmpty')
+							t(
+								bluetooth
+									? 'contacts.add.bluetoothEmpty'
+									: 'contacts.add.nearbyEmpty'
+							)
 						) : (
 							t('contacts.add.nearbyScanning')
 						)}
@@ -397,6 +401,11 @@ function Nearby({ onSent }: { onSent: () => void }) {
 							}
 						})}
 					/>
+					{devices.some((d) => d.overBluetooth) && (
+						<p className="text-muted-foreground text-xs">
+							{t('contacts.add.bluetoothNote')}
+						</p>
+					)}
 					{devices.some((d) => !d.overBluetooth && !nearbyAppName(d)) && (
 						<p className="text-muted-foreground text-xs">
 							{t('contacts.add.nearbyNote')}

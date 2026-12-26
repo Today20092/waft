@@ -55,7 +55,7 @@ Files, names and photos still go only to devices the user chooses, end-to-end en
 - Category: **All other app types** (utility / productivity / communication).
 - Violence, sexuality, language, controlled substances, gambling: **No** to all.
 - **Does the app let users interact or exchange content?** Yes: users send files to people they choose.
-- Shares the user's current physical location with others: **No** (Nearby uses the local network, not location).
+- Shares the user's current physical location with others: **No** (Waft uses Wi-Fi and optional Bluetooth discovery without requesting coordinates).
 - Digital purchases: **No**.
 
 Expect a rating of Everyone or Teen.
@@ -73,7 +73,11 @@ If Play asks for a video, record the phone showing "Waft is ready to receive" in
 
 ### Permissions
 
-No restricted permissions (no SMS, call log, location or all-files access). `ACCESS_LOCAL_NETWORK` and `CHANGE_WIFI_MULTICAST_STATE` find devices on the same Wi-Fi. `CAMERA` scans a pairing code, only after the user taps the scan button; frames are read on the phone and never stored or sent, so the data-safety form stays the same.
+`ACCESS_LOCAL_NETWORK` and `CHANGE_WIFI_MULTICAST_STATE` find devices on the same Wi-Fi. `CAMERA` scans a pairing code only after a tap. Frames stay on the phone and are discarded.
+
+Bluetooth discovery is optional and runs only while Waft is in view. Android 12 and later ask for permission to scan, advertise and connect. Android 13 and later ask for Nearby devices to host or join a temporary Wi-Fi network. `CHANGE_NETWORK_STATE` lets Waft select that network for its own traffic.
+
+Older Android versions require location permission for these radio operations. It applies to Wi-Fi on Android 8 through 12 and to Bluetooth discovery on Android 10 and 11. The manifest caps both location permissions at API 32. Waft does not request coordinates, derive a location from nearby devices or ask for background location.
 
 ## Tester invite
 

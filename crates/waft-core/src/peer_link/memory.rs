@@ -157,7 +157,7 @@ impl PeerLink for Radio {
         *lock(&self.me.hosted) = None;
     }
 
-    fn join(&self, wifi: WifiNetwork) -> BoxFuture<Result<()>> {
+    fn join(&self, wifi: WifiNetwork, gateway: Ipv4Addr) -> BoxFuture<Result<()>> {
         let (me, air) = (self.me.clone(), self.air.clone());
         Box::pin(async move {
             if me.hangs.load(Ordering::SeqCst) {
@@ -167,7 +167,7 @@ impl PeerLink for Radio {
             let there = lock(&air.radios)
                 .values()
                 .any(|r| lock(&r.hosted).as_ref() == Some(&wifi));
-            if !there || me.declines.load(Ordering::SeqCst) {
+            if gateway != Ipv4Addr::LOCALHOST || !there || me.declines.load(Ordering::SeqCst) {
                 return Err(CoreError::network("couldn't join"));
             }
             *lock(&me.joined) = Some(wifi.ssid);

@@ -118,6 +118,14 @@ fn post(command: &str, args: impl Serialize, reply: Callback) -> waft_core::Resu
     Ok(pending)
 }
 
+/// Drop handlers must queue cleanup before the next user of the radios.
+/// Waiting for a reply could block the Android main thread.
+pub(crate) fn post_cleanup(command: &str, args: impl Serialize) {
+    if let Err(error) = post(command, args, Box::new(|_| {})) {
+        log::warn!("couldn't post {command}: {error}");
+    }
+}
+
 fn decode<T: serde::de::DeserializeOwned>(reply: Reply) -> waft_core::Result<T> {
     let data = reply.map_err(|reason| CoreError::Platform { reason })?;
     serde_json::from_str(&data).map_err(crate::shell_error)
@@ -917,18 +925,7 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeVpnTakesLan(
 
 /// What Android allows now.
 pub fn permissions() -> waft_core::Result<crate::permissions::Permissions> {
-    call("permissions", ()).map(bluetooth_in_debug)
-}
-
-/// TODO(waft): offer Bluetooth in releases once it can send (#575); until
-/// then it only lists phones, so only debug builds have it.
-fn bluetooth_in_debug(
-    mut permissions: crate::permissions::Permissions,
-) -> crate::permissions::Permissions {
-    if !crate::platform::HAS_BLUETOOTH {
-        permissions.bluetooth = None;
-    }
-    permissions
+    call("permissions", ())
 }
 
 #[derive(Serialize)]
@@ -940,7 +937,7 @@ struct PermissionArgs {
 pub fn ask_permission(
     permission: crate::permissions::Permission,
 ) -> waft_core::Result<crate::permissions::Permissions> {
-    call("askPermission", PermissionArgs { permission }).map(bluetooth_in_debug)
+    call("askPermission", PermissionArgs { permission })
 }
 
 /// Reads the network the QR sheet can show without asking for permission.

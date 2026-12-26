@@ -286,7 +286,7 @@ export function nearbyAppName(
 /** Who sent `offer`, as a face. Someone not in contacts goes by the name they
  * gave, or their name in Nearby. */
 export function offerFace(
-	offer: IncomingOffer,
+	offer: Pick<IncomingOffer, 'from' | 'sender'>,
 	contacts: Contact[],
 	nearby: NearbyDevice[]
 ): Face {

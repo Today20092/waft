@@ -3,6 +3,7 @@
 //! back.
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
@@ -12,9 +13,9 @@ use jni::sys::jlong;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tokio::sync::{mpsc, oneshot, watch};
-use waft_core::{BoxFuture, CoreError, HostedWifi, PeerLink, PeerLinkEvent, Result, WifiNetwork};
+use waft_core::{BoxFuture, HostedWifi, PeerLink, PeerLinkEvent, Result, WifiNetwork};
 
-use crate::android::{call, call_async};
+use crate::android::{call, call_async, post_cleanup};
 
 static EVENTS: OnceLock<mpsc::Sender<PeerLinkEvent>> = OnceLock::new();
 /// The calls the core is answering, by `BluetoothLink`'s id.
@@ -96,18 +97,16 @@ struct HangUp(Option<u64>);
 impl Drop for HangUp {
     fn drop(&mut self) {
         if let Some(id) = self.0 {
-            spawn_blocking(move || call::<serde_json::Value>("hangUpBluetooth", HangUpArgs { id }));
+            post_cleanup("hangUpBluetooth", HangUpArgs { id });
         }
     }
 }
 
-// TODO(waft): host and join Wi-Fi (#575).
-fn no_wifi_yet<T: Send + 'static>() -> BoxFuture<Result<T>> {
-    Box::pin(async {
-        Err(CoreError::Unimplemented {
-            feature: "sending to a phone found over Bluetooth".into(),
-        })
-    })
+#[derive(Serialize)]
+struct JoinArgs {
+    #[serde(flatten)]
+    wifi: WifiNetwork,
+    gateway: Ipv4Addr,
 }
 
 impl PeerLink for PhoneRadios {
@@ -136,16 +135,23 @@ impl PeerLink for PhoneRadios {
     }
 
     fn host(&self) -> BoxFuture<Result<HostedWifi>> {
-        no_wifi_yet()
+        Box::pin(call_async("hostWifi", ()))
     }
 
-    fn stop_hosting(&self) {}
-
-    fn join(&self, _wifi: WifiNetwork) -> BoxFuture<Result<()>> {
-        no_wifi_yet()
+    fn stop_hosting(&self) {
+        post_cleanup("stopHosting", ());
     }
 
-    fn leave(&self) {}
+    fn join(&self, wifi: WifiNetwork, gateway: Ipv4Addr) -> BoxFuture<Result<()>> {
+        Box::pin(async move {
+            call_async::<serde_json::Value>("joinWifi", JoinArgs { wifi, gateway }).await?;
+            Ok(())
+        })
+    }
+
+    fn leave(&self) {
+        post_cleanup("leaveWifi", ());
+    }
 }
 
 /// Called by `WaftPlugin` when a phone with Waft is heard.

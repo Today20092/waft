@@ -275,7 +275,10 @@ impl Inner {
         if race.is_none_or(|r| r.winner().is_none()) {
             report.report(Step::Connecting);
         }
-        let Some(link) = self.waft_link(peer, cancel).await? else {
+        let Some(link) = self
+            .waft_link(peer, race.is_none().then_some(id), cancel)
+            .await?
+        else {
             return Err(End::Failed(CoreError::invalid(OLDER_WAFT)));
         };
         self.send_kept(id, content, recipient, peer, link, cancel, report, race)
@@ -287,6 +290,7 @@ impl Inner {
     async fn waft_link(
         self: &Arc<Self>,
         peer: EndpointId,
+        transfer: Option<&TransferId>,
         cancel: &watch::Receiver<bool>,
     ) -> Ended<Option<Link>> {
         #[cfg(test)]
@@ -294,8 +298,14 @@ impl Inner {
             let error = CoreError::network("couldn't connect to the device");
             return Err(End::Unreachable(error));
         }
+        #[cfg(target_family = "wasm")]
+        let _ = transfer;
         #[cfg(not(target_family = "wasm"))]
-        if let Some((conn, session)) = self.peer_links.connection(peer) {
+        if let Some((conn, session)) = self
+            .peer_links
+            .connection(peer, transfer)
+            .map_err(End::Unreachable)?
+        {
             return Ok(Some(Link {
                 session,
                 conn,
@@ -340,6 +350,7 @@ impl Inner {
         report: &Reporter,
         race: Option<&Race>,
     ) -> Ended {
+        let direct = race.is_none().then_some(id);
         let files = match &content.files {
             Some(files) => files.clone(),
             None => {
@@ -433,7 +444,7 @@ impl Inner {
             // A retry of files touched since, though the same: a new delivery.
             let conflict = (result.as_ref()).is_ok_and(|r| r.declined == Some(DeliveryConflict));
             if conflict && (again || root.is_some()) {
-                link = match self.waft_link(peer, cancel).await? {
+                link = match self.waft_link(peer, direct, cancel).await? {
                     Some(link) => link,
                     None => return Err(End::Unreachable(CoreError::network("the device left"))),
                 };
@@ -459,7 +470,7 @@ impl Inner {
                     let read = async { Ok(self.late_root(content).await?) };
                     root = Some(until_cancelled(cancel.clone(), read).await?);
                 }
-                link = match self.waft_link(peer, cancel).await? {
+                link = match self.waft_link(peer, direct, cancel).await? {
                     Some(link) => link,
                     None => return Err(End::Unreachable(CoreError::network("the device left"))),
                 };
@@ -633,7 +644,7 @@ impl Inner {
         peer: EndpointId,
     ) -> crate::error::Result<Option<(DeliveryCheck, Option<RecipientResult>)>> {
         let (_, cancel) = watch::channel(false);
-        let link = match self.waft_link(peer, &cancel).await {
+        let link = match self.waft_link(peer, None, &cancel).await {
             Ok(Some(link)) => link,
             Ok(None) => return Ok(None),
             Err(_) => return Err(CoreError::network("the device is offline")),

@@ -145,6 +145,38 @@ adb shell am start -S -W -n app.usewaft.android.dev/app.usewaft.android.MainActi
 - 2026-12-26, Android 17 host and Android 15 receiver on emulators, mobile data off. We removed the host’s local network permission first. Start network requested it, the forced Wi-Fi Direct group started, and Android 15 joined from the decoded QR image. Each device sent a 66,706-byte JPEG into Waft with Android’s Share action, selected the unpaired phone on Send and accepted the offer on the other phone. Both SHA-256 hashes matched. After the host sent, reopening Settings showed the same network. Stop removed the group.
 - **Still to test on hardware for #250.** Use the S25 as host and a second Android phone. Repeat with mobile data off and on, using the camera to join. Test both the normal hotspot and forced Wi-Fi Direct. Check transfers both ways, the nested folder, and cleanup after Stop.
 
+### Send without scanning a code
+
+Two Android phones running Android 10 or later can set up an [offline transfer](adr/0025-peer-link-over-bluetooth.md) themselves. Both people turn on **Find phones over Bluetooth** in Settings and keep Waft open. Under **Who can find me**, choose **Everyone** for an unpaired phone. **Contacts only** lets paired phones find each other without showing their profiles to strangers. **No one** hides the phone. Pairing still needs a shared network or another pairing method.
+
+Select the phone and send. The sender creates a temporary network and gives its password only to the phone whose device key it checked. Android asks the receiver to connect. Accept the connection and then answer Waft’s file offer as usual. Android 12 and later ask for Nearby devices to use Bluetooth. Android 10 and 11 require location permission to scan. On Android 10 to 12 the Wi-Fi step also needs location permission and Location switched on. Waft does not request coordinates. A denied Bluetooth permission leaves the QR option available.
+
+The sender waits for an address on its new interface before it hands over the connection. The receiver requests the exact protected network with [WifiNetworkSpecifier](https://developer.android.com/reference/android/net/wifi/WifiNetworkSpecifier.Builder), without asking for internet access. It binds Waft to that network before asking iroh to refresh its sockets. The address the sender gave must match the router or, on Android 11 or later without a default route, the DHCP server. Wi-Fi setup times out, including a stalled address assignment. Waft releases its request and binding when the link ends. Android decides whether to restore a previous network. Keep any VPN running. Its rules can prevent a local connection.
+
+### Bluetooth transfer checks
+
+2026-12-26, Waft Dev on Android 15 emulators with simulated Bluetooth and Wi-Fi. We used the app’s normal commands and approved the Android connection dialogs. No physical phones were attached.
+
+- With mobile data off and no saved Wi-Fi, two unpaired phones discovered each other. Each sent a 66,706-byte JPEG and a 500,236,472-byte video. All four received files matched their source SHA-256 hashes. Both the local-only hotspot and Wi-Fi Direct carried transfers. No QR code was used.
+- With mobile data still the receiver’s default, the JPEG arrived intact over the temporary Wi-Fi. After a separate send, the receiver rejoined its original saved Wi-Fi. No temporary network was saved.
+- A test VPN routed all of Waft Dev’s IPv4 and IPv6 traffic and allowed the app to select another network. The JPEG arrived with the same hash. The VPN stayed active throughout. This does not test a VPN that forbids local connections.
+- A receiver using a third phone’s offline Wi-Fi with mobile data on switched to the sender’s network and received the JPEG with the same hash. The previous network remained saved.
+- Denying Bluetooth access still allowed a QR transfer. Cancelling the Android dialog or cancelling at the sender while the dialog was open removed the request and hotspot. Cancelling a 64 MiB send after 2 MiB left no file in Downloads. Mobile data stayed available.
+- After pairing on a shared network, we removed that network and used Contacts only. Each phone saw the other as reachable over Bluetooth. An unpaired third phone saw neither. Both phones sent a matching JPEG, including a reply in the opposite direction. Two overlapping sends, a JPEG and a 64 MiB file, completed on separate Wi-Fi Direct groups. Both hashes matched. Two sends started back to back also completed with matching hashes.
+- Closing the receiver from Recents during a file offer released its Wi-Fi request while the process stayed alive. The sender took down the network after its connection timed out. We reopened the receiver and sent photos both ways.
+
+We repeated the test through the screens on unpaired Android 15 and 17 emulators, with mobile data off and no saved networks.
+
+- Both phones shared the JPEG into Waft from Android and picked the other phone, marked **Unpaired**, on Send. One Android Wi-Fi prompt needed **Try again**. Both files matched.
+- Android 17 hosted the Wi-Fi group but initially blocked the offer. Requesting local network access with Wi-Fi permission fixed that failure. Revoking and granting Bluetooth permission again on both phones restarted discovery without an app restart.
+- We picked the 500,236,472-byte video in Files on Android 17, accepted it on Android 15, then picked that saved copy and sent it back. Both downloads had the same SHA-256 as the original. After each send both phones left Wi-Fi, had no saved networks and had empty Outboxes. The QR sheet could not read the temporary network’s credentials.
+
+We also installed an optimized ARM64 APK signed for local testing on the Android 15 and 17 emulators. Bluetooth discovery was off initially. After opting in, we sent the JPEG both ways. Android 17 requested local network access at Wi-Fi setup. Both saved files matched and neither emulator retained the temporary network.
+
+An Android 9 emulator reported Bluetooth discovery as unsupported and could still start and stop its QR hotspot through the native commands. Its bundled WebView could not render the app. On an Android 10 emulator without Bluetooth LE, using WebView 124, Settings disabled the switch and explained the hardware requirement. After granting location access while using Waft, we started and stopped both the normal hotspot and a forced Wi-Fi Direct group. Both QR codes matched the active credentials. The Android 15 emulator could not see either Android 10 network, so this only verified hosting and cleanup on Android 10.
+
+**Hardware checks still open for #574, #575 and #576.** Repeat on the Galaxy S25 and a second Android 10+ phone. Use a third unpaired device to check Contacts only. Check that disabling discovery hides the phone, test declining and cancelling, and repeat with mobile data or the existing VPN enabled. Check both phones’ original connections after each send. Record models, Android versions, file sizes and hashes. Keep existing VPN and saved network settings intact.
+
 ## Release signing
 
 `pnpm tauri android build --apk` writes to `.../apk/universal/release/`. It signs (`app-universal-release.apk`) when these are set, and otherwise writes `app-universal-release-unsigned.apk`: `WAFT_KEYSTORE_PATH` (absolute), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. Each is read from the environment, else from the same name in `src-tauri/gen/android/keystore.properties` (git-ignored; forward slashes in paths). Check a signed APK with `"$ANDROID_HOME/build-tools/<version>/apksigner.bat" verify --print-certs <apk>`.

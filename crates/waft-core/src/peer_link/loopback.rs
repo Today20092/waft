@@ -171,6 +171,57 @@ async fn a_send_goes_from_bluetooth_to_wifi_and_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_send_waits_even_when_mdns_finds_the_temporary_network() {
+    let (mut a, mut b) = two_phones().await;
+    let first = a.send(&b, "first.txt", b"one").await;
+    let offer = b.offer_from(&mut a, &first).await;
+    let addr = b.device.core.inner.node.endpoint.addr();
+    // The transport can reuse a stable_id once its connection is gone.
+    // Compare the two authenticated handovers instead.
+    let handover = |phone: &Phone| {
+        lock(&phone.device.core.inner.peer_links.guest)
+            .as_ref()
+            .unwrap()
+            .handover
+            .clone()
+    };
+    let old = handover(&a);
+    assert!(a.device.core.inner.clone().look_up(addr).await);
+    assert!(
+        a.device
+            .core
+            .inner
+            .nearby
+            .bluetooth_only(&b.device.id().0)
+            .is_none()
+    );
+
+    let second = a.send(&b, "second.txt", b"two").await;
+    a.device
+        .until(|core| {
+            core.transfers()
+                .iter()
+                .any(|t| t.id == second && !t.states.is_empty())
+        })
+        .await;
+    b.device.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.device.finished(&first).await, TransferOutcome::Declined);
+
+    let next = b.offer_from(&mut a, &second).await;
+    assert_ne!(
+        handover(&a),
+        old,
+        "the first link belongs to the first send"
+    );
+    b.device.core.respond_to_offer(&next.id, true).unwrap();
+    assert_eq!(a.device.finished(&second).await, TransferOutcome::Completed);
+    assert_eq!(b.device.downloaded("second.txt"), b"two");
+    a.back_to_normal().await;
+    b.back_to_normal().await;
+    shutdown([a, b]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_offer_declined_or_cancelled_ends_the_link() {
     let (mut a, mut b) = two_phones().await;
 
@@ -202,6 +253,10 @@ async fn a_join_refused_or_never_answered_ends_the_link() {
     // While the join is pending, an unrelated PeerDrop session from the
     // exact same device can't stand in for it, even with a stale handover.
     let host = &a.device.core.inner;
+    // Android may have brought the network up before it reports the join.
+    // A presence redial cannot let the Outbox use it in the meantime.
+    let links = &b.device.core.inner.peer_links;
+    assert!(links.connection(host.node.endpoint.id(), None).is_err());
     let (_, other) = b
         .device
         .core
@@ -218,8 +273,10 @@ async fn a_join_refused_or_never_answered_ends_the_link() {
         .unwrap();
     assert!(reply.is_none());
     assert!(
-        host.peer_links
-            .connection(b.device.core.inner.node.endpoint.id())
+        lock(&host.peer_links.guest)
+            .as_ref()
+            .unwrap()
+            .conn
             .is_none()
     );
     a.device.core.cancel_transfer(&sent).unwrap();
@@ -332,12 +389,23 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     let offer = b.offer_from(&mut a, &sent).await;
     assert_eq!(offer.from, a.device.id());
     assert!(a.radio.hosts());
+    // Presence can reach the contact over the temporary network too.
+    let peer = b.device.core.inner.node.endpoint.id();
+    a.device.core.inner.contacts.look_for(&[b.device.id()]);
+    a.device
+        .until(|core| core.inner.contacts.link(peer).is_some())
+        .await;
+    let presence = a.device.core.inner.contacts.link(peer).unwrap();
     b.device.core.respond_to_offer(&offer.id, true).unwrap();
     assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(b.device.downloaded("photo.jpg"), b"a photo");
     a.back_to_normal().await;
     b.back_to_normal().await;
 
+    assert!(
+        presence.close_reason().is_some(),
+        "a quick second send would use the dead Wi-Fi"
+    );
     a.device.core.network_changed().await;
     assert!(
         a.hears(&b),
@@ -369,28 +437,93 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     shutdown([a, b, stranger]).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_queued_send_never_asks_a_contact_to_join_wifi() {
+async fn bluetooth_contacts() -> (Phone, Phone) {
     let (a, b) = two_phones().await;
     befriend(&a, &b);
-    a.show(Discoverability::ContactsOnly);
-    b.show(Discoverability::ContactsOnly);
+    for phone in [&a, &b] {
+        phone.show(Discoverability::ContactsOnly);
+    }
     a.device.until(|_| a.hears(&b)).await;
-    b.radio.hang_joins();
+    b.device.until(|_| b.hears(&a)).await;
+    (a, b)
+}
 
-    // Presence fell away after the Outbox started reading the file.
+async fn retry(a: &Phone, b: &Phone) -> TransferId {
     let inner = &a.device.core.inner;
     let items = vec![a.device.file("photo.jpg", b"a photo")];
-    lock(&inner.cut_off).insert(b.device.core.inner.node.endpoint.id());
     let content = inner.import(&items).await.unwrap();
-    let sent = inner
+    inner
         .send_imported(
             Arc::new(content),
             items,
             vec![Recipient::Contact { id: b.device.id() }],
             crate::transfer::IfUnreachable::Retry(&crate::OutboxId("queued".into())),
         )
-        .unwrap();
+        .unwrap()
+}
+
+async fn retry_must_wait(sender: &Phone, receiver: &mut Phone) {
+    let queued = retry(sender, receiver).await;
+    let ended = sender.device.until(|core| {
+        !core
+            .transfers()
+            .iter()
+            .any(|t| t.id == queued && t.outcome.is_none())
+    });
+    tokio::select! {
+        _ = receiver.device.offered() => panic!("a queued file borrowed the manual send's Wi-Fi"),
+        () = ended => {}
+    }
+}
+
+/// With both phones online for the transfer, neither Outbox can use the
+/// network for another file. An immediate manual reply gets its own network.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_temporary_network_belongs_to_one_send() {
+    let (mut a, mut b) = bluetooth_contacts().await;
+    let to = Recipient::Contact { id: b.device.id() };
+    let first = a.device.file("first.txt", b"one");
+    let sent = a.device.core.send_one(vec![first], to).await.unwrap();
+    let offer = b.offer_from(&mut a, &sent).await;
+    let peer = a.device.core.inner.node.endpoint.id();
+    b.device.core.inner.contacts.look_for(&[a.device.id()]);
+    b.device
+        .until(|core| core.inner.contacts.link(peer).is_some())
+        .await;
+
+    retry_must_wait(&a, &mut b).await;
+    retry_must_wait(&b, &mut a).await;
+    b.device.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(b.device.downloaded("first.txt"), b"one");
+    b.device.until(|_| b.radio.joined().is_none()).await;
+    let links = &b.device.core.inner.peer_links;
+    assert!(
+        links.temporary_with(peer) || links.wifi.try_lock().is_ok(),
+        "a reply could take the dying route"
+    );
+    let reply = b.device.file("reply.jpg", b"reply");
+    let to = Recipient::Contact { id: a.device.id() };
+    let sent = b.device.core.send_one(vec![reply], to).await.unwrap();
+    let offer = a.offer_from(&mut b, &sent).await;
+    assert!(b.radio.hosts(), "the reply should use its own network");
+    a.device.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(b.device.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.device.downloaded("reply.jpg"), b"reply");
+    a.back_to_normal().await;
+    b.back_to_normal().await;
+    shutdown([a, b]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_send_never_asks_a_contact_to_join_wifi() {
+    let (a, b) = bluetooth_contacts().await;
+    b.radio.hang_joins();
+
+    // Presence fell away after the Outbox started reading the file.
+    let inner = &a.device.core.inner;
+    lock(&inner.cut_off).insert(b.device.core.inner.node.endpoint.id());
+    let sent = retry(&a, &b).await;
     a.device
         .until(|core| {
             a.radio.hosts()
@@ -463,7 +596,12 @@ async fn a_busy_phone_says_so_and_joins_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_joined_phone_leaves_when_nothing_is_sent() {
     let (a, b) = two_phones().await;
-    let hosting = a.device.core.inner.host_for(&b.device.id().0).await;
+    let hosting = a
+        .device
+        .core
+        .inner
+        .host_for(&b.device.id().0, &TransferId::random())
+        .await;
     let hosting = hosting.unwrap();
     assert!(b.radio.joined().is_some());
     b.back_to_normal().await;
