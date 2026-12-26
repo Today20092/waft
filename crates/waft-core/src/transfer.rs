@@ -1291,15 +1291,17 @@ impl Inner {
         self.start(content, items, now, offline, drop_folder, delivery)
     }
 
-    /// Whether a send to the Contact `id` has to bring up a Peer link
-    /// (ADR 0025). The other device asks its person to join, so only a send
-    /// someone starts does this: the Outbox waits until the Contact is online.
-    fn only_over_bluetooth(&self, id: &ContactId) -> bool {
+    /// After checking presence, prefer the LAN when both radios see the device.
+    fn bluetooth_only(&self, id: &ContactId) -> bool {
         #[cfg(not(target_family = "wasm"))]
-        let heard = self.nearby.bluetooth_only(&id.0).is_some();
+        {
+            self.nearby.bluetooth_only(&id.0).is_some()
+        }
         #[cfg(target_family = "wasm")]
-        let heard = false;
-        heard && self.usable_contact(id).is_ok_and(|c| !c.online)
+        {
+            let _ = id;
+            false
+        }
     }
 
     /// Splits `to` into who is sent to now and the Contacts that are offline.
@@ -1316,7 +1318,7 @@ impl Inner {
                 // A blocked or unknown Contact fails its own leg, in `peers_of`.
                 Recipient::Contact { id }
                     if self.usable_contact(id).is_ok_and(|c| !c.online)
-                        && (drop_folder || !self.only_over_bluetooth(id)) =>
+                        && (drop_folder || !self.bluetooth_only(id)) =>
                 {
                     offline.push(id.clone())
                 }
@@ -1703,7 +1705,13 @@ impl Inner {
                         {
                             Some(device_id)
                         }
-                        Recipient::Contact { id } if manual && self.only_over_bluetooth(id) => {
+                        // Recheck after import. Only a manual send may ask
+                        // the other person to join Wi-Fi (ADR 0025).
+                        Recipient::Contact { id }
+                            if manual
+                                && self.bluetooth_only(id)
+                                && self.usable_contact(id).is_ok_and(|c| !c.online) =>
+                        {
                             Some(&id.0)
                         }
                         _ => None,
