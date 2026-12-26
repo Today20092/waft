@@ -224,6 +224,15 @@ async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
     // A second arrival would land beside the first under another name.
     let landed = std::fs::read_dir(r.downloads_dir()).unwrap().count();
     assert_eq!(landed, sent.len(), "a send arrived twice\n{log}");
+    // A lost final reply can leave a saved send unconfirmed until the
+    // automatic delivery check finishes. It must still end confirmed.
+    a.until(|core| {
+        !core.history().iter().any(|row| {
+            row.direction == Direction::Send
+                && row.results.values().any(RecipientResult::unconfirmed)
+        })
+    })
+    .await;
     let (sender_rows, recipient_rows) = (a.core.history(), r.core.history());
     let named = |rows: &[HistoryEntry], name: &str, direction: Direction| -> Vec<HistoryEntry> {
         (rows.iter())
