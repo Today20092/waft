@@ -26,7 +26,7 @@ The adapter decides nothing. The core decides who is asked and answered, encrypt
 6. The Bluetooth handover proves proximity for that connection alone, even if iroh has already switched paths by the time PeerDrop checks. The normal offer runs on that connection: the receiver's person is asked, and files go as on any network.
 7. However the send ends, the sender closes the connection and stops the network half a second later. The receiver leaves when the connection closes, or after a minute with no transfer.
 
-A phone has one such link at a time. A second send waits even if mDNS or presence found the other phone on the temporary network. A phone asked to join while it is hosting or joined answers "busy".
+A phone has one such link at a time. Only the send that started the link may use it. From the request until both ends release the route, a queued retry cannot use it even if mDNS or presence finds the other phone. A second manual send waits. A receiver gives a previous link half a second to close before answering "busy".
 
 ### Android Wi-Fi
 

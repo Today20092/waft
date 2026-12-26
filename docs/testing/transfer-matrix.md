@@ -249,12 +249,12 @@ possible where the transport decides it (the browser).
 Waft Dev on emulators, 2026-12-26. [Android setup and checks](../android.md#bluetooth-transfer-checks)
 lists the file sizes, network settings and cases still to check on real phones.
 
-| Mode | Ran on | Result |
-| --- | --- | --- |
-| QR, Wi-Fi Direct fallback | Android 15 and 17 | Both directions passed. Stop removed the group after returning from Send. |
-| Bluetooth, unpaired | Android 15 and 17 | With mobile data off and no saved Wi-Fi, the JPEG and 500 MB video matched in both directions through Send. |
-| Bluetooth, Contacts only | Two Android 15 devices and an unpaired third | The pair found each other and sent. The third device saw neither of them. |
-| Hardware | Galaxy S25 and another Android 10+ phone | Not run. Check both hotspot types, both directions and reconnection after cancellation. |
+| Mode                      | Ran on                                       | Result                                                                                                      |
+| ------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| QR, Wi-Fi Direct fallback | Android 15 and 17                            | Both directions passed. Stop removed the group after returning from Send.                                   |
+| Bluetooth, unpaired       | Android 15 and 17                            | With mobile data off and no saved Wi-Fi, the JPEG and 500 MB video matched in both directions through Send. |
+| Bluetooth, Contacts only  | Two Android 15 devices and an unpaired third | The pair found each other and sent. The third device saw neither of them.                                   |
+| Hardware                  | Galaxy S25 and another Android 10+ phone     | Not run. Check both hotspot types, both directions and reconnection after cancellation.                     |
 
 ### Waft ↔ PeerDrop programs (#597, 2026-12-13)
 
