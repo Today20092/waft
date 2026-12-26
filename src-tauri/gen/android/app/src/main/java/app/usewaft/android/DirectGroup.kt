@@ -28,6 +28,7 @@ internal class DirectGroup(
   private var channel: WifiP2pManager.Channel? = null
   private var registered = false
   private var active = false
+  private var retries = 0
   private var stopping = false
   private val deadline = Runnable { close() }
 
@@ -35,10 +36,21 @@ internal class DirectGroup(
     try {
       val ch = manager.initialize(app, handler.looper) { lost() } ?: return lost()
       channel = ch
-      val config = WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(password).build()
       val changes = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
       ContextCompat.registerReceiver(app, this, changes, ContextCompat.RECEIVER_NOT_EXPORTED)
       registered = true
+      create()
+    } catch (_: RuntimeException) {
+      close()
+      lost()
+    }
+  }
+
+  private fun create() {
+    val ch = channel ?: return
+    if (stopping) return close()
+    try {
+      val config = WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(password).build()
       // Success means Android accepted the request. The group can come up later.
       manager.createGroup(ch, config, this)
     } catch (_: RuntimeException) {
@@ -50,6 +62,12 @@ internal class DirectGroup(
   override fun onSuccess() = checkGroup()
 
   override fun onFailure(reason: Int) {
+    // removeGroup is asynchronous. A queued send may get here while
+    // Android is still dismantling the previous group.
+    if (!stopping && reason == WifiP2pManager.BUSY && retries++ < 3) {
+      handler.postDelayed(::create, 500)
+      return
+    }
     close()
     lost()
   }

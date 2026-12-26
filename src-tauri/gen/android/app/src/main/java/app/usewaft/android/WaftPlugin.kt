@@ -827,6 +827,14 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
   }
 }
 
+/** A VPN or an administrator can forbid selecting another network. */
+internal fun ConnectivityManager.bindForWaft(network: Network?): Boolean =
+  try {
+    bindProcessToNetwork(network)
+  } catch (_: SecurityException) {
+    false
+  }
+
 /**
  * Network changes for the life of the process, not of the Activity: the core
  * outlives the Activity once Waft is swiped from Recents, and still needs to
@@ -862,7 +870,7 @@ internal object NetworkWatch {
   private fun unbind(): Boolean {
     val ours = local ?: return false
     local = null
-    return cm.boundNetworkForProcess == ours && cm.bindProcessToNetwork(null)
+    return cm.boundNetworkForProcess == ours && cm.bindForWaft(null)
   }
 
   /** After a Wi-Fi QR join, Android can leave mobile data as the default.
@@ -887,7 +895,7 @@ internal object NetworkWatch {
     }?.first
     if (wifi == bound) return
     unbind()
-    if (wifi != null && cm.bindProcessToNetwork(wifi)) local = wifi
+    if (wifi != null && cm.bindForWaft(wifi)) local = wifi
   }
 
   @Synchronized
