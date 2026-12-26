@@ -92,7 +92,7 @@ async fn a_browser_download_is_received_not_saved() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
-    let a = Device::start("Alpha").await;
+    let mut a = Device::start("Alpha").await;
     let mut stranger = Device::start("Stranger").await;
     // Even hidden from Nearby: the link is the permission.
     a.core.set_discoverability(Discoverability::Off).unwrap();
@@ -110,6 +110,9 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
         .await
         .unwrap();
     assert_eq!(stranger.finished(&sent).await, TransferOutcome::Completed);
+    // The sender can finish before the receiver records its History row.
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("footage.mov"), b"raw footage");
     let row = a.core.history().into_iter().next().unwrap();
     assert_eq!(row.peer_name.as_deref(), Some("Stranger"));
