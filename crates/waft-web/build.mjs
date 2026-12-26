@@ -61,8 +61,18 @@ if (!dev) {
 	const wasm = 'public/wasm/waft_web_bg.wasm'
 	run(process.execPath, [
 		'node_modules/binaryen/bin/wasm-opt',
-		'--all-features',
+		// Match rustc --print cfg --target wasm32-unknown-unknown. With
+		// --all-features Binaryen can emit modules V8 rejects (#272).
+		'--enable-bulk-memory',
+		'--enable-multivalue',
+		'--enable-mutable-globals',
+		'--enable-nontrapping-float-to-int',
+		'--enable-reference-types',
+		'--enable-sign-ext',
 		'-Oz',
+		// Inlining shrinks the raw module but costs more after Brotli (#272).
+		'--skip-pass',
+		'inlining-optimizing',
 		wasm,
 		'-o',
 		wasm,
