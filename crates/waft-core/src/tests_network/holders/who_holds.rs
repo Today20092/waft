@@ -222,6 +222,56 @@ async fn headless_holder(invite: HeadlessInvite) -> Device {
     h
 }
 
+/// A friend link grants access to the holder alone. Exercise both the
+/// initial pairing and the exchange of device lists on reconnect.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_friend_stays_local_across_restarts() {
+    let h = headless_holder(HeadlessInvite::Owner).await;
+    let mut phone = Device::start("Phone").await;
+    let link = h.core.create_invite_link().await.unwrap();
+    phone.core.pair_by_link(&link.url).await.unwrap();
+    let id = h.id();
+    phone
+        .until(|core| {
+            contact_of(core, &id).and_then(|c| c.my_device_request)
+                == Some(MyDeviceRequest::Received)
+        })
+        .await;
+    phone
+        .core
+        .set_contact_kind(&id, ContactKind::MyDevice)
+        .unwrap();
+    h.until(|core| kind_of(core, &phone.id()) == Some(ContactKind::MyDevice))
+        .await;
+
+    let (platform, storage) = off(h).await;
+    *platform.invite.lock().unwrap() = HeadlessInvite::Contacts {
+        minutes: 10,
+        reusable: true,
+    };
+    let h = Device::open(platform, storage).await;
+    let friend = Device::start("Friend").await;
+    let link = h.core.create_invite_link().await.unwrap();
+    friend.core.pair_by_link(&link.url).await.unwrap();
+    let (platform, storage) = off(h).await;
+    *platform.invite.lock().unwrap() = HeadlessInvite::Closed;
+    let other = Device::start("Other").await;
+    pair(&mut phone, &other).await;
+    let h = Device::open(platform, storage).await;
+    // The owner's ordinary contact crosses the same sync boundary.
+    h.until(|core| kind_of(core, &other.id()) == Some(ContactKind::Person))
+        .await;
+    friend
+        .until(|core| contact_of(core, &id).is_some_and(|c| c.online))
+        .await;
+    assert!(contact_of(&h.core, &friend.id()).unwrap().holder_only);
+    assert!(contact_of(&phone.core, &friend.id()).is_none());
+    assert!(contact_of(&friend.core, &id).unwrap().devices.is_empty());
+    for d in [phone, h, friend, other] {
+        d.core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unconfirmed_owner_invitation_does_not_survive_holder_setup() {
     let h = headless_holder(HeadlessInvite::Owner).await;
