@@ -1129,7 +1129,10 @@ impl Core {
             self.inner.announce_profile();
         }
         #[cfg(not(target_family = "wasm"))]
-        if settings.bluetooth_nearby != before.bluetooth_nearby {
+        if settings.bluetooth_nearby != before.bluetooth_nearby
+            || settings.discoverability != before.discoverability
+            || profile_changed
+        {
             if !settings.bluetooth_nearby {
                 self.inner.nearby.stop_bluetooth();
             }

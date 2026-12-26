@@ -492,7 +492,8 @@ impl Inner {
         let token =
             visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
-        self.show_over_bluetooth();
+        // A Wi-Fi change reannounces mDNS. Rotating the Bluetooth hint
+        // here would also invalidate the next handover during a send.
         let rev = data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<4>());
         // It answers v1 too; the newest is the one named.
         let details = format!("v={} rev={rev}", peerdrop::v2::PROTOCOL);
