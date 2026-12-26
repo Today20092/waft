@@ -85,7 +85,16 @@ async function openSettings(
 		return update
 	})
 	const patchSettings = vi.fn(async () => ({}))
+	const moveHeldDir = vi.fn(async () => {})
 	const client = {
+		pickFolder: async () => 'D:/Held',
+		moveHeldDir,
+		listContacts: async () => [],
+		myDevice: async () => ({
+			name: 'Studio PC',
+			id: 'me',
+			deviceKind: 'computer',
+		}),
 		onEvent: () => () => {},
 		onUpdate: () => () => {},
 		onHotspotStopped: () => () => {},
@@ -147,7 +156,13 @@ async function openSettings(
 		</CoreProvider>
 	)
 	await settle()
-	return { checkForUpdate, installUpdate, setOpenAtLogin, patchSettings }
+	return {
+		checkForUpdate,
+		installUpdate,
+		setOpenAtLogin,
+		patchSettings,
+		moveHeldDir,
+	}
 }
 
 function showNotifications() {
@@ -793,6 +808,63 @@ describe('Holding in Settings', () => {
 		expect(screen.getByRole('button', { name: /Hold sends/ })).not.toBeNull()
 	})
 
+	it('offers only limits that fit and validates a custom retention period', async () => {
+		holdingNow = { ...noHolding, available: true, maxLimitBytes: 12 * 2 ** 30 }
+		const { patchSettings } = await openSettings(null)
+		fireEvent.click(screen.getByRole('button', { name: /Hold sends/ }))
+		await settle()
+		const tile = screen.getByRole('button', { name: /Storage limit/ })
+		fireEvent.click(tile)
+		expect(screen.queryByRole('button', { name: '25 GB' })).toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: '5 GB' }))
+		expect(patchSettings).toHaveBeenCalledWith({ holdLimitBytes: 5 * 2 ** 30 })
+		expect(document.activeElement).toBe(tile)
+		const days = screen.getByRole('button', { name: /Keep for/ })
+		fireEvent.click(days)
+		fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+		const input = screen.getByRole('spinbutton')
+		fireEvent.change(input, { target: { value: '31' } })
+		fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+		expect(patchSettings).toHaveBeenCalledTimes(1)
+		fireEvent.change(input, { target: { value: '11' } })
+		fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+		expect(patchSettings).toHaveBeenLastCalledWith({ holdKeepDays: 11 })
+		expect(document.activeElement).toBe(days)
+	})
+	it('selects the right delivery even for two copies of the same send', async () => {
+		holdingNow = {
+			...noHolding,
+			available: true,
+			items: [held('a', 'laptop'), held('a', 'tablet')],
+		}
+		await openSettings(null)
+		fireEvent.click(screen.getByRole('button', { name: /Hold sends/ }))
+		await settle()
+		const rows = screen.getAllByRole('button', { name: /→/ })
+		expect(rows[0].getAttribute('aria-pressed')).toBe('true')
+		fireEvent.click(rows[1])
+		expect(rows[0].getAttribute('aria-pressed')).toBe('false')
+		expect(rows[1].getAttribute('aria-pressed')).toBe('true')
+		expect(screen.getByText('Studio PC')).toBeTruthy()
+	})
+	it('leaves held files in place until the folder change is confirmed', async () => {
+		holdingNow = { ...noHolding, available: true }
+		const { moveHeldDir } = await openSettings(null)
+		fireEvent.click(screen.getByRole('button', { name: /Hold sends/ }))
+		await settle()
+		const choose = async () => {
+			fireEvent.click(screen.getByRole('button', { name: /Kept in/ }))
+			await settle()
+		}
+		await choose()
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await settle()
+		expect(moveHeldDir).not.toHaveBeenCalled()
+		await choose()
+		fireEvent.click(screen.getByRole('button', { name: 'Move and restart' }))
+		await settle()
+		expect(moveHeldDir).toHaveBeenCalledExactlyOnceWith('D:/Held')
+	})
 	it('sums up usage and sends while on', async () => {
 		holdOn = true
 		holdingNow = {

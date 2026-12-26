@@ -1,4 +1,11 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
@@ -22,16 +29,21 @@ async function openPeople(
 	contacts: ReturnType<typeof contact>[],
 	onExternalLink?: WaftClient['onExternalLink']
 ) {
+	const listeners = new Set<Parameters<WaftClient['onEvent']>[0]>()
 	const client = {
 		onExternalLink: onExternalLink ?? (() => () => {}),
 		listDropFolders: async () => [],
-		onEvent: () => () => {},
+		onEvent: (fn: Parameters<WaftClient['onEvent']>[0]) => {
+			listeners.add(fn)
+			return () => listeners.delete(fn)
+		},
 		getSettings: async () => ({ theme: 'system', accent: 'periwinkle' }),
 		listContacts: async () => contacts,
 		holding: async () => ({ available: false, items: [] }),
 		myDevice: async () => ({ id: 'me', name: 'My laptop' }),
 	} as unknown as WaftClient
 	const onOpenMap = vi.fn()
+	const onSend = vi.fn()
 	render(
 		<CoreProvider client={client}>
 			<ToastProvider>
@@ -40,7 +52,7 @@ async function openPeople(
 						<Routes>
 							<Route
 								path="/contacts"
-								element={<ContactsPage onOpenMap={onOpenMap} />}
+								element={<ContactsPage onOpenMap={onOpenMap} onSend={onSend} />}
 							/>
 						</Routes>
 					</ExternalLinks>
@@ -49,7 +61,14 @@ async function openPeople(
 		</CoreProvider>
 	)
 	await act(async () => {})
-	return { onOpenMap }
+	return {
+		onOpenMap,
+		onSend,
+		update: (data: Contact[]) =>
+			act(async () => {
+				for (const fn of listeners) fn({ kind: 'contacts', data })
+			}),
+	}
 }
 
 async function openDetail(
@@ -102,7 +121,9 @@ it('leaves Sam’s details before acknowledging Lee’s device request', async (
 		return () => {}
 	})
 	await act(async () => {
-		fireEvent.click(screen.getByText('Sam'))
+		fireEvent.click(
+			within(screen.getByRole('region', { name: 'Sam' })).getByText('Sam')
+		)
 	})
 	expect(screen.queryByText('Lee')).toBeNull()
 	const rendered = vi.fn(() => expect(screen.getByText('Lee')).toBeTruthy())
@@ -193,29 +214,53 @@ describe('Face of another of my devices', () => {
 	})
 })
 
-// ADR 0014: People lists My devices first, then contacts, and opens the map.
 describe('People', () => {
+	it('starts with My devices when only my phone is paired', async () => {
+		await openPeople([contact('phone', 'My phone', 'myDevice')])
+		expect(
+			screen.getByRole('button', { name: 'My devices', pressed: true })
+		).toBeTruthy()
+		expect(screen.getByText('My phone')).toBeTruthy()
+	})
+	it('never redirects Send to a different person when a device request arrives', async () => {
+		const sam = contact('sam', 'Sam', 'person')
+		const lee = contact('lee', 'Lee', 'person')
+		const { update, onSend } = await openPeople([sam, lee])
+		fireEvent.click(screen.getByRole('button', { name: /Sam/, pressed: false }))
+		expect(screen.getByRole('button', { name: 'Send to Sam' })).toBeTruthy()
+		await update([{ ...sam, myDeviceRequest: 'received' }, lee] as Contact[])
+		expect(screen.queryByRole('button', { name: /Send to/ })).toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: /Lee/, pressed: false }))
+		fireEvent.click(screen.getByRole('button', { name: 'Send to Lee' }))
+		expect(onSend).toHaveBeenCalledExactlyOnceWith('lee')
+	})
 	it('invites adding a device when there are none, and opens the map', async () => {
 		const { onOpenMap } = await openPeople([contact('a', 'Sara', 'person')])
 
 		expect(screen.getByRole('heading', { name: 'People' })).not.toBeNull()
+		expect(screen.getByRole('button', { name: 'Send to Sara' })).not.toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: 'My devices' }))
 		expect(screen.getByText(/Add your laptop or tablet/)).not.toBeNull()
-		expect(screen.getByText('Sara')).not.toBeNull()
+		expect(screen.queryByText('Sara')).toBeNull()
 		fireEvent.click(screen.getByRole('button', { name: 'Map' }))
 		expect(onOpenMap).toHaveBeenCalledOnce()
 	})
 
-	it('lists my devices before contacts', async () => {
-		await openPeople([
+	it('sends to the selected contact and keeps the selection across tabs', async () => {
+		const { onSend } = await openPeople([
 			contact('a', 'Sara', 'person'),
 			contact('b', 'My phone', 'myDevice'),
+			{ ...contact('c', 'Jo', 'person'), online: false },
 		])
 
 		expect(screen.queryByText(/Add your laptop or tablet/)).toBeNull()
-		const sections = screen.getAllByRole('heading', { level: 2 })
-		expect(sections.map((h) => h.textContent)).toEqual([
-			'My devices',
-			'Contacts',
-		])
+		fireEvent.click(screen.getByRole('button', { name: /Jo/, pressed: false }))
+		fireEvent.click(screen.getByRole('button', { name: 'My devices' }))
+		expect(screen.getByText('My phone')).toBeTruthy()
+		fireEvent.click(
+			screen.getByRole('button', { name: 'People', pressed: false })
+		)
+		fireEvent.click(screen.getByRole('button', { name: 'Send to Jo' }))
+		expect(onSend).toHaveBeenCalledWith('c')
 	})
 })

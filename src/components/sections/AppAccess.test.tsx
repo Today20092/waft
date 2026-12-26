@@ -96,7 +96,9 @@ describe('App access', () => {
 		await press('Allow an app')
 		const ask = screen.getByRole('switch', { name: 'Ask me each time' })
 		expect(screen.getByText('Nothing is saved until you accept.')).toBeTruthy()
+		expect(screen.getByText('30 days · Ask before saving')).toBeTruthy()
 		fireEvent.click(ask)
+		expect(screen.getByText('30 days · Save automatically')).toBeTruthy()
 		expect(screen.getByText('Its files are saved without asking.')).toBeTruthy()
 		expect(screen.queryByText('Nothing is saved until you accept.')).toBeNull()
 	})
@@ -109,6 +111,8 @@ describe('App access', () => {
 		await press('Make its link')
 		expect(screen.getByRole('alert').textContent).toContain('Pick a file')
 		await press('Choose a folder')
+		expect(screen.getByText('TV · Fetches C:\\Photos')).toBeTruthy()
+		expect(screen.queryByText(/Ask before saving/)).toBeNull()
 		await press('Make its link')
 		expect(client.createAppToken).toHaveBeenCalledWith(
 			expect.objectContaining({

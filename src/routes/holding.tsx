@@ -12,7 +12,7 @@ export function HoldingPage() {
 	// Phones, tablets and the browser never hold: back to Settings.
 	if (holding && !holding.available) return <Navigate to="/settings" replace />
 	return (
-		<ScreenShell title={t('holding.title')} back nav="settings">
+		<ScreenShell title={t('holding.title')} wide back nav="settings">
 			{settings && <HoldingSettings settings={settings} />}
 		</ScreenShell>
 	)

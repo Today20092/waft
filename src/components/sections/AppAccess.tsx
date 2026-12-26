@@ -1,4 +1,4 @@
-import { PlugsConnectedIcon } from '@phosphor-icons/react'
+import { PlugsConnectedIcon, ShieldCheckIcon } from '@phosphor-icons/react'
 import { useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -24,6 +24,7 @@ import { IS_IOS, IS_MAC, IS_MOBILE, openInBrowser } from '@/lib/platform'
 import { ConfirmSheet } from './ConfirmSheet'
 import { type Setting, SettingsList } from './SettingsList'
 import { ShareLink } from './ShareLink'
+import { AppAccessArt } from './TransferArt'
 
 const DAY = 86_400_000
 const LASTS = { once: DAY, month: 30 * DAY, always: undefined } as const
@@ -251,6 +252,38 @@ export function AllowAppForm({
 					</div>
 				</div>
 			)}
+			<div className="flex items-center gap-3 rounded-3xl bg-muted p-4 text-sm">
+				<ShieldCheckIcon
+					aria-hidden
+					className="size-8 shrink-0 text-primary"
+					weight="duotone"
+				/>
+				<div className="min-w-0 wrap-anywhere">
+					<strong>
+						{label.trim() || t('appAccess.allow')} ·{' '}
+						{fetches
+							? path
+								? t('appAccess.fetches', { path })
+								: t('appAccess.nothingPicked')
+							: t('appAccess.sendsTo', {
+									folder: folder
+										? folderLabel(folder)
+										: t('receiveScreen.downloads'),
+								})}
+					</strong>
+					<p className="text-muted-foreground">
+						{t(
+							lasts === 'once'
+								? 'appAccess.lastsOnce'
+								: lasts === 'month'
+									? 'appAccess.lastsMonth'
+									: 'appAccess.lastsAlways'
+						)}
+						{!fetches &&
+							` · ${t(ask ? 'appAccess.askPreview' : 'appAccess.autoPreview')}`}
+					</p>
+				</div>
+			</div>
 			<p
 				id={note}
 				role="alert"
@@ -375,16 +408,22 @@ export function AppAccessSettings() {
 
 	return (
 		<div className="flex flex-col gap-4">
-			<p className="m-0 text-muted-foreground text-sm">
-				{t('appAccess.intro')}{' '}
-				<button
-					type="button"
-					className="text-foreground underline underline-offset-4"
-					onClick={() => void openInBrowser('https://usewaft.app/peerdrop')}
-				>
-					{t('appAccess.learn')}
-				</button>
-			</p>
+			<div className="grid gap-2 rounded-3xl bg-muted/60 p-4 text-center">
+				<AppAccessArt />
+				<h2 className="font-extrabold text-lg tracking-tight">
+					{t(IS_MOBILE ? 'appAccess.preview' : 'appAccess.previewDesktop')}
+				</h2>
+				<p className="m-0 text-muted-foreground text-sm">
+					{t('appAccess.intro')}{' '}
+					<button
+						type="button"
+						className="text-foreground underline underline-offset-4"
+						onClick={() => void openInBrowser('https://usewaft.app/peerdrop')}
+					>
+						{t('appAccess.learn')}
+					</button>
+				</p>
+			</div>
 			{tokens && tokens.length > 0 && (
 				<AppTokenList tokens={tokens} onRemove={setRemoving} />
 			)}
@@ -393,7 +432,7 @@ export function AppAccessSettings() {
 			)}
 			<Button
 				size="lg"
-				className="self-start rounded-full"
+				className="w-full rounded-full"
 				onClick={() => setAllowing(true)}
 			>
 				<PlugsConnectedIcon aria-hidden />

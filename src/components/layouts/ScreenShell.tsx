@@ -13,6 +13,7 @@ interface ScreenShellProps {
 	nav?: NavKey
 	/** A small action at the header's end, e.g. People's map. */
 	headerAction?: ReactNode
+	wide?: boolean
 	/** The screen's one primary action (plus at most one secondary), pinned to the bottom. */
 	action?: ReactNode
 	children: ReactNode
@@ -24,6 +25,7 @@ export function ScreenShell({
 	back,
 	nav = 'send',
 	headerAction,
+	wide,
 	action,
 	children,
 }: ScreenShellProps) {
@@ -50,11 +52,7 @@ export function ScreenShell({
 						key={title}
 						initial={{ opacity: 0, y: 4 }}
 						animate={{ opacity: 1, y: 0 }}
-						className={
-							nav === 'settings' && !back
-								? 'truncate px-1 font-extrabold text-2xl tracking-tight'
-								: 'truncate px-1 font-semibold text-base @3xl:text-lg'
-						}
+						className="truncate px-1 font-extrabold text-2xl tracking-tight"
 					>
 						{title}
 					</motion.h1>
@@ -82,9 +80,11 @@ export function ScreenShell({
 						animate={{ opacity: 1, y: 0 }}
 						transition={spring.smooth}
 						className={
-							nav === 'settings' && !back
-								? 'mx-auto flex max-w-3xl flex-col gap-4'
-								: 'mx-auto flex max-w-xl flex-col gap-4'
+							wide
+								? 'mx-auto flex max-w-5xl flex-col gap-4'
+								: nav === 'settings' && !back
+									? 'mx-auto flex max-w-3xl flex-col gap-4'
+									: 'mx-auto flex max-w-xl flex-col gap-4'
 						}
 					>
 						{children}

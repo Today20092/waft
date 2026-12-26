@@ -5,6 +5,10 @@ import {
 	UserCheckIcon,
 	UsersThreeIcon,
 } from '@phosphor-icons/react'
+import fox from '@/assets/waftlings/fox.webp?inline'
+import rabbit from '@/assets/waftlings/rabbit.webp?inline'
+import redpanda from '@/assets/waftlings/red-panda.webp?inline'
+import tiger from '@/assets/waftlings/tiger.webp?inline'
 import type { Discoverability } from '@/core'
 
 const ink = 'var(--brand-ink)'
@@ -22,38 +26,14 @@ function shade(color: string, percent: number) {
 }
 
 const portraits = [
+	{ transform: 'translate(39 74) scale(.91)', contact: false, animal: rabbit },
 	{
-		transform: 'translate(39 74) scale(.88)',
-		contact: false,
-		skin: tint(peach, 66),
-		shirt: tint(
-			'color-mix(in oklab, var(--warning) 35%, var(--destructive))',
-			66
-		),
-		hair: 'M-12 7Q-16-16 0-15Q16-15 12 9L8 9L8-1Q4-1-2-8Q-4-2-9 0L-8 7Z',
-	},
-	{
-		transform: 'translate(91 27) scale(1.1)',
+		transform: 'translate(91 27) scale(1.15)',
 		contact: true,
-		skin: tint(peach, 86),
-		shirt: mint,
-		hair: 'M-11 0Q-14-11-6-13Q-2-18 4-13Q14-14 10 1L6-7Q3-2-8-3L-10 2Z',
+		animal: redpanda,
 	},
-	{
-		transform: 'translate(233 88) scale(1.09)',
-		contact: true,
-		skin: shade(peach, 55),
-		shirt: tint(violet, 60),
-		hair: 'M-11 1Q-18-3-13-9Q-15-15-8-15Q-3-21 2-16Q9-18 11-12Q18-9 11 0L7-5Q0-3-7-7Z',
-	},
-	{
-		transform: 'translate(283 41) scale(.87)',
-		contact: false,
-		skin: shade(peach, 78),
-		shirt:
-			'color-mix(in oklab, var(--brand-mint) 54%, var(--brand-periwinkle))',
-		hair: 'M-10 0Q-13-14-2-13Q3-17 11-10L10-2Q8-8 3-8L-6-6Z',
-	},
+	{ transform: 'translate(233 88) scale(1.12)', contact: true, animal: tiger },
+	{ transform: 'translate(283 41) scale(.93)', contact: false, animal: fox },
 ]
 
 export function AudienceArt({ value }: { value: Discoverability }) {
@@ -79,7 +59,7 @@ export function AudienceArt({ value }: { value: Discoverability }) {
 					d="M35 73L160 58L282 44M89 27L160 58L236 89"
 				/>
 			</g>
-			{portraits.map(({ transform, contact, shirt, skin, hair }) => (
+			{portraits.map(({ transform, contact, animal }) => (
 				<g
 					key={transform}
 					transform={transform}
@@ -89,22 +69,7 @@ export function AudienceArt({ value }: { value: Discoverability }) {
 							: 0.15
 					}
 				>
-					<circle
-						r="21"
-						fill={shade(violet, 32)}
-						stroke={tint(shade(violet, 40), 85)}
-					/>
-					<path d="M-15 14Q0-3 15 14A20.5 20.5 0 0 1-15 14" fill={shirt} />
-					<rect x="-4" y="3" width="8" height="9" rx="4" fill={skin} />
-					<ellipse cy="-1" rx="10" ry="10.5" fill={skin} />
-					<path fill={ink} d={hair} />
-					<path
-						d="M-4 0v.6M4 0v.6M-2 4Q0 5.5 2 4"
-						fill="none"
-						stroke={ink}
-						strokeWidth="1.5"
-						strokeLinecap="round"
-					/>
+					<image x="-24" y="-24" width="48" height="48" href={animal} />
 				</g>
 			))}
 			<g transform="rotate(7 160 58)">

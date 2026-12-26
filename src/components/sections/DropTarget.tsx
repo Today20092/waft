@@ -1,15 +1,11 @@
-import { UploadSimpleIcon } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
+import { PickArt, TransferArt } from './TransferArt'
 
-/**
- * Where files and folders go in. The whole window takes drops (see
- * useFileDrop); this highlights while something is dragged over it. The
- * buttons work everywhere.
- */
+/** The whole window takes drops (useFileDrop). This panel highlights the target. */
 export function DropTarget({
 	compact,
 	dragging,
@@ -24,6 +20,10 @@ export function DropTarget({
 	onText?: () => void
 }) {
 	const { t } = useTranslation()
+	const tile = cn(
+		'h-auto min-w-0 flex-col gap-1.5 whitespace-normal rounded-2xl border-0 bg-background px-1 font-semibold text-sm [overflow-wrap:anywhere] sm:h-auto',
+		compact ? 'min-h-11' : 'min-h-20'
+	)
 	return (
 		// Swells a little while files hover over it, as if ready to catch them.
 		<motion.section
@@ -31,32 +31,12 @@ export function DropTarget({
 			animate={{ scale: dragging ? 1.02 : 1 }}
 			transition={spring.bouncy}
 			className={cn(
-				'flex flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed px-4 text-center transition-colors',
-				compact ? 'py-5' : 'py-10',
-				dragging ? 'border-primary bg-primary/10' : 'border-border bg-muted/30'
+				'flex flex-col items-center justify-center gap-3 rounded-3xl p-3.5 text-center transition-colors',
+				dragging ? 'bg-primary/10 ring-2 ring-primary' : 'bg-muted/60'
 			)}
 		>
-			<motion.span
-				aria-hidden
-				animate={dragging ? { y: [0, -5, 0] } : { y: 0 }}
-				transition={
-					dragging
-						? {
-								duration: 0.9,
-								repeat: Number.POSITIVE_INFINITY,
-								ease: 'easeInOut',
-							}
-						: spring.snappy
-				}
-			>
-				<UploadSimpleIcon
-					className={cn(
-						'size-6 transition-colors',
-						dragging ? 'text-primary' : 'text-muted-foreground'
-					)}
-				/>
-			</motion.span>
-			<p className="text-muted-foreground text-sm" aria-live="polite">
+			{!compact && <TransferArt direction="send" />}
+			<p className="font-bold tracking-tight" aria-live="polite">
 				{dragging ? (
 					t('sendScreen.dropNow')
 				) : (
@@ -68,15 +48,28 @@ export function DropTarget({
 					</>
 				)}
 			</p>
-			<div className="flex gap-2">
-				<Button size="sm" variant="outline" onClick={onFiles} data-pick-files>
+			<div
+				className={cn(
+					'grid w-full gap-2',
+					onText ? 'grid-cols-3' : 'grid-cols-2'
+				)}
+			>
+				<Button
+					variant="ghost"
+					className={tile}
+					onClick={onFiles}
+					data-pick-files
+				>
+					{!compact && <PickArt kind="files" />}
 					{t('sendScreen.files')}
 				</Button>
-				<Button size="sm" variant="outline" onClick={onFolder}>
+				<Button variant="ghost" className={tile} onClick={onFolder}>
+					{!compact && <PickArt kind="folder" />}
 					{t('sendScreen.folder')}
 				</Button>
 				{onText && (
-					<Button size="sm" variant="outline" onClick={onText}>
+					<Button variant="ghost" className={tile} onClick={onText}>
+						{!compact && <PickArt kind="text" />}
 						{t('sendScreen.text')}
 					</Button>
 				)}

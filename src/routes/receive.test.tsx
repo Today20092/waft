@@ -206,8 +206,11 @@ describe('Receive idle', () => {
 	afterEach(cleanup)
 
 	// ADR 0014: in the apps, say most files need no action here.
-	it('says files from contacts and nearby devices arrive on their own', async () => {
+	it('shows automatic arrivals and lets the user change the save folder', async () => {
+		const patchSettings = vi.fn()
 		const client = {
+			pickFolder: async () => '/storage/0/Photos',
+			patchSettings,
 			onEvent: () => () => {},
 			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
 			questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
@@ -228,6 +231,16 @@ describe('Receive idle', () => {
 		)
 		await settle()
 		expect(screen.getByText(/arrive on their own/)).not.toBeNull()
+		fireEvent.click(
+			screen.getByRole('button', {
+				name: 'Change folder',
+				description: 'Save to Downloads',
+			})
+		)
+		await settle()
+		expect(patchSettings).toHaveBeenCalledWith({
+			downloadDir: { kind: 'path', path: '/storage/0/Photos' },
+		})
 	})
 })
 

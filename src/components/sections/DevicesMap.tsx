@@ -7,6 +7,7 @@ import {
 import { useReducedMotion } from 'motion/react'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ContactFace } from '@/components/sections/ContactFace'
+import { ContactGrid } from '@/components/sections/ContactGrid'
 import { ContactList } from '@/components/sections/ContactList'
 import { Button } from '@/components/ui/button'
 import type { Contact, DeviceKind, OutboxEntry } from '@/core'
@@ -78,6 +79,7 @@ export function DevicesMap({
 	const { t } = useTranslation()
 	const reduce = useReducedMotion()
 	const box = useRef<HTMLDivElement>(null)
+	const details = useRef<HTMLElement>(null)
 	const arrow = useId()
 	const [width, setWidth] = useState(0)
 	const [selected, setSelected] = useState(initialSelected ?? null)
@@ -103,7 +105,12 @@ export function DevicesMap({
 	const held = sends.filter(isHeld)
 	const route = held.find((s) => s.id === routeId)
 	const all = [...layout.nodes, ...layout.hidden]
+	const mine = all.filter((n) => !n.person).map((n) => n.contact)
 	const node = all.find((n) => n.key === selected)
+	// Selecting a tile replaces the grid, including its focused button.
+	useLayoutEffect(() => {
+		if (selected) details.current?.focus()
+	}, [selected])
 	const older = node && olderVersion(node.contact)
 	const keyOf = (id: string) => layout.nodeOf.get(id)
 	const nameOf = (id: string) =>
@@ -171,110 +178,120 @@ export function DevicesMap({
 					</button>
 				))}
 
-			<div ref={box} className="relative" style={{ height: layout.height }}>
-				{width > 0 && (
-					<>
-						<Lines
-							layout={layout}
-							held={held}
-							route={route}
-							selected={selected}
-							lit={lit}
-							arrow={arrow}
-							animate={!reduce}
-						/>
-						<div
-							className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
-							style={{ left: layout.cx, top: layout.cy }}
-						>
-							<span className="rounded-full p-1 ring-1 ring-foreground/30">
-								<ContactFace
-									contact={{
-										name: me.name,
-										icon: me.kind,
-										photo: me.photo,
-										presence: 'mine',
-										seed: me.id,
-									}}
-									size={48}
-									showLabel={false}
-								/>
-							</span>
-							<span className="sr-only">
-								{me.name}, {t('contacts.thisDevice')}
-							</span>
-						</div>
-						<ul className="contents">
-							{layout.nodes.map((n) => (
-								<li
-									key={n.key}
-									className="absolute -translate-x-1/2"
-									style={{ left: n.x, top: n.y - NODE / 2 }}
-								>
-									<button
-										type="button"
-										aria-pressed={selected === n.key}
-										aria-label={[
-											n.contact.name,
-											full(n),
-											n.holds && t('devices.holdsSends'),
-											waitsHere(n) && t('devices.waitingHere'),
-										]
-											.filter(Boolean)
-											.join(', ')}
-										onClick={() => {
-											setRouteId(null)
-											setSelected(n.key)
+			<div className="rounded-3xl bg-muted/60 px-1 py-3">
+				<div ref={box} className="relative" style={{ height: layout.height }}>
+					{width > 0 && (
+						<>
+							<Lines
+								layout={layout}
+								held={held}
+								route={route}
+								selected={selected}
+								lit={lit}
+								arrow={arrow}
+								animate={!reduce}
+							/>
+							<div
+								className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
+								style={{ left: layout.cx, top: layout.cy }}
+							>
+								<span className="rounded-full p-1 ring-1 ring-foreground/30">
+									<ContactFace
+										contact={{
+											name: me.name,
+											icon: me.kind,
+											photo: me.photo,
+											presence: 'mine',
+											seed: me.id,
 										}}
-										className={cn(
-											'flex w-22 flex-col items-center gap-1 rounded-xl outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring',
-											lit && !lit.has(n.key) && 'opacity-35'
-										)}
+										size={48}
+										showLabel={false}
+									/>
+								</span>
+								<span className="sr-only">
+									{me.name}, {t('contacts.thisDevice')}
+								</span>
+							</div>
+							<ul className="contents">
+								{layout.nodes.map((n) => (
+									<li
+										key={n.key}
+										className="absolute -translate-x-1/2"
+										style={{ left: n.x, top: n.y - NODE / 2 }}
 									>
-										<span
+										<button
+											type="button"
+											aria-pressed={selected === n.key}
+											aria-label={[
+												n.contact.name,
+												full(n),
+												n.holds && t('devices.holdsSends'),
+												waitsHere(n) && t('devices.waitingHere'),
+											]
+												.filter(Boolean)
+												.join(', ')}
+											onClick={() => {
+												setRouteId(null)
+												setSelected(n.key)
+											}}
 											className={cn(
-												'relative rounded-full',
-												(lit?.has(n.key) || selected === n.key) &&
-													'ring-2 ring-primary ring-offset-2 ring-offset-background'
+												'flex w-22 flex-col items-center gap-1 rounded-xl outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring',
+												lit && !lit.has(n.key) && 'opacity-35'
 											)}
 										>
-											<ContactFace
-												contact={{ ...toFace(n.contact), presence: undefined }}
-												size={NODE}
-												showLabel={false}
-											/>
-											{n.holds && (
-												<span className="absolute -top-1 -right-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground ring-2 ring-background">
-													<PackageIcon
-														aria-hidden
-														weight="bold"
-														className="size-2.5"
-													/>
-												</span>
-											)}
-											{waitsHere(n) && (
-												<span
-													aria-hidden
-													className="absolute -top-0.5 -left-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background"
+											<span
+												className={cn(
+													'relative rounded-full',
+													(lit?.has(n.key) || selected === n.key) &&
+														'ring-2 ring-primary ring-offset-2 ring-offset-background'
+												)}
+											>
+												<ContactFace
+													contact={{
+														...toFace(n.contact),
+														presence: undefined,
+													}}
+													size={NODE}
+													showLabel={false}
 												/>
-											)}
-										</span>
-										<span className="w-full text-center leading-tight">
-											<span className="block truncate text-xs">
-												{n.contact.name}
+												{n.holds && (
+													<span className="absolute -top-1 -right-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground ring-2 ring-background">
+														<PackageIcon
+															aria-hidden
+															weight="bold"
+															className="size-2.5"
+														/>
+													</span>
+												)}
+												{waitsHere(n) && (
+													<span
+														aria-hidden
+														className="absolute -top-0.5 -left-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background"
+													/>
+												)}
 											</span>
-											<span className="block truncate text-[10px] text-muted-foreground">
-												{short(n)}
+											<span className="w-full text-center leading-tight">
+												<span className="block truncate text-xs">
+													{n.contact.name}
+												</span>
+												<span className="block truncate text-[10px] text-muted-foreground">
+													{short(n)}
+												</span>
 											</span>
-										</span>
-									</button>
-								</li>
-							))}
-						</ul>
-					</>
-				)}
+										</button>
+									</li>
+								))}
+							</ul>
+						</>
+					)}
+				</div>
 			</div>
-
+			{!node && !route && mine.length > 0 && (
+				<section className="flex flex-col gap-3 pt-2">
+					<h2 className="font-bold">{t('contacts.myDevices')}</h2>
+					<ContactGrid contacts={mine} onSelect={setSelected} />
+				</section>
+			)}
 			{meHolds && (
 				<p className="flex items-center justify-center gap-1.5 text-muted-foreground text-xs">
 					<PackageIcon aria-hidden className="text-primary" />
@@ -329,8 +346,10 @@ export function DevicesMap({
 
 			{node && !route && (
 				<section
+					ref={details}
+					tabIndex={-1}
 					aria-label={node.contact.name}
-					className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-3"
+					className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/60 p-3 focus-visible:outline-2 focus-visible:outline-ring"
 				>
 					<div className="flex items-start gap-3">
 						<ContactFace
