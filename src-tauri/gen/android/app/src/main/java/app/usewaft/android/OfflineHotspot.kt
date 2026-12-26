@@ -8,8 +8,8 @@ import app.tauri.plugin.JSObject
 
 /**
  * The offline network: a Wi-Fi network without internet this phone hosts
- * (Android 8+, LocalOnlyHotspot), for two devices that share no network. The
- * other one joins it from a QR code, and Nearby and direct transfers run over
+ * (Android 8+, with Wi-Fi Direct as a fallback on Android 10+). The other
+ * device joins it from a QR code, and Nearby and direct transfers run over
  * it. [changed] tells the core the network changed; [stopped] that Android or
  * the user stopped it.
  */
@@ -19,48 +19,98 @@ internal class OfflineHotspot(
   private val changed: () -> Unit,
   private val stopped: () -> Unit,
 ) {
-  /** The network while it runs. */
-  private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+  // Each request owns its callbacks. A late onStarted after Stop must
+  // close its own reservation, never replace the next network.
+  private var current: Request? = null
+  val running: JSObject? get() = current?.details
 
-  /** Its name, password and security while it runs, else null. */
-  val running: JSObject? get() = reservation?.let(::info)
-
-  /** Starts it; Android answers on [handler] with its details or why it couldn't. */
-  fun start(started: (JSObject) -> Unit, failed: (String) -> Unit) {
-    val wifi = app.getSystemService(WifiManager::class.java)
-    try {
-      wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
-        override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
-          this@OfflineHotspot.reservation = reservation
-          // Not the default network, so no callback fires: rebind iroh to the new interface.
-          changed()
-          started(info(reservation))
-        }
-
-        // Android or the user stopped it: the offline network sheet stops showing its QR code.
-        override fun onStopped() {
-          reservation = null
-          changed()
-          stopped()
-        }
-
-        override fun onFailed(reason: Int) = failed(
-          if (reason == ERROR_INCOMPATIBLE_MODE) "Turn off this phone's hotspot or tethering, then try again."
-          else "Android couldn't start the network (error $reason)."
-        )
-      }, handler)
-    } catch (e: Exception) {
-      // Android 8 to 12 also want Location turned on.
-      failed(e.message ?: "Android couldn't start the network.")
-    }
+  fun start(forceDirect: Boolean, started: (JSObject) -> Unit, failed: (String) -> Unit) {
+    if (current != null) return failed("A network is already starting or in use. Stop it first.")
+    val request = Request(started, failed)
+    current = request
+    request.begin(forceDirect)
   }
 
-  /** Stops it, if it runs. Returns whether it ran. */
   fun stop(): Boolean {
-    val ran = reservation != null
-    reservation?.close()
-    reservation = null
-    return ran
+    val request = current ?: return false
+    request.close()
+    return true
+  }
+
+  private inner class Request(
+    val started: (JSObject) -> Unit,
+    val failed: (String) -> Unit,
+  ) : WifiManager.LocalOnlyHotspotCallback() {
+    var details: JSObject? = null
+    private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private var direct: DirectGroup? = null
+    private val timeout = Runnable { close("Android took too long to start Wi-Fi. Please try again.") }
+
+    fun begin(forceDirect: Boolean) {
+      handler.postDelayed(timeout, 25_000)
+      if (forceDirect && Build.VERSION.SDK_INT >= 29) return fallback("The hotspot was skipped for this test.")
+      try {
+        app.getSystemService(WifiManager::class.java).startLocalOnlyHotspot(this, handler)
+      } catch (e: SecurityException) {
+        // Location must also be switched on with Android 8 to 12.
+        close(e.message ?: "Allow access to nearby devices, then try again.")
+      } catch (e: Exception) {
+        fallback(e.message ?: "Android couldn't start the network.")
+      }
+    }
+
+    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+      if (current !== this || direct != null) return reservation.close()
+      this.reservation = reservation
+      ready(info(reservation))
+    }
+
+    override fun onStopped() {
+      if (direct == null) close("Android stopped the network.", unexpected = true)
+    }
+
+    override fun onFailed(reason: Int) = fallback(
+      if (reason == ERROR_INCOMPATIBLE_MODE) "Turn off this phone's hotspot or tethering, then try again."
+      else "Android couldn't start the network (error $reason)."
+    )
+
+    private fun fallback(reason: String) {
+      if (current !== this || direct != null || details != null) return
+      if (Build.VERSION.SDK_INT < 29) return close(reason)
+      val manager = app.getSystemService(android.net.wifi.p2p.WifiP2pManager::class.java)
+        ?: return close(reason)
+      val group = DirectGroup(app, handler, manager, ::ready) {
+        close("$reason Wi-Fi Direct couldn’t start either.", unexpected = true)
+      }
+      direct = group
+      group.start()
+    }
+
+    private fun ready(value: JSObject) {
+      if (current !== this || details != null) return
+      handler.removeCallbacks(timeout)
+      details = value
+      // This is not the default network. Ask iroh to find the new interface.
+      changed()
+      started(value)
+    }
+
+    fun close(reason: String = "Network start cancelled.", unexpected: Boolean = false) {
+      if (current !== this) return
+      current = null
+      handler.removeCallbacks(timeout)
+      try {
+        reservation?.close()
+      } catch (_: RuntimeException) {
+        // Android may already have torn the hotspot down.
+      }
+      direct?.stop()
+      if (details == null) failed(reason)
+      else if (unexpected) {
+        changed()
+        stopped()
+      }
+    }
   }
 
   @Suppress("DEPRECATION")
