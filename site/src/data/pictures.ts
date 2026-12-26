@@ -54,6 +54,36 @@ export type Picture = {
 )
 
 export const pictures: Record<string, Picture[]> = {
+	'0.18.0': [
+		{
+			kind: 'route',
+			title: 'Android to Android with no network',
+			feature: 'android-offline',
+			back: true,
+			stops: [
+				{ icon: 'DeviceMobile', label: 'Your Android' },
+				{ icon: 'DeviceMobile', label: 'Their Android' },
+			],
+		},
+		{
+			kind: 'route',
+			title: 'Scan a code inside Waft',
+			feature: 'scan-in-app',
+			stops: [
+				{ icon: 'DeviceMobile', label: 'Your phone', badge: 'QrCode' },
+				{ face: 'frog', label: 'Alex', badge: 'Check' },
+			],
+		},
+		{
+			kind: 'route',
+			title: 'See where a waiting send is',
+			stops: [
+				{ icon: 'Laptop', label: 'Sent', badge: 'Check' },
+				{ icon: 'Desktop', label: 'Holding it' },
+				{ face: 'owl', label: 'Not yet', away: true },
+			],
+		},
+	],
 	'0.17.0': [
 		{
 			kind: 'bars',
