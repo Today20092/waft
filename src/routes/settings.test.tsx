@@ -251,7 +251,7 @@ describe('Settings → Bluetooth', () => {
 		cleanup()
 		platform.bluetooth = [null, null]
 		await openSettings(null)
-		fireEvent.click(screen.getByText('Connections'))
+		expect(screen.queryByText('Connections')).toBeNull()
 		expect(screen.queryByRole('switch', { name })).toBeNull()
 	})
 })
@@ -281,7 +281,11 @@ describe('Settings → Notifications', () => {
 		)
 
 	it('keeps an off from before there were three choices', async () => {
-		await open({ notifications: false })
+		const { patchSettings } = await open({ notifications: false })
+		fireEvent.click(
+			screen.getByRole('switch', { name: 'Hide names in notifications' })
+		)
+		expect(patchSettings).toHaveBeenCalledWith({ notifyPrivate: true })
 		expect(chosen()).toContain('Off')
 		expect(screen.queryByText(/Sara|Beach.jpg/)).toBeNull()
 		expect(chosen()).not.toContain('All transfers')
@@ -300,6 +304,18 @@ describe('Settings → Notifications', () => {
 			screen.getByRole('switch', { name: 'Hide names in notifications' })
 		)
 		expect(patchSettings).toHaveBeenLastCalledWith({ notifyPrivate: true })
+	})
+
+	it('shows no sample when the device blocks an enabled alert', async () => {
+		vi.stubGlobal('Notification', { permission: 'denied' })
+		await open({})
+		expect(
+			screen.getByRole('button', { name: /Notifications Blocked/ })
+		).toBeTruthy()
+		expect(screen.queryByText(/Sara|Beach.jpg/)).toBeNull()
+		expect(
+			screen.getByText(/Allow notifications under Permissions/)
+		).toBeTruthy()
 	})
 
 	it('stays off, and says why, when the browser refuses', async () => {
@@ -455,7 +471,7 @@ describe('Settings updates', () => {
 	})
 
 	it('offers to try again after a failed update', async () => {
-		const { installUpdate } = await openAbout(
+		const { installUpdate } = await openSettings(
 			newer('9.9.0', null, {
 				state: { kind: 'failed', reason: 'signature mismatch' },
 			}),
@@ -464,6 +480,8 @@ describe('Settings updates', () => {
 			true
 		)
 
+		expect(screen.getByText("Couldn't update").closest('summary')).toBeTruthy()
+		fireEvent.click(screen.getByText('About Waft'))
 		expect(screen.getByText("Couldn't update to Waft 9.9.0")).not.toBeNull()
 		fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
 		expect(installUpdate).toHaveBeenCalledOnce()
@@ -677,8 +695,7 @@ describe('Wake by push', () => {
 
 	it('is not offered on a desktop', async () => {
 		await openSettings(null)
-		fireEvent.click(screen.getByText('Connections'))
-
+		expect(screen.getByRole('button', { name: 'App access' })).toBeTruthy()
 		expect(toggle()).toBeNull()
 	})
 

@@ -15,6 +15,7 @@ import { type ReactNode, useState } from 'react'
 import { RadioGroup, RadioPrimitive } from '@/components/ui/radio-group'
 import type { Settings, SettingsPatch } from '@/core'
 import { useTranslation } from '@/i18n'
+import { IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { type Setting, SettingsList } from '../SettingsList'
 import { NotificationPreview } from './NotificationPreview'
@@ -186,13 +187,13 @@ export function SettingsHighlights({
 						)}
 						<Tile
 							label={notifications}
-							value={t(levels[level][0])}
+							value={t(blocked ? 'settingsScreen.blocked' : levels[level][0])}
 							expanded={showNotifications}
 							toggle={() =>
 								setPanel(showNotifications ? null : 'notifications')
 							}
 						>
-							<BellArt off={level === 'off'} />
+							<BellArt off={blocked || level === 'off'} />
 						</Tile>
 					</div>
 					{folder && panel === 'folder' && <SettingsList rows={[folder]} />}
@@ -203,7 +204,7 @@ export function SettingsHighlights({
 						className="min-w-0 rounded-3xl bg-muted/60 pt-3 [&_ul]:bg-transparent @min-[40rem]/settings:col-start-2 @min-[40rem]/settings:row-span-2"
 					>
 						<NotificationPreview
-							level={level}
+							level={blocked ? 'off' : level}
 							hideNames={settings.notifyPrivate}
 						/>
 						<SettingsList
@@ -213,7 +214,7 @@ export function SettingsHighlights({
 									icon: EyeSlashIcon,
 									label: t('settingsScreen.notifyPrivate'),
 									on: settings.notifyPrivate,
-									disabled: level === 'off',
+
 									onChange: (on) => patch({ notifyPrivate: on }),
 								},
 							]}
@@ -230,7 +231,9 @@ export function SettingsHighlights({
 							<p className="mt-3 text-muted-foreground text-sm">
 								{t(
 									blocked
-										? 'settingsScreen.notificationsBlocked'
+										? IS_WEB
+											? 'settingsScreen.notificationsBlocked'
+											: 'settingsScreen.blockedDevice'
 										: levels[level][1]
 								)}
 							</p>

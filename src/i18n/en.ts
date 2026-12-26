@@ -700,7 +700,6 @@ export const en = {
 	'settingsScreen.lockPreview': 'Lock screen preview',
 	'settingsScreen.previewNow': 'now',
 	'settingsScreen.connections': 'Connections',
-	'settingsScreen.connectionsAndroid': 'App access, send without Wi-Fi',
 	'settingsScreen.privacy': 'Privacy & history',
 	'settingsScreen.discoverability': 'Who can find me nearby?',
 	'settingsScreen.discoverabilityEveryone': 'Everyone',
@@ -719,6 +718,9 @@ export const en = {
 		'Only questions and failures. What goes well shows in History.',
 	'settingsScreen.notifyOffHint':
 		'Waft asks and tells you only inside the app. Everything still shows in History.',
+	'settingsScreen.blocked': 'Blocked',
+	'settingsScreen.blockedDevice':
+		'Allow notifications under Permissions on this page.',
 	'settingsScreen.notificationsBlocked':
 		'Your browser blocks Waft’s notifications. To get them, allow them for this site in the browser’s settings. Everything still shows here and in History.',
 	'settingsScreen.notifyPrivate': 'Hide names in notifications',
@@ -773,7 +775,6 @@ export const en = {
 
 	// App access (ADR 0019)
 	'appAccess.title': 'App access',
-	'appAccess.hint': 'Let a script or another app send files here.',
 	'appAccess.intro':
 		'Let a script, an AI agent or another app send files here, or fetch something from you. Each one gets a link of its own that does only that.',
 	'appAccess.learn': 'How apps connect',
@@ -889,6 +890,8 @@ export const en = {
 	'settingsScreen.historyCleared': 'History cleared',
 	'settingsScreen.about': 'About Waft',
 	'settingsScreen.version': 'Version {version}',
+	'settingsScreen.newVersion': 'New version available',
+	'settingsScreen.checkFailedSummary': 'Update check failed',
 	'settingsScreen.updateAvailable': 'Update available: {version}',
 	'settingsScreen.updateRestart': 'Restart to update',
 	'settingsScreen.updateDownload': 'Download',

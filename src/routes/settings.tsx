@@ -9,6 +9,7 @@ import {
 	PlugsConnectedIcon,
 	QuestionIcon,
 	ShieldCheckIcon,
+	WifiHighIcon,
 } from '@phosphor-icons/react'
 import { type ReactNode, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -79,14 +80,14 @@ function Group({
 					weight="duotone"
 					className="hidden size-6 shrink-0 text-primary @min-[16rem]/settings:block"
 				/>
-				<span className="min-w-0 flex-1 font-semibold">
+				<h2 className="min-w-0 flex-1 font-semibold">
 					{label}
 					{hint && (
-						<span className="block font-normal text-muted-foreground text-xs">
+						<span className="block font-normal text-muted-foreground text-xs group-open:hidden">
 							{hint}
 						</span>
 					)}
-				</span>
+				</h2>
 				{value && (
 					<span className="hidden text-muted-foreground text-xs @min-[16rem]/settings:block">
 						{value}
@@ -215,81 +216,99 @@ function About({
 	// Desktop only: phones and the browser update another way.
 	const desktop = IS_TAURI && !IS_MOBILE && automatic !== undefined
 	const manualOnly = update?.manualOnly ?? null
+	const hint =
+		update?.state?.kind === 'failed'
+			? t('settingsScreen.updateFailed')
+			: update?.available
+				? t('settingsScreen.newVersion')
+				: failed
+					? t('settingsScreen.checkFailedSummary')
+					: undefined
 	return (
-		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
-			<VersionRow
-				version={version}
-				update={update}
-				automatic={automatic ?? false}
-				check={failed && check !== 'checking' ? 'failed' : check}
-				installing={installing}
-				// Desktop always; a phone only once its first check answered or failed (a Play install does neither).
-				offered={IS_TAURI && (!IS_MOBILE || update !== null || failed)}
-				onCheck={lookNow}
-				onApply={apply}
-			/>
-			<button
-				type="button"
-				className={cn(
-					ROW,
-					'w-full text-left focus-visible:outline-2 focus-visible:outline-ring'
-				)}
-				onClick={openWhatsNew}
-			>
-				<span className="min-w-0 flex-1">
-					<span className="block font-medium text-sm">
-						{t('settingsScreen.whatsNew')}
-					</span>
-					<span className="block text-muted-foreground text-xs">
-						{t('settingsScreen.whatsNewHint')}
-					</span>
-				</span>
-				<CaretRightIcon aria-hidden className="size-4 text-muted-foreground" />
-			</button>
-			{desktop && (
-				<div className={ROW}>
+		<Group
+			label={t('settingsScreen.about')}
+			icon={InfoIcon}
+			value={version}
+			hint={hint}
+		>
+			<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
+				<VersionRow
+					version={version}
+					update={update}
+					automatic={automatic ?? false}
+					check={failed && check !== 'checking' ? 'failed' : check}
+					installing={installing}
+					// Desktop always; a phone only once its first check answered or failed (a Play install does neither).
+					offered={IS_TAURI && (!IS_MOBILE || update !== null || failed)}
+					onCheck={lookNow}
+					onApply={apply}
+				/>
+				<button
+					type="button"
+					className={cn(
+						ROW,
+						'w-full text-left focus-visible:outline-2 focus-visible:outline-ring'
+					)}
+					onClick={openWhatsNew}
+				>
 					<span className="min-w-0 flex-1">
 						<span className="block font-medium text-sm">
-							{t('settingsScreen.installAutomatically')}
+							{t('settingsScreen.whatsNew')}
 						</span>
 						<span className="block text-muted-foreground text-xs">
-							{manualOnly ?? t('settingsScreen.installAutomaticallyHint')}
+							{t('settingsScreen.whatsNewHint')}
 						</span>
 					</span>
-					<Switch
-						checked={automatic && !manualOnly}
-						disabled={!!manualOnly}
-						onCheckedChange={onAutomatic}
-						aria-label={t('settingsScreen.installAutomatically')}
+					<CaretRightIcon
+						aria-hidden
+						className="size-4 text-muted-foreground"
 					/>
-				</div>
-			)}
-			{IS_WEB && (
+				</button>
+				{desktop && (
+					<div className={ROW}>
+						<span className="min-w-0 flex-1">
+							<span className="block font-medium text-sm">
+								{t('settingsScreen.installAutomatically')}
+							</span>
+							<span className="block text-muted-foreground text-xs">
+								{manualOnly ?? t('settingsScreen.installAutomaticallyHint')}
+							</span>
+						</span>
+						<Switch
+							checked={automatic && !manualOnly}
+							disabled={!!manualOnly}
+							onCheckedChange={onAutomatic}
+							aria-label={t('settingsScreen.installAutomatically')}
+						/>
+					</div>
+				)}
+				{IS_WEB && (
+					<div className="px-4 py-3.5">
+						<p className="text-muted-foreground text-sm">
+							{t('webPromo.notice')}
+						</p>
+					</div>
+				)}
 				<div className="px-4 py-3.5">
-					<p className="text-muted-foreground text-sm">
-						{t('webPromo.notice')}
-					</p>
+					<nav
+						aria-label={t('webPromo.linksLabel')}
+						className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
+					>
+						{LINKS.map(([label, href]) => (
+							<a
+								key={href}
+								href={href}
+								target="_blank"
+								rel="noopener noreferrer"
+								className="text-muted-foreground underline decoration-muted-foreground/40 underline-offset-4 transition-colors hover:text-foreground"
+							>
+								{t(label)}
+							</a>
+						))}
+					</nav>
 				</div>
-			)}
-			<div className="px-4 py-3.5">
-				<nav
-					aria-label={t('webPromo.linksLabel')}
-					className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
-				>
-					{LINKS.map(([label, href]) => (
-						<a
-							key={href}
-							href={href}
-							target="_blank"
-							rel="noopener noreferrer"
-							className="text-muted-foreground underline decoration-muted-foreground/40 underline-offset-4 transition-colors hover:text-foreground"
-						>
-							{t(label)}
-						</a>
-					))}
-				</nav>
 			</div>
-		</div>
+		</Group>
 	)
 }
 
@@ -367,17 +386,6 @@ export function SettingsPage() {
 	}
 
 	const connections: Setting[] = [
-		...(IS_TAURI
-			? [
-					{
-						kind: 'value',
-						label: t('appAccess.title'),
-						description: t('appAccess.hint'),
-						value: '',
-						onClick: () => navigate('/settings/apps'),
-					} satisfies Setting,
-				]
-			: []),
 		...(permissions?.bluetooth
 			? [
 					{
@@ -394,7 +402,7 @@ export function SettingsPage() {
 					} satisfies Setting,
 				]
 			: []),
-		...(IS_ANDROID
+		...(IS_TAURI && IS_ANDROID
 			? [
 					{
 						kind: 'value',
@@ -447,7 +455,7 @@ export function SettingsPage() {
 				settings={settings}
 				patch={patch}
 				onNotify={setNotify}
-				blocked={IS_WEB && permissions?.notifications === 'blocked'}
+				blocked={permissions?.notifications === 'blocked'}
 				folder={folder}
 				haptics={IS_TAURI && IS_MOBILE}
 			>
@@ -474,6 +482,17 @@ export function SettingsPage() {
 									]
 								: []),
 							...(openAtLogin ? [openAtLogin] : []),
+							...(IS_TAURI
+								? [
+										{
+											kind: 'value',
+											label: t('appAccess.title'),
+											icon: PlugsConnectedIcon,
+											value: '',
+											onClick: () => navigate('/settings/apps'),
+										} satisfies Setting,
+									]
+								: []),
 						]}
 					/>
 					{IS_TAURI && permissions && needsAttention(permissions) && (
@@ -487,12 +506,8 @@ export function SettingsPage() {
 					{connections.length > 0 && (
 						<Group
 							label={t('settingsScreen.connections')}
-							icon={PlugsConnectedIcon}
-							hint={
-								IS_ANDROID
-									? t('settingsScreen.connectionsAndroid')
-									: t('appAccess.title')
-							}
+							icon={WifiHighIcon}
+							hint={IS_ANDROID ? t('offline.setting') : undefined}
 						>
 							<SettingsList rows={connections} />
 						</Group>
@@ -593,16 +608,10 @@ export function SettingsPage() {
 							]}
 						/>
 					</Group>
-					<Group
-						label={t('settingsScreen.about')}
-						icon={InfoIcon}
-						value={version}
-					>
-						<About
-							automatic={settings.installUpdatesAutomatically}
-							onAutomatic={(on) => patch({ installUpdatesAutomatically: on })}
-						/>
-					</Group>
+					<About
+						automatic={settings.installUpdatesAutomatically}
+						onAutomatic={(on) => patch({ installUpdatesAutomatically: on })}
+					/>
 				</div>
 			</SettingsHighlights>
 			<ConfirmSheet
@@ -614,7 +623,7 @@ export function SettingsPage() {
 				onConfirm={clearHistory}
 			/>
 
-			{IS_ANDROID && (
+			{IS_TAURI && IS_ANDROID && (
 				<OfflineNetworkSheet open={offline} onClose={() => setOffline(false)} />
 			)}
 

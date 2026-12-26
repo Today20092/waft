@@ -16,6 +16,7 @@ export type Setting =
 	  }
 	| {
 			kind: 'value'
+			icon?: Icon
 			label: string
 			description?: string
 			value: string
@@ -54,7 +55,7 @@ export function SettingsList({
 							<ChoiceRow row={r} />
 						) : (
 							<Row onClick={r.kind === 'value' ? r.onClick : undefined}>
-								{r.kind === 'toggle' && r.icon && (
+								{r.icon && (
 									<r.icon
 										aria-hidden
 										weight="duotone"
