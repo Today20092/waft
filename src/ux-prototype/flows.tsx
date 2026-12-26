@@ -692,11 +692,12 @@ const faceDevices = [
 ]
 const faceClient = (sameFace: boolean) =>
 	({
-		...holdingClient,
+		...idleHoldingClient,
 		listContacts: async () => faceDevices,
 		listDropFolders: async () => [],
 		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		getSettings: async () => ({
+			...(await idleHoldingClient.getSettings()),
 			photo: face('owl'),
 			face: null,
 			sameFace,

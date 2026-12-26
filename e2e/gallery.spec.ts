@@ -123,6 +123,9 @@ for (const [view, size] of Object.entries(views)) {
 				const frames = await openFlow(page, flow, view)
 				for (const frame of await frames.all()) {
 					const state = await frame.evaluate((el) => el.closest('figure')?.id)
+					if (state === 'contacts-own-devices') {
+						await expect(frame).toContainText('up to 10 GB')
+					}
 					if (state === 'face-sizes') {
 						const pictures = frame.locator('img')
 						await expect(pictures).toHaveCount(48 * 2 * 2)

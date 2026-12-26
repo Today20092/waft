@@ -5,10 +5,7 @@ import {
 	UserCheckIcon,
 	UsersThreeIcon,
 } from '@phosphor-icons/react'
-import fox from '@/assets/waftlings/fox.webp?inline'
-import rabbit from '@/assets/waftlings/rabbit.webp?inline'
-import redpanda from '@/assets/waftlings/red-panda.webp?inline'
-import tiger from '@/assets/waftlings/tiger.webp?inline'
+import { lazy, Suspense } from 'react'
 import type { Discoverability } from '@/core'
 
 const ink = 'var(--brand-ink)'
@@ -26,15 +23,38 @@ function shade(color: string, percent: number) {
 }
 
 const portraits = [
-	{ transform: 'translate(39 74) scale(.91)', contact: false, animal: rabbit },
+	{
+		transform: 'translate(39 74) scale(.91)',
+		contact: false,
+		animal: 'rabbit',
+	},
 	{
 		transform: 'translate(91 27) scale(1.15)',
 		contact: true,
-		animal: redpanda,
+		animal: 'red-panda',
 	},
-	{ transform: 'translate(233 88) scale(1.12)', contact: true, animal: tiger },
-	{ transform: 'translate(283 41) scale(.93)', contact: false, animal: fox },
+	{
+		transform: 'translate(233 88) scale(1.12)',
+		contact: true,
+		animal: 'tiger',
+	},
+	{ transform: 'translate(283 41) scale(.93)', contact: false, animal: 'fox' },
 ]
+
+const Portrait = lazy(async () => {
+	const { animals } = await import('@/lib/animals')
+	return {
+		default: ({ animal }: { animal: string }) => (
+			<image
+				x="-24"
+				y="-24"
+				width="48"
+				height="48"
+				href={animals.find((a) => a.id === animal)?.url}
+			/>
+		),
+	}
+})
 
 export function AudienceArt({ value }: { value: Discoverability }) {
 	const Icon = {
@@ -69,7 +89,9 @@ export function AudienceArt({ value }: { value: Discoverability }) {
 							: 0.15
 					}
 				>
-					<image x="-24" y="-24" width="48" height="48" href={animal} />
+					<Suspense fallback={null}>
+						<Portrait animal={animal} />
+					</Suspense>
 				</g>
 			))}
 			<g transform="rotate(7 160 58)">
