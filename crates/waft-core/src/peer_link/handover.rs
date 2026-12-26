@@ -37,37 +37,23 @@ const ANSWER: u8 = 4;
 
 /// The refusal: says nothing about this device.
 pub(super) const REFUSAL: [u8; 2] = [VERSION, REFUSED];
-/// No message is longer: a card with its thumbnail, and room to spare.
+/// A hard limit for each incoming Bluetooth message.
 pub(super) const MAX_MESSAGE: usize = 24 * 1024;
-/// The largest thumbnail a card carries.
-const MAX_THUMBNAIL: usize = 16 * 1024;
 
 /// What an `open` is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Intent {
-    /// To list the device: the card comes with its thumbnail.
+    /// To list the device, without keeping a session.
     Probe = 0,
-    /// To hand over Wi-Fi: no thumbnail, and the responder keeps the session.
+    /// To hand over Wi-Fi, the responder keeps a session.
     Handover = 1,
 }
 
 /// How a device shows itself in Nearby. Cleaned when read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Card {
     pub(super) name: String,
     pub(super) kind: DeviceKind,
-    /// A data URL, as in a profile.
-    pub(super) photo: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CardHead {
-    name: String,
-    kind: DeviceKind,
-    /// "png", "jpeg" or "webp", when a thumbnail follows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    photo_type: Option<String>,
 }
 
 /// What the Wi-Fi host gives the device it sends to.
@@ -288,7 +274,7 @@ impl Responder {
     pub(super) fn open(
         me: &SecretKey,
         open: &[u8],
-        mut card: Card,
+        card: Card,
     ) -> Result<(Vec<u8>, Option<([u8; 32], Self)>)> {
         let (&intent, eph_i) = open
             .strip_prefix(&[VERSION, OPEN])
@@ -296,8 +282,8 @@ impl Responder {
             .ok_or_else(wrong)?;
         let eph_i: [u8; 32] = eph_i.try_into().map_err(|_| wrong())?;
         let keep = intent == Intent::Handover as u8;
-        if keep {
-            card.photo = None;
+        if !keep && intent != Intent::Probe as u8 {
+            return Err(wrong());
         }
         let secret = random_bytes();
         let eph_r = MontgomeryPoint::mul_base_clamped(secret).to_bytes();
@@ -307,7 +293,12 @@ impl Responder {
             eph_r,
             said: open.to_vec(),
         };
-        let plain = channel.sign(me, OPENED, None, &write_card(&card)?);
+        let plain = channel.sign(
+            me,
+            OPENED,
+            None,
+            &serde_json::to_vec(&card).map_err(|_| wrong())?,
+        );
         let head = [[VERSION, OPENED].as_slice(), &eph_r].concat();
         let message = channel.seal(OPENED, &head, &plain)?;
         Ok((message, keep.then_some((eph_r, Self(channel)))))
@@ -336,51 +327,10 @@ impl Answering {
     }
 }
 
-/// A card is its JSON, with that JSON's length (2 bytes, big-endian) before it
-/// and the thumbnail's bytes after it.
-fn write_card(card: &Card) -> Result<Vec<u8>> {
-    // TODO(waft): make a small thumbnail of a larger photo (#574); until then
-    // such a device shows its initials over Bluetooth.
-    let photo = card.photo.as_deref().and_then(|photo| {
-        let (kind, data) = photo.strip_prefix("data:image/")?.split_once(";base64,")?;
-        let bytes = data_encoding::BASE64.decode(data.as_bytes()).ok()?;
-        (bytes.len() <= MAX_THUMBNAIL).then(|| (kind.to_owned(), bytes))
-    });
-    let (photo_type, thumbnail) = photo.unzip();
-    let head = serde_json::to_vec(&CardHead {
-        name: card.name.clone(),
-        kind: card.kind,
-        photo_type,
-    })
-    .map_err(|e| CoreError::invalid(e.to_string()))?;
-    let len = u16::try_from(head.len()).map_err(|_| CoreError::invalid("the name is too long"))?;
-    Ok([
-        len.to_be_bytes().as_slice(),
-        &head,
-        &thumbnail.unwrap_or_default(),
-    ]
-    .concat())
-}
-
-fn read_card(body: &[u8]) -> Result<Card> {
-    let (len, rest) = body.split_first_chunk::<2>().ok_or_else(wrong)?;
-    let (head, thumbnail) = rest
-        .split_at_checked(u16::from_be_bytes(*len).into())
-        .ok_or_else(wrong)?;
-    let head: CardHead = serde_json::from_slice(head).map_err(|_| wrong())?;
-    let photo = head
-        .photo_type
-        .filter(|_| thumbnail.len() <= MAX_THUMBNAIL)
-        .map(|kind| {
-            let data = data_encoding::BASE64.encode(thumbnail);
-            format!("data:image/{kind};base64,{data}")
-        })
-        .filter(|photo| crate::text::valid_photo(photo));
-    Ok(Card {
-        name: clean_name(&head.name),
-        kind: head.kind,
-        photo,
-    })
+fn read_card(bytes: &[u8]) -> Result<Card> {
+    let mut card: Card = serde_json::from_slice(bytes).map_err(|_| wrong())?;
+    card.name = clean_name(&card.name);
+    Ok(card)
 }
 
 pub(super) fn clean_name(name: &str) -> String {
@@ -398,7 +348,6 @@ mod tests {
         Card {
             name: "Bravo".into(),
             kind: DeviceKind::Phone,
-            photo: Some("data:image/png;base64,aGVsbG8=".into()),
         }
     }
 
@@ -445,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_carries_the_thumbnail_and_opens_no_session() {
+    fn a_probe_carries_only_the_name_and_kind_and_opens_no_session() {
         let opening = Opening::new(Intent::Probe);
         let (opened, session) =
             Responder::open(&SecretKey::generate(), &opening.message(), card()).unwrap();
@@ -516,7 +465,12 @@ mod tests {
             eph_r,
             said: opening.message(),
         };
-        let mut plain = channel.sign(&mallory, OPENED, None, &write_card(&card()).unwrap());
+        let mut plain = channel.sign(
+            &mallory,
+            OPENED,
+            None,
+            &serde_json::to_vec(&card()).unwrap(),
+        );
         plain[..32].copy_from_slice(b.public().as_bytes());
         let head = [[VERSION, OPENED].as_slice(), &eph_r].concat();
         let message = channel.seal(OPENED, &head, &plain).unwrap();
@@ -579,21 +533,25 @@ mod tests {
 
     #[test]
     fn a_hostile_card_is_cleaned() {
-        let body = |name: &str, photo_type: Option<&str>, thumbnail: &[u8]| {
-            let head = serde_json::json!({
-                "name": name, "kind": "hovercraft", "photoType": photo_type,
+        let body = |name: &str| {
+            serde_json::json!({
+                "name": name, "kind": "hovercraft", "photo": "data:image/svg+xml;base64,PHN2Zy8+",
             })
-            .to_string();
-            let len = (head.len() as u16).to_be_bytes();
-            [len.as_slice(), head.as_bytes(), thumbnail].concat()
+            .to_string()
         };
-        let card = read_card(&body("Eve\u{202e}\n", Some("svg+xml"), b"<svg/>")).unwrap();
+        let card = read_card(body("Eve\u{202e}\n").as_bytes()).unwrap();
         assert_eq!(card.name, "Eve");
-        assert_eq!((card.kind, card.photo), (DeviceKind::Computer, None));
-        let big = vec![0; MAX_THUMBNAIL + 1];
-        assert_eq!(read_card(&body("", Some("png"), &big)).unwrap().photo, None);
-        assert_eq!(read_card(&body("", None, b"")).unwrap().name, "Device");
-        for cut in [b"".as_slice(), b"\0", b"\xff\xff{}", b"\0\x02{}"] {
+        assert_eq!(card.kind, DeviceKind::Computer);
+        assert_eq!(
+            serde_json::to_value(card)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(read_card(body("").as_bytes()).unwrap().name, "Device");
+        for cut in [b"".as_slice(), b"\0", b"\xff\xff{}", b"{}"] {
             assert!(read_card(cut).is_err());
         }
     }

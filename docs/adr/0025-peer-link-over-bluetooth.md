@@ -58,9 +58,9 @@ refused   1 | 0
 - **Keys:** `eph_i` and `eph_r` are new X25519 keys for each exchange. Each sealed part has its own key: HKDF-SHA256 of the shared secret, with salt `eph_i | eph_r` and info `"waft/peer-link/1 " | part`, where `part` is the message's second byte. Each key seals once, so the nonce is zero. An all-zero shared secret is refused.
 - **Bound to everything before it:** a sealed part's associated data is every byte of the exchange sent so far, its own clear bytes included.
 - **Who it is:** `id` is the device key, and `sig` its Ed25519 signature over `"waft/peer-link/1 signed\0" | part | eph_i | eph_r | (id_r, in a handover) | what follows sig`. The sender continues only if `id_r` is the device the user picked. The receiver dials only the address of the `id_i` that signed.
-- **Intent:** 0 is a probe, and the card comes with a thumbnail. 1 is a handover: no thumbnail, and the receiver keeps the session for 30 seconds, for one handover. `eph_r` names that session, so it is also the nonce that stops a replay.
-- **Card:** the length of its JSON (2 bytes, big-endian), the JSON (`name`, `kind`, `photoType`), then the thumbnail's bytes, at most 16 KiB. The reader cleans the name and drops anything that isn't a PNG, JPEG or WebP.
-- **Handover body:** JSON with `wifi` (`ssid`, `password`, `wpa3Only`), `addr`, `name` and `kind`. The receiver keeps only private IP addresses from `addr`, so a stranger can't make it dial the internet.
+- **Intent:** 0 is a probe. 1 is a handover. The receiver then keeps the session for 30 seconds, for one handover. `eph_r` names that session, so it is also the nonce that stops a replay.
+- **Card:** JSON with only the device name and kind. The reader cleans the name. A stranger never gets a profile picture (ADR 0017).
+- **Handover body:** JSON with `wifi` (`ssid`, `password`, `wpa3Only`), `addr`, `name` and `kind`. The receiver keeps only private IPv4 addresses with a nonzero port from `addr`, so a stranger can't make it dial the internet.
 - **Answer:** the JSON string `joined`, `notJoined` or `busy`.
 
 A device that hides (`contactsOnly` or `off`) doesn't advertise and answers `refused`.
@@ -72,5 +72,5 @@ No code to compare: a send to a stranger in Nearby has none on a shared network 
 - No new crates. The exchange uses the ones that sealed sends do (ADR 0012).
 - Someone listening can tell that a phone nearby runs Waft, while it is visible, but not whose it is. Someone who asks gets its name. As on a shared network, a personal photo stays private until pairing.
 - A stranger can make a visible phone show its system's question to join a Wi-Fi network. That question is the consent to join. The adapter must use an API that asks, or ask by itself.
-- Not yet possible over Bluetooth alone: pairing, finding Contacts (#576), and a thumbnail of a photo over 16 KiB (#574), which shows as initials until then.
+- Not yet possible over Bluetooth alone: pairing or finding Contacts (#576).
 - The network's password is used for one link. The adapter should take a new one each time, as Android's local-only hotspot does.

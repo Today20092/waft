@@ -456,7 +456,7 @@ impl Inner {
         // proves its key, so that settles it too.
         let answer = tokio::select! {
             biased;
-            _ = &mut arrived => return Ok(hosting),
+            result = &mut arrived => return result.map(|()| hosting).map_err(|_| no_answer()),
             answer = call(link, &seen.peer, message, JOIN_WAIT + CALL_WAIT) => answer?,
         };
         match session.answer(&answer)?.ok_or_else(refused)? {
@@ -507,7 +507,6 @@ impl Inner {
             let card = Card {
                 name: self.device_name(),
                 kind: self.platform.device_kind(),
-                photo: None,
             };
             let Ok((message, session)) = Responder::open(me, &request, card) else {
                 return refuse(answer);
@@ -561,7 +560,6 @@ impl Inner {
             let card = Card {
                 name: handover::clean_name(&handover.name),
                 kind: handover.kind,
-                photo: None,
             };
             self.list_bluetooth(from, card, Sighting { peer, hint: None });
         }
@@ -605,8 +603,14 @@ impl Inner {
 /// `addr` with only what a hosted network can have: a stranger's handover
 /// can't make this device dial the internet or a relay.
 fn on_hosted_network(mut addr: EndpointAddr) -> EndpointAddr {
-    addr.addrs
-        .retain(|a| matches!(a, TransportAddr::Ip(ip) if net::is_local(ip.ip())));
+    addr.addrs.retain(|a| {
+        let TransportAddr::Ip(std::net::SocketAddr::V4(socket)) = a else {
+            return false;
+        };
+        let ip = socket.ip();
+        // Only the in-memory radios host on loopback.
+        socket.port() != 0 && (ip.is_private() || (cfg!(test) && ip.is_loopback()))
+    });
     addr
 }
 
@@ -619,7 +623,6 @@ mod tests {
         let card = Card {
             name: "Bravo".into(),
             kind: crate::DeviceKind::Phone,
-            photo: None,
         };
         let open = Opening::new(Intent::Handover).message();
         let (_, session) = Responder::open(&SecretKey::generate(), &open, card).unwrap();
@@ -680,6 +683,9 @@ mod tests {
             id,
             [
                 TransportAddr::Ip("8.8.8.8:1".parse().unwrap()),
+                TransportAddr::Ip("169.254.0.1:1".parse().unwrap()),
+                TransportAddr::Ip("192.168.49.1:0".parse().unwrap()),
+                TransportAddr::Ip("[::1]:1".parse().unwrap()),
                 TransportAddr::Relay("https://r.example".parse().unwrap()),
                 hosted.clone(),
             ],

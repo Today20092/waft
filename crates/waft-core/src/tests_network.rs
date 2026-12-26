@@ -533,7 +533,7 @@ impl Device {
         let device = Self::open(platform, Arc::default()).await;
         let node = &device.core.inner.node;
         for mdns in [&node.mdns, &node.peerdrop_mdns] {
-            mdns.deaf.store(true, std::sync::atomic::Ordering::SeqCst);
+            mdns.off.store(true, std::sync::atomic::Ordering::SeqCst);
             mdns.stop();
         }
         device

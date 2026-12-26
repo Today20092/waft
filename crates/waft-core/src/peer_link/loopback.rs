@@ -74,12 +74,6 @@ async fn shutdown(phones: impl IntoIterator<Item = Phone>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_goes_from_bluetooth_to_wifi_and_back() {
     let (mut a, mut b) = two_phones().await;
-    // Default faces can contain pictures too. Inspect the wire reply,
-    // since the Nearby list also hides a picture received from a stranger.
-    let open = Opening::new(Intent::Probe);
-    let answer = a.radio.call("Bravo".into(), open.message()).await.unwrap();
-    let (_, card) = open.opened(&answer).unwrap().unwrap();
-    assert!(card.photo.is_none());
     let listed = a.device.core.nearby();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "Bravo");
