@@ -672,6 +672,7 @@ export const en = {
 	'contacts.verify.codeHint': 'Check {name} sees the same code.',
 	'nearby.localSend': 'LocalSend',
 	'nearby.app': 'An app',
+	'nearby.unpaired': 'Unpaired',
 	'pairing.verification.description': 'Waiting for {name} to accept.',
 	'pairing.verification.unavailable':
 		"Couldn't show a code. Ask {name} to accept if they trust it.",
