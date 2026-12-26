@@ -274,10 +274,18 @@ impl Inner {
         #[cfg(not(target_family = "wasm"))]
         {
             let advertise = value != Discoverability::Off;
-            // Strangers aren't looked up while hidden; start afresh either way.
-            self.nearby.edit(Vec::clear);
+            // A Wi-Fi change invalidates LAN sightings, not Bluetooth ones.
+            // The joining phone must still know the sender when its offer arrives.
+            let mut heard = lock(&self.nearby.bluetooth);
+            if value != Discoverability::Everyone {
+                heard.clear();
+            }
+            self.nearby.edit(|devices| {
+                devices.clear();
+                devices.extend(heard.values().map(|(device, ..)| device.clone()));
+            });
+            drop(heard);
             lock(&self.nearby.asked).clear();
-            lock(&self.nearby.bluetooth).clear();
             lock(&self.nearby.localsend).clear();
             lock(&self.nearby.proven_gone).clear();
             // LocalSend opens a LAN port and accepts strangers' offers: only for everyone.

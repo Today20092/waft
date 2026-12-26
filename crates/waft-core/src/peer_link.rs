@@ -124,6 +124,8 @@ pub(crate) struct PeerLinks {
     wifi: Arc<tokio::sync::Mutex<()>>,
     /// The device a hosted network is for.
     guest: Mutex<Option<Guest>>,
+    /// The connection we dialled to the authenticated Bluetooth sender.
+    joined: Mutex<Option<Connection>>,
     sessions: Mutex<HashMap<[u8; 32], (Instant, Responder)>>,
     /// Devices asked lately, and when.
     asked: Mutex<HashMap<Sighting, Instant>>,
@@ -153,6 +155,7 @@ impl PeerLinks {
             link,
             wifi: Arc::default(),
             guest: Mutex::default(),
+            joined: Mutex::default(),
             sessions: Mutex::default(),
             asked: Mutex::default(),
             probes: Arc::new(tokio::sync::Semaphore::new(MAX_PROBES)),
@@ -209,6 +212,14 @@ impl PeerLinks {
     ) -> Option<(Connection, peerdrop::v2::Persistent)> {
         let guest = lock(&self.guest);
         guest.as_ref().filter(|g| g.peer == peer)?.conn.clone()
+    }
+
+    /// iroh can move onto a VPN before PeerDrop samples the local path.
+    /// A handover proves proximity only on the exact session we opened for it.
+    pub(crate) fn joined_on(&self, conn: &Connection) -> bool {
+        lock(&self.joined)
+            .as_ref()
+            .is_some_and(|joined| joined.stable_id() == conn.stable_id())
     }
 
     /// Whether to ask the device behind `seen` now; if so it counts as asked.
@@ -316,6 +327,7 @@ struct Joining {
 
 impl Drop for Joining {
     fn drop(&mut self) {
+        lock(&self.inner.peer_links.joined).take();
         self.link.leave();
         self.inner.nearby.left_network(&self.host.to_string());
         let (inner, wifi) = (self.inner.clone(), self.wifi.take());
@@ -565,6 +577,7 @@ impl Inner {
         }
         let dial = async {
             let (conn, session) = self.waft_session(addr, false).await.ok()??;
+            *lock(&self.peer_links.joined) = Some(conn.clone());
             let id = handover::session_of(&request)?;
             let mut body = serde_json::Map::new();
             body.insert(

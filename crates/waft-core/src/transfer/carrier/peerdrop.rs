@@ -943,6 +943,13 @@ struct Serving {
 }
 
 impl Serving {
+    fn on_peer_link(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        return self.inner.peer_links.joined_on(&self.conn);
+        #[cfg(target_family = "wasm")]
+        false
+    }
+
     fn new(inner: Arc<Inner>, conn: Connection) -> Self {
         Self {
             state: inner.app_state.clone(),
@@ -1041,6 +1048,10 @@ impl Host for Serving {
         }
     }
 
+    fn allow_paged_stranger(&self, nearby: bool) -> bool {
+        nearby || self.on_peer_link()
+    }
+
     fn profile(&self, _peer: &str, nearby: bool) -> Option<Profile> {
         self.inner
             .open_to_strangers(nearby || is_custom_transport(&self.conn))
@@ -1056,7 +1067,7 @@ impl Host for Serving {
         // A Waft device that isn't a contact offers only while listed in Nearby.
         let unlisted = offer.sender.app == APP
             && !(offer.peer.parse().ok()).is_some_and(|p| self.inner.nearby.lists(p));
-        let nearby = offer.is_nearby() || is_custom_transport(&offer.conn);
+        let nearby = offer.is_nearby() || is_custom_transport(&offer.conn) || self.on_peer_link();
         let stranger = unlisted || !self.inner.open_to_strangers(nearby);
         if hold.is_none() && !contact && offer.token.is_none() && stranger {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });

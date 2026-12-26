@@ -43,6 +43,14 @@ impl Phone {
         self.device.core.send_one(vec![item], to).await.unwrap()
     }
 
+    /// A refusal on the sender shouldn't look like a timeout on the receiver.
+    async fn offer_from(&mut self, sender: &mut Phone, sent: &TransferId) -> crate::IncomingOffer {
+        tokio::select! {
+            offer = self.device.offered() => offer,
+            end = sender.device.finished(sent) => panic!("send ended before the offer arrived: {end:?}"),
+        }
+    }
+
     /// Both radios are off Wi-Fi again, and free for the next link.
     async fn back_to_normal(&self) {
         let links = &self.device.core.inner.peer_links;
@@ -54,6 +62,7 @@ impl Phone {
             })
             .await;
         assert!(lock(&links.guest).is_none());
+        assert!(lock(&links.joined).is_none());
     }
 }
 
@@ -74,6 +83,9 @@ async fn shutdown(phones: impl IntoIterator<Item = Phone>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_goes_from_bluetooth_to_wifi_and_back() {
     let (mut a, mut b) = two_phones().await;
+    // Wi-Fi reports a new network before and during a handover. A refresh
+    // must not forget a device that Bluetooth still hears.
+    a.device.core.network_changed().await;
     let listed = a.device.core.nearby();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "Bravo");
@@ -82,9 +94,20 @@ async fn a_send_goes_from_bluetooth_to_wifi_and_back() {
     for (name, size) in [("photo.jpg", 300_000), ("again.jpg", 10)] {
         let contents: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         let sent = a.send(&b, name, &contents).await;
-        let offer = b.device.offered().await;
+        let offer = b.offer_from(&mut a, &sent).await;
         assert_eq!(offer.from, a.device.id());
         assert!(a.radio.hosts());
+        let receiver = &b.device.core.inner;
+        let (conn, _session) = receiver
+            .waft_session(a.device.core.inner.node.endpoint.addr(), false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !receiver.peer_links.joined_on(&conn),
+            "another session from the same sender"
+        );
+        conn.close(0u32.into(), b"probe");
         assert_eq!(b.radio.joined().as_deref(), Some("AndroidShare Alpha"));
         // mDNS works on the hosted network, so each finds the other there too.
         for (me, other) in [(&a, &b), (&b, &a)] {
@@ -116,14 +139,14 @@ async fn an_offer_declined_or_cancelled_ends_the_link() {
     let (mut a, mut b) = two_phones().await;
 
     let sent = a.send(&b, "no.txt", b"no").await;
-    let offer = b.device.offered().await;
+    let offer = b.offer_from(&mut a, &sent).await;
     b.device.core.respond_to_offer(&offer.id, false).unwrap();
     assert_eq!(a.device.finished(&sent).await, TransferOutcome::Declined);
     a.back_to_normal().await;
     b.back_to_normal().await;
 
     let sent = a.send(&b, "stop.txt", b"stop").await;
-    b.device.offered().await;
+    b.offer_from(&mut a, &sent).await;
     a.device.core.cancel_transfer(&sent).unwrap();
     assert_eq!(a.device.finished(&sent).await, TransferOutcome::Cancelled);
     a.back_to_normal().await;

@@ -23,7 +23,7 @@ The adapter decides nothing. The core decides who is asked and answered, encrypt
 3. The user sends to a device that only Bluetooth reaches. The sender hosts a Wi-Fi network.
 4. The sender opens a session with the receiver, checks that it is the device the user picked, and hands over the network's name, its password, and the sender's own address there.
 5. The receiver joins. Its system may ask its person first. It answers that it joined and opens a PeerDrop v2 session to the sender over iroh. It sends an `x-waft-profile` message with `peerLink` set to the lowercase hex of this handover’s `eph_r`. The sender accepts it only on a connection from the expected device for this handover, and answers with an empty body. A simultaneous discovery probe or presence connection cannot take its place.
-6. The normal offer runs on that connection: the receiver's person is asked, and files go as on any network.
+6. The Bluetooth handover proves proximity for that connection alone, even if iroh has already switched paths by the time PeerDrop checks. The normal offer runs on that connection: the receiver's person is asked, and files go as on any network.
 7. However the send ends, the sender closes the connection and stops the network half a second later. The receiver leaves when the connection closes, or after a minute with no transfer.
 
 A phone has one such link at a time. A second send waits for the first. A phone asked to join while it is hosting or joined answers "busy".
