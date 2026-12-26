@@ -312,6 +312,31 @@ export const entries: Entry[] = [
 		issue: 740,
 		text: 'Less waiting before a send begins, and you hear sooner how it ended.',
 	},
+	// 0.18.0
+	{
+		slug: 'android-offline',
+		name: 'Android to Android, no Wi-Fi or QR code',
+		group: 'people',
+		since: '0.18.0',
+		issue: 572,
+		text: 'Two phones find each other over Bluetooth and make their own connection. Turn it on in Settings on both.',
+	},
+	{
+		slug: 'scan-in-app',
+		name: 'Scan a code inside Waft',
+		group: 'people',
+		since: '0.18.0',
+		issue: 177,
+		text: 'Add a contact with the camera, without leaving the app.',
+	},
+	{
+		slug: 'lighter-web',
+		name: 'A lighter web version',
+		group: 'anyone',
+		since: '0.18.0',
+		issue: 272,
+		text: 'A smaller download, so the browser page opens faster.',
+	},
 	// In the air
 	{
 		slug: 'raycast',
@@ -336,14 +361,6 @@ export const entries: Entry[] = [
 		issue: 291,
 		state: 'building',
 		text: 'Run Waft on a Raspberry Pi or a home server, so sends can wait there day and night.',
-	},
-	{
-		slug: 'android-offline',
-		name: 'Android to Android, no Wi-Fi or QR code',
-		group: 'people',
-		issue: 572,
-		state: 'building',
-		text: 'Two phones find each other over Bluetooth and make their own connection.',
 	},
 	{
 		slug: 'google-play',
@@ -402,28 +419,12 @@ export const entries: Entry[] = [
 		text: 'Add your own server for the times two devices cannot reach each other directly.',
 	},
 	{
-		slug: 'lighter-web',
-		name: 'A lighter web version',
-		group: 'anyone',
-		issue: 272,
-		state: 'planned',
-		text: 'A smaller download, so the browser page opens faster.',
-	},
-	{
 		slug: 'shared-folders',
 		name: 'Shared folders',
 		group: 'own',
 		issue: 155,
 		state: 'idea',
 		text: 'Keep a folder the same on two devices, one way or both ways.',
-	},
-	{
-		slug: 'scan-in-app',
-		name: 'Scan a code inside Waft',
-		group: 'people',
-		issue: 177,
-		state: 'building',
-		text: 'Add a contact with the camera, without leaving the app.',
 	},
 	{
 		slug: 'groups',
