@@ -454,6 +454,13 @@ mod tests {
             !actions.contains(&Action::Wake(c("romeo"))),
             "one wake per window"
         );
+        // A second send to the same offline device goes to the holder
+        // immediately. No time elapses between the two decisions.
+        p.handed_off(&id("e"), p.epoch, later);
+        let next = [entry("next", "romeo", OutboxState::Queued)];
+        let mut again = look(&next, false);
+        again.holdable = vec![holdable("next", "romeo")];
+        assert_eq!(hand_offs(&p.plan(later, again)), [&id("next")]);
     }
 
     /// A try that got every byte there but no answer goes back to that device,
