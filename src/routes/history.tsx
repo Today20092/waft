@@ -629,8 +629,16 @@ export function HistoryPage() {
 		)
 	}
 
+	// History saves the name when a transfer ends. While it runs, show the
+	// same Nearby face that came with the offer.
+	const runningPeer = (recipients: Recipient[]) => {
+		const peer = recipients[0]
+		return recipients.length === 1 && peer?.kind === 'nearby'
+			? offerFace({ from: peer.deviceId, sender: null }, devices, nearby)
+			: peerOf({ recipients }, devices, t)
+	}
 	const rows = {
-		whoOf: (v: TransferView) => peerOf(v, devices, t),
+		whoOf: (v: TransferView) => runningPeer(v.recipients),
 		// A send from this session has its own screen, with more to do there.
 		onOpen: (v: TransferView) =>
 			sender.attempts?.some((a) => a.transfer === v.id)
@@ -780,9 +788,7 @@ export function HistoryPage() {
 					{openRunning && (
 						<RunningDetails
 							transfer={openRunning}
-							who={(recipients) =>
-								peerOf({ ...openRunning, recipients }, devices, t)
-							}
+							who={runningPeer}
 							results={recipientList(
 								openRunning.recipients,
 								openRunning.results,

@@ -654,6 +654,28 @@ const place = (name: string) => within(screen.getByRole('region', { name }))
 describe('History’s places (#592)', () => {
 	afterEach(cleanup)
 
+	it('keeps the unpaired sender’s name while receiving a file', async () => {
+		await showing([], {
+			listNearby: async () => [
+				{
+					id: 'phone',
+					name: 'Kitchen phone',
+					app: 'waft',
+					deviceKind: 'phone',
+					photo: null,
+					appName: null,
+					overBluetooth: true,
+				},
+			],
+			listTransfers: async () => [
+				running('movie', {
+					recipients: [{ kind: 'nearby', deviceId: 'phone' }],
+				}),
+			],
+		} as unknown as Partial<WaftClient>)
+		expect(place('In progress').getByText('Kitchen phone')).toBeTruthy()
+	})
+
 	it('shows one notice when nothing was ever sent', async () => {
 		await showing([])
 		expect(screen.getByText('Nothing sent or received yet')).toBeTruthy()
