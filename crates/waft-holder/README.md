@@ -1,0 +1,21 @@
+# Invite friends to a Waft holder
+
+Use `waft-holder init` privately to pair your own phone. Anyone with that link can join My devices. It always works once within ten minutes.
+
+Stop the holder before switching commands. Use the same data folder and `--config <file>` for each command. By default the holder refuses to issue friend links and only holds for My devices.
+
+To hold for friends, edit the settings file that `init` wrote.
+
+```toml
+allow_contacts = true
+invite_minutes = 10
+invite_reusable = false
+```
+
+Run `waft-holder invite` and share the printed link privately. The holder keeps running after the link expires. Anyone with the link can pair as a Person without further confirmation. Set `invite_reusable = true` to let several friends use the same link before it expires. Stopping the holder invalidates the link.
+
+Friends can send to offline devices through the holder. The same storage limit and retention period apply to everyone. Allowing contacts enables holding for all Person contacts, including those synced from My devices.
+
+Run `waft-holder contacts` to see each Person's device ID and name. Use `waft-holder contacts remove <id>` to forget one and delete sends held from or for that device. Forgetting a contact also syncs to My devices. Start the holder again with `waft-holder run` to serve existing contacts without issuing a link.
+
+The environment variables `WAFT_HOLDER_ALLOW_CONTACTS`, `WAFT_HOLDER_INVITE_MINUTES` and `WAFT_HOLDER_INVITE_REUSABLE` override the file. Use a positive whole number of minutes.

@@ -97,6 +97,7 @@ pub(crate) struct TestPlatform {
     vpn: std::sync::atomic::AtomicBool,
     /// No screen, as the headless holder (issue #295).
     headless: std::sync::atomic::AtomicBool,
+    invite: Mutex<HeadlessInvite>,
     /// When set, the next item read waits for it: an import that takes a while.
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// The push ID this device gives Contacts, as Android with Play Services would.
@@ -357,6 +358,7 @@ impl TestPlatform {
             sunk: Arc::default(),
             vpn: Default::default(),
             headless: Default::default(),
+            invite: Mutex::new(HeadlessInvite::Owner),
             gate: Mutex::default(),
             push: Mutex::default(),
             wakes: Mutex::default(),
@@ -390,6 +392,14 @@ impl Platform for TestPlatform {
 
     fn headless(&self) -> bool {
         self.headless.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn headless_invite(&self) -> HeadlessInvite {
+        if self.headless() {
+            *self.invite.lock().unwrap()
+        } else {
+            HeadlessInvite::Closed
+        }
     }
 
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {

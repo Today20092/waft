@@ -211,6 +211,104 @@ async fn a_headless_holder_pairs_only_by_its_link_and_holds_for_my_devices() {
     }
 }
 
+async fn headless_holder(invite: HeadlessInvite) -> Device {
+    let platform = TestPlatform::new("Holder", DeviceKind::Computer);
+    platform
+        .headless
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    *platform.invite.lock().unwrap() = invite;
+    let h = Device::open(platform, Arc::default()).await;
+    holds(&h, true, matches!(invite, HeadlessInvite::Contacts { .. }));
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_holder_only_issues_enabled_invites_and_expires_them() {
+    let closed = headless_holder(HeadlessInvite::Closed).await;
+    assert!(closed.core.create_invite_link().await.is_err());
+    closed.core.shutdown().await;
+
+    // A zero lifetime exercises expiry without sleeping or changing the clock.
+    let h = headless_holder(HeadlessInvite::Contacts {
+        minutes: 0,
+        reusable: true,
+    })
+    .await;
+    let a = Device::start("Alpha").await;
+    let link = h.core.create_invite_link().await.unwrap();
+    assert!(a.core.pair_by_link(&link.url).await.is_err());
+    assert!(h.core.contacts().is_empty());
+    h.core.shutdown().await;
+    a.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_holder_reuses_a_friend_link_only_when_enabled() {
+    for reusable in [false, true] {
+        let h = headless_holder(HeadlessInvite::Contacts {
+            minutes: 5,
+            reusable,
+        })
+        .await;
+        let a = Device::start("Alpha").await;
+        let b = Device::start("Bravo").await;
+        let before = crate::history::now_ms();
+        let link = h.core.create_invite_link().await.unwrap();
+        assert!((before..=crate::history::now_ms()).contains(&(link.expires_at_ms - 300_000)));
+        assert!(link.code.is_empty());
+        a.core.pair_by_link(&link.url).await.unwrap();
+        assert_eq!(b.core.pair_by_link(&link.url).await.is_ok(), reusable);
+        assert_eq!(h.core.contacts().len(), if reusable { 2 } else { 1 });
+        for c in h.core.contacts() {
+            assert_eq!(c.kind, ContactKind::Person);
+            assert_eq!(c.my_device_request, None);
+        }
+        for d in [a, b, h] {
+            d.core.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_holder_delivers_for_a_friend_and_drops_their_sends_on_removal() {
+    let h = headless_holder(HeadlessInvite::Contacts {
+        minutes: 10,
+        reusable: false,
+    })
+    .await;
+    let mut a = Device::start("Alpha").await;
+    let link = h.core.create_invite_link().await.unwrap();
+    a.core.pair_by_link(&link.url).await.unwrap();
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    assert_eq!(contact_of(&a.core, &h_id).unwrap().my_device_request, None);
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let entry = send_held(&mut a, &r_id, "hi.txt", b"hello").await;
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    let mut r = r.restart().await;
+    let offer = r.offered().await;
+    assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("hi.txt"), b"hello");
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    send_held(&mut a, &r_id, "later.txt", b"later").await;
+    assert_eq!(h.core.inner.held.list().len(), 1);
+    h.core.forget_contact(&a.id()).unwrap();
+    assert!(h.core.inner.held.list().is_empty());
+    assert!(h.core.contacts().is_empty());
+    a.core.shutdown().await;
+    h.core.shutdown().await;
+}
+
 /// A holder refuses strangers, sends its switches don't cover, and a send
 /// that doesn't fit, which the sender then keeps.
 #[tokio::test(flavor = "multi_thread")]

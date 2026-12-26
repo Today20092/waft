@@ -30,6 +30,19 @@ pub enum DeviceKind {
     Computer,
 }
 
+/// A holder runs one pairing command at a time. Only owner setup can ask
+/// the joining device for membership in My devices.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeadlessInvite {
+    #[default]
+    Closed,
+    Owner,
+    Contacts {
+        minutes: u32,
+        reusable: bool,
+    },
+}
+
 /// What the core needs from the operating system, apart from persistence.
 pub trait Platform: Send + Sync {
     /// The name this device shows before the user picks one ("Ayoub's laptop").
@@ -40,11 +53,14 @@ pub trait Platform: Send + Sync {
         DeviceKind::Computer
     }
 
-    /// No screen to ask on (the headless holder): a pairing through this
-    /// device's own invite link is accepted, and its device asked to join My
-    /// devices; every other pairing is refused.
+    /// No screen to ask on. Only this holder's own links can pair.
     fn headless(&self) -> bool {
         false
+    }
+
+    /// The headless process's fixed invite policy for its lifetime.
+    fn headless_invite(&self) -> HeadlessInvite {
+        HeadlessInvite::Closed
     }
 
     /// Reads a secret (the device key) from the OS secret store.

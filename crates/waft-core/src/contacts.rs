@@ -934,7 +934,7 @@ impl Inner {
         }
         // A headless holder asks to join My devices before the link is kept,
         // so the greeting on whichever link wins carries the ask (#427).
-        if self.platform.headless()
+        if self.platform.headless_invite() == crate::HeadlessInvite::Owner
             && contact.kind == ContactKind::Person
             && contact.my_device_request.is_none()
         {

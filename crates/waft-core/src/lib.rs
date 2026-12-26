@@ -66,7 +66,8 @@ pub use peer_link::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
 pub use platform::{
-    BoxFuture, DeviceKind, Existing, FileSink, ItemData, MemoryStorage, Platform, Storage,
+    BoxFuture, DeviceKind, Existing, FileSink, HeadlessInvite, ItemData, MemoryStorage, Platform,
+    Storage,
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
