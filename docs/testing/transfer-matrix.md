@@ -289,6 +289,14 @@ and returned copy all had SHA-256
 `b500594c489b968779f9cc452dff96354cd6ade7a5de715a4a22ec45b9848592`.
 The connection route wasn't measured.
 
+On 2026-12-25, macOS 27.2.1 on Apple silicon ran the same loopback check
+with Waft at `66e71e46` and the published PeerDrop 0.1.0 command for
+`aarch64-apple-darwin`. The command sent a folder containing a 3,000,000-byte
+file in a subfolder and a five-byte text file to Waft, then fetched it back.
+Paths and SHA-256 hashes matched in both directions. The test used the core
+and a separate command on one Mac. It did not exercise the desktop UI,
+discovery, a relay or a second physical device.
+
 On Linux loopback, the CI comparison for `e0385d49` measured 182.8 MiB/s
 for a large send versus 169.1 on main. Sending 10,000 files took 3,861 ms
 versus 4,278 ms overall. The wire portion took 1,906 ms versus 1,896 ms.
