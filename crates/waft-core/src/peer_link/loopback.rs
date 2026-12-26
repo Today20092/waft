@@ -253,6 +253,10 @@ async fn a_join_refused_or_never_answered_ends_the_link() {
     // While the join is pending, an unrelated PeerDrop session from the
     // exact same device can't stand in for it, even with a stale handover.
     let host = &a.device.core.inner;
+    // Android may have brought the network up before it reports the join.
+    // A presence redial cannot let the Outbox use it in the meantime.
+    let links = &b.device.core.inner.peer_links;
+    assert!(links.connection(host.node.endpoint.id(), None).is_err());
     let (_, other) = b
         .device
         .core

@@ -132,8 +132,8 @@ pub(crate) struct PeerLinks {
     wifi: Arc<tokio::sync::Mutex<()>>,
     /// The device a hosted network is for.
     guest: Mutex<Option<Guest>>,
-    /// The connection we dialled to the authenticated Bluetooth sender.
-    joined: Mutex<Option<Connection>>,
+    /// The phone we are joining, from the request until the route is gone.
+    joined: Mutex<Option<Host>>,
     sessions: Mutex<HashMap<[u8; 32], (Instant, Responder)>>,
     /// The hint this device shows now.
     hint: Mutex<Option<Hint>>,
@@ -149,6 +149,11 @@ struct Hint {
     /// The fresh keys Contacts used under it: each message counts once, so a
     /// recorded one can't find this device again.
     used: HashSet<[u8; 32]>,
+}
+
+struct Host {
+    peer: EndpointId,
+    conn: Option<Connection>,
 }
 
 struct Guest {
@@ -254,10 +259,11 @@ impl PeerLinks {
     /// mDNS and presence can see the other phone on a temporary network.
     /// A second send cannot borrow it because the first tears it down.
     pub(crate) fn temporary_with(&self, peer: EndpointId) -> bool {
-        lock(&self.guest).as_ref().is_some_and(|g| g.peer == peer)
-            || lock(&self.joined)
-                .as_ref()
-                .is_some_and(|c| c.remote_id() == peer)
+        lock(&self.guest).as_ref().is_some_and(|g| g.peer == peer) || self.joining(peer)
+    }
+
+    fn joining(&self, peer: EndpointId) -> bool {
+        lock(&self.joined).as_ref().is_some_and(|h| h.peer == peer)
     }
 
     /// Only the send that brought up Wi-Fi can use it. A retry, a fork
@@ -275,10 +281,7 @@ impl PeerLinks {
             }
             return g.conn.clone().map(Some).ok_or_else(busy);
         }
-        if lock(&self.joined)
-            .as_ref()
-            .is_some_and(|c| c.remote_id() == peer)
-        {
+        if self.joining(peer) {
             return Err(busy());
         }
         Ok(None)
@@ -289,6 +292,7 @@ impl PeerLinks {
     pub(crate) fn joined_on(&self, conn: &Connection) -> bool {
         lock(&self.joined)
             .as_ref()
+            .and_then(|host| host.conn.as_ref())
             .is_some_and(|joined| joined.stable_id() == conn.stable_id())
     }
 
@@ -439,12 +443,14 @@ impl Drop for Joining {
             inner.node.network_changed().await;
             // Keep the temporary route marked while Android releases the
             // request. A reply must wait instead of taking the old presence.
-            let joined = lock(&inner.peer_links.joined).clone();
+            let joined = lock(&inner.peer_links.joined)
+                .as_ref()
+                .and_then(|host| host.conn.clone());
             if let Some(conn) = joined {
                 n0_future::time::sleep(LINGER / 2).await;
                 end_presence(&inner, &conn);
-                lock(&inner.peer_links.joined).take();
             }
+            lock(&inner.peer_links.joined).take();
             drop(wifi);
         });
     }
@@ -754,6 +760,11 @@ impl Inner {
         let (Some(link), Ok(wifi)) = (&self.peer_links.link, wifi) else {
             return say(answer, Answer::Busy);
         };
+        // Android can route to the host before join() finishes.
+        *lock(&self.peer_links.joined) = Some(Host {
+            peer: from,
+            conn: None,
+        });
         let joining = Joining {
             inner: self.clone(),
             host: from,
@@ -781,7 +792,10 @@ impl Inner {
         }
         let dial = async {
             let (conn, session) = self.waft_session(addr, false).await.ok()??;
-            *lock(&self.peer_links.joined) = Some(conn.clone());
+            *lock(&self.peer_links.joined) = Some(Host {
+                peer: from,
+                conn: Some(conn.clone()),
+            });
             let id = handover::session_of(&request)?;
             let mut body = serde_json::Map::new();
             body.insert(
