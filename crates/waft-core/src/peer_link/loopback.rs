@@ -370,6 +370,41 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_queued_send_never_asks_a_contact_to_join_wifi() {
+    let (a, b) = two_phones().await;
+    befriend(&a, &b);
+    a.show(Discoverability::ContactsOnly);
+    b.show(Discoverability::ContactsOnly);
+    a.device.until(|_| a.hears(&b)).await;
+    b.radio.hang_joins();
+
+    // Presence fell away after the Outbox started reading the file.
+    let inner = &a.device.core.inner;
+    let items = vec![a.device.file("photo.jpg", b"a photo")];
+    lock(&inner.cut_off).insert(b.device.core.inner.node.endpoint.id());
+    let content = inner.import(&items).await.unwrap();
+    let sent = inner
+        .send_imported(
+            Arc::new(content),
+            items,
+            vec![Recipient::Contact { id: b.device.id() }],
+            crate::transfer::IfUnreachable::Retry(&crate::OutboxId("queued".into())),
+        )
+        .unwrap();
+    a.device
+        .until(|core| {
+            a.radio.hosts()
+                || !core
+                    .transfers()
+                    .iter()
+                    .any(|t| t.id == sent && t.outcome.is_none())
+        })
+        .await;
+    assert!(!a.radio.hosts(), "only a manual send may start Wi-Fi");
+    shutdown([a, b]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bluetooth_is_on_only_when_asked_for_and_on_screen() {
     let air = Arc::<Air>::default();
     let radio = air.radio("Alpha");

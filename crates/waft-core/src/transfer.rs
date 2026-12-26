@@ -1439,7 +1439,14 @@ impl Inner {
                 let content = &content;
                 async move {
                     let ended = inner
-                        .deliver(task_id, content, recipient.clone(), &cancel, report)
+                        .deliver(
+                            task_id,
+                            content,
+                            recipient.clone(),
+                            &cancel,
+                            report,
+                            !retry && content.drop_folder.is_none(),
+                        )
                         .await;
                     let failed = matches!(
                         ended,
@@ -1653,8 +1660,11 @@ impl Inner {
         recipient: Recipient,
         cancel: &watch::Receiver<bool>,
         report: Reporter,
+        manual: bool,
     ) -> Ended {
         let report = &report;
+        #[cfg(target_family = "wasm")]
+        let _ = manual;
         // Only a Waft device can open a sealed send.
         if content.sealed.is_some()
             && !matches!(self.carrier(&recipient), Ok(Some((_, Carrier::Iroh(_)))))
@@ -1693,9 +1703,7 @@ impl Inner {
                         {
                             Some(device_id)
                         }
-                        Recipient::Contact { id }
-                            if content.drop_folder.is_none() && self.only_over_bluetooth(id) =>
-                        {
+                        Recipient::Contact { id } if manual && self.only_over_bluetooth(id) => {
                             Some(&id.0)
                         }
                         _ => None,
