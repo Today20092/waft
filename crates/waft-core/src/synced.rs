@@ -298,7 +298,7 @@ impl View {
 
     /// Contacts that sync: Person contacts outside the group.
     fn synced(&self, c: &Contact) -> bool {
-        c.kind == ContactKind::Person && !self.is_member(&c.id.0)
+        c.kind == ContactKind::Person && !c.holder_only && !self.is_member(&c.id.0)
     }
 
     /// Every entry: the Person contacts outside the group and the removals.
@@ -385,7 +385,9 @@ impl View {
     fn take(&self, e: Entry, fx: &mut SyncEffects) {
         let id = ContactId(e.id.clone());
         let existing = self.contact(&e.id);
-        if existing.is_some_and(|c| c.kind != ContactKind::Person) || self.is_member(&e.id) {
+        if existing.is_some_and(|c| c.kind != ContactKind::Person || c.holder_only)
+            || self.is_member(&e.id)
+        {
             return;
         }
         let mine = self.entry(&e.id).map_or((0, false), |m| m.key());
@@ -459,6 +461,7 @@ pub(crate) fn introduce(
         c.kind == ContactKind::Person
             && !c.blocked
             && !c.introduced
+            && !c.holder_only
             && c.devices.iter().any(|d| &d.id == peer)
     });
     listed.then(|| {
@@ -772,6 +775,32 @@ mod tests {
         };
         let digest = view.digest();
         assert_eq!(digest.contacts, [(sara, 100, false), (gone, 7, true)]);
+    }
+
+    #[test]
+    fn a_holder_invite_cannot_add_contacts_to_the_owners_group() {
+        let id = key();
+        let other = key();
+        let mut friend = person(&id, "Friend");
+        friend.holder_only = true;
+        friend.devices.push(device(&other));
+        let view = View {
+            contacts: vec![friend],
+            ..View::default()
+        };
+        assert!(view.digest().contacts.is_empty());
+        assert!(view.entry(&id).is_none());
+        assert!(
+            introduce(
+                &view.contacts,
+                &ContactId(other),
+                "Other",
+                DeviceKind::Computer
+            )
+            .is_none()
+        );
+        let newer = entry(&person(&id, "Friend"), 200);
+        assert!(view.merge(contacts(vec![newer]), "me").upsert.is_empty());
     }
 
     #[test]

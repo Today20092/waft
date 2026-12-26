@@ -255,6 +255,19 @@ impl Core {
                 dirs.iter().for_each(|dir| transfer::sweep_parts(dir, day))
             });
         }
+        // An unfinished owner setup only authorizes that run of `init`.
+        // Clear its ask before any old contact can reconnect and accept it.
+        if inner.platform.headless() {
+            for contact in inner.contacts.list() {
+                if contact.kind == ContactKind::Person
+                    && contact.my_device_request == Some(MyDeviceRequest::Sent)
+                {
+                    inner
+                        .contacts
+                        .update(&contact.id, |c| c.my_device_request = None)?;
+                }
+            }
+        }
         inner.node.serve(
             transfer::PeerDrop::new(Arc::downgrade(&inner)),
             net::OutdatedControl::new(Arc::downgrade(&inner)),
@@ -685,7 +698,7 @@ impl Core {
             .filter(|c| c.kind == ContactKind::Person);
         self.inner.leave_my_device(id)?;
         self.inner.forget_here(id)?;
-        if let Some(c) = person {
+        if let Some(c) = person.filter(|c| !c.holder_only) {
             // Never edited: its pairing is the change the removal must beat.
             let last = if c.changed_ms == 0 {
                 c.paired_at_ms

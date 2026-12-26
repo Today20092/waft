@@ -25,6 +25,7 @@ Usage: waft-holder [init | run | invite | contacts [remove <id>]] [--config <fil
          Stop a running holder first: both would use the same device key.
   run    Hold sends until stopped (the default).
   invite Print a friend link and run the holder. Requires allow_contacts.
+         New friends stay on this holder. All Person contacts can use it.
   contacts              List Person contacts and their IDs.
   contacts remove <id>  Forget a Person and delete sends held for them.
 
@@ -93,7 +94,7 @@ async fn cli() -> Result<(), String> {
             }
             Ok(())
         }
-        ["contacts", "remove", id] => remove_contact(&core, id),
+        ["contacts", "remove", id] => remove_contact(&core, id).await,
         _ => run(&core, invite).await,
     };
     core.shutdown().await;
@@ -113,7 +114,7 @@ fn invite_policy(command: &[&str], config: &Config) -> Result<HeadlessInvite, St
     }
 }
 
-fn remove_contact(core: &Core, id: &str) -> Result<(), String> {
+async fn remove_contact(core: &Core, id: &str) -> Result<(), String> {
     let contact = core
         .contacts()
         .into_iter()
@@ -121,6 +122,17 @@ fn remove_contact(core: &Core, id: &str) -> Result<(), String> {
         .ok_or("unknown contact ID. Run `waft-holder contacts` to list friends")?;
     core.forget_contact(&contact.id)
         .map_err(|e| e.to_string())?;
+    if core
+        .holding()
+        .await
+        .items
+        .iter()
+        .any(|send| send.from_device == id || send.for_device == id)
+    {
+        return Err(
+            "Contact removed, but some held sends remain. Check the storage and logs.".into(),
+        );
+    }
     println!("Removed {:?}", contact.name);
     Ok(())
 }
@@ -129,6 +141,7 @@ async fn run(core: &Core, invite: HeadlessInvite) -> Result<(), String> {
     if let HeadlessInvite::Contacts { minutes, reusable } = invite {
         let link = core.create_invite_link().await.map_err(|e| e.to_string())?;
         let uses = if reusable { "reusable" } else { "single use" };
+        println!("All Person contacts can use this holder, including synced contacts.");
         println!(
             "Friend link ({uses}, valid for {minutes} min while running):\n\n  {}\n",
             link.url

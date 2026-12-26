@@ -223,6 +223,36 @@ async fn headless_holder(invite: HeadlessInvite) -> Device {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unconfirmed_owner_invitation_does_not_survive_holder_setup() {
+    let h = headless_holder(HeadlessInvite::Owner).await;
+    let phone = Device::start("Phone").await;
+    let link = h.core.create_invite_link().await.unwrap();
+    phone.core.pair_by_link(&link.url).await.unwrap();
+    let p = phone.id();
+    h.until(|core| {
+        contact_of(core, &p).and_then(|c| c.my_device_request) == Some(MyDeviceRequest::Sent)
+    })
+    .await;
+    let (platform, storage) = off(h).await;
+    *platform.invite.lock().unwrap() = HeadlessInvite::Contacts {
+        minutes: 10,
+        reusable: false,
+    };
+    let h = Device::open(platform, storage).await;
+    let contact = contact_of(&h.core, &p).unwrap();
+    assert_eq!(contact.kind, ContactKind::Person);
+    assert_eq!(contact.my_device_request, None);
+    assert!(contact.holder_only);
+    let friend = h.core.create_invite_link().await.unwrap();
+    phone.core.pair_by_link(&friend.url).await.unwrap();
+    let contact = contact_of(&h.core, &p).unwrap();
+    assert_eq!(contact.kind, ContactKind::Person);
+    assert_eq!(contact.my_device_request, None);
+    phone.core.shutdown().await;
+    h.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_headless_holder_only_issues_enabled_invites_and_expires_them() {
     let closed = headless_holder(HeadlessInvite::Closed).await;
     assert!(closed.core.create_invite_link().await.is_err());
@@ -262,6 +292,7 @@ async fn a_headless_holder_reuses_a_friend_link_only_when_enabled() {
         for c in h.core.contacts() {
             assert_eq!(c.kind, ContactKind::Person);
             assert_eq!(c.my_device_request, None);
+            assert!(c.holder_only);
         }
         for d in [a, b, h] {
             d.core.shutdown().await;

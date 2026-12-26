@@ -246,6 +246,11 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub introduced: bool,
+    /// Paired only with this holder. A link grants no access to the
+    /// owner's other devices, even after the holder restarts.
+    #[serde(default)]
+    #[specta(skip)]
+    pub holder_only: bool,
     /// Signs a receipt for each held send it gets (#321): a held send to it
     /// closes only on that receipt.
     #[serde(default)]
@@ -368,6 +373,7 @@ impl Contact {
             push_id: None,
             changed_ms: 0,
             introduced: false,
+            holder_only: false,
             receipts: false,
             protocol: 0,
             app_version: None,
@@ -918,10 +924,11 @@ impl Inner {
         kind: DeviceKind,
     ) -> Result<ContactId> {
         let id = ContactId(peer.to_string());
-        let mut contact = self
-            .contacts
-            .get(&id)
-            .unwrap_or_else(|| Contact::new(id.clone(), name, kind));
+        let mut contact = self.contacts.get(&id).unwrap_or_else(|| {
+            let mut new = Contact::new(id.clone(), name, kind);
+            new.holder_only = self.platform.headless();
+            new
+        });
         contact.blocked = false;
         contact.introduced = false;
         contact.paired_at_ms = now_ms();
@@ -1984,6 +1991,7 @@ mod tests {
             push_id: None,
             changed_ms: 0,
             introduced: false,
+            holder_only: false,
             receipts: false,
             protocol: 0,
             app_version: None,
