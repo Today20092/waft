@@ -1,4 +1,11 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WaftClient } from '@/core/client'
@@ -170,6 +177,35 @@ describe("History's Waiting to send", () => {
 		expect(
 			screen.getByText(/send the files again from where they are now/)
 		).toBeTruthy()
+	})
+
+	it('draws where a held send is in its sheet, and marks that stop (#835)', async () => {
+		await waiting([entry('a', held())], [desk])
+		fireEvent.click(screen.getByText('a.txt'))
+		const route = within(screen.getByRole('list', { name: 'Route of a.txt' }))
+		const stops = route.getAllByRole('listitem')
+		expect(stops.map((s) => s.textContent)).toEqual([
+			expect.stringMatching(/This device.*Sent/),
+			expect.stringMatching(/Desktop.*Holding it/),
+			expect.stringMatching(/Sara.*Not yet/),
+		])
+		expect(stops.map((s) => s.getAttribute('aria-current'))).toEqual([
+			null,
+			'step',
+			null,
+		])
+		// The picture says where it is; the words only what it can't.
+		const sheet = within(screen.getByRole('dialog'))
+		expect(sheet.getByText('You can close Waft.')).toBeTruthy()
+		expect(sheet.queryByText(/Held on Desktop/)).toBeNull()
+	})
+
+	it('keeps the status under the route when the picture cannot say it', async () => {
+		await waiting([entry('a', { kind: 'stale' })])
+		fireEvent.click(screen.getByText('a.txt'))
+		const sheet = within(screen.getByRole('dialog'))
+		expect(sheet.getByText('Stopped')).toBeTruthy()
+		expect(sheet.getByText('Waited a week. Still send?')).toBeTruthy()
 	})
 
 	it('discards a send from its sheet, saying what that does first', async () => {

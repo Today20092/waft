@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { HandButton, handHint } from '@/components/sections/HandToHolder'
+import { SendRoute } from '@/components/sections/SendRoute'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import {
@@ -27,7 +28,7 @@ import { useTranslation } from '@/i18n'
 import { HOLD_SENDS, markAnswered, wasAnswered } from '@/lib/answered'
 import { toFace } from '@/lib/format'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
-import { type OutboxRow, outboxRow } from '@/lib/send-lifecycle'
+import { type OutboxRow, outboxRoute, outboxRow } from '@/lib/send-lifecycle'
 import { cn } from '@/lib/utils'
 
 const toneText = {
@@ -109,6 +110,8 @@ export function WaitingToSend({
 
 	const open = sends.find((s) => s.id === openId)
 	const openRow = open && rowOf(open)
+	// The route shows where a held send is; its words add only what it can't.
+	const heldPlainly = open?.state.kind === 'held' && !open.note
 	const close = () => setOpenId(null)
 	const fail = (error: unknown) =>
 		toastManager.add({
@@ -298,7 +301,6 @@ export function WaitingToSend({
 							<DrawerHeader>
 								<DrawerTitle>{what(open)}</DrawerTitle>
 								<DrawerDescription>
-									{openRow.status} ·{' '}
 									{new Date(open.createdAtMs).toLocaleString(undefined, {
 										dateStyle: 'medium',
 										timeStyle: 'short',
@@ -306,6 +308,15 @@ export function WaitingToSend({
 								</DrawerDescription>
 							</DrawerHeader>
 							<div className="flex flex-col gap-2 px-6 pb-4 text-muted-foreground text-sm *:m-0">
+								<div className="pt-1 pb-2">
+									<SendRoute
+										stops={outboxRoute(open, devices, t)}
+										label={t('devices.route.label', { what: what(open) })}
+									/>
+								</div>
+								{!heldPlainly && (
+									<p className={toneText[openRow.tone]}>{openRow.status}</p>
+								)}
 								{openRow.handTo && (
 									<p>
 										{t('handOver.hint', {
@@ -314,8 +325,11 @@ export function WaitingToSend({
 										})}
 									</p>
 								)}
-								{openRow.custody && <p>{openRow.custody}</p>}
-								<p>{discardHint(open, openRow)}</p>
+								{(openRow.custody || heldPlainly) && (
+									<p>{openRow.custody ?? t('route.canClose')}</p>
+								)}
+								{/* The last line above Discard, which it is about. */}
+								<p className="pt-2 text-xs">{discardHint(open, openRow)}</p>
 							</div>
 							<DrawerFooter className="*:rounded-full">
 								{openRow.handTo && (
@@ -331,9 +345,12 @@ export function WaitingToSend({
 										{t('outboxScreen.keepTrying')}
 									</Button>
 								)}
+								{/* Beside the sheet's main action it steps back; alone it stays a button. */}
 								<Button
 									size="lg"
-									variant="secondary"
+									variant={
+										openRow.handTo || openRow.canKeep ? 'ghost' : 'outline'
+									}
 									onClick={() => discard(open)}
 								>
 									{t('sender.unfinished.discard')}

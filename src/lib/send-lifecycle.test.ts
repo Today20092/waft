@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Contact, OutboxEntry } from '@/core'
 import { t } from '@/i18n'
-import { handOverStatus, heldStatus, outboxRow } from './send-lifecycle'
+import {
+	handOverStatus,
+	heldStatus,
+	outboxRoute,
+	outboxRow,
+} from './send-lifecycle'
 
 const desk = { id: 'desk', kind: 'myDevice' } as Contact
 const held = (copies: { holder: string; holderName: string }[] = []) =>
@@ -89,6 +94,74 @@ const office = {
 	// The core's pick for "Hand to …" (`my_devices::my_holders`).
 	handTo: true,
 } as unknown as Contact
+
+describe('outboxRoute (#835)', () => {
+	const stops = (
+		state: OutboxEntry['state'],
+		extra: Partial<OutboxEntry> = {}
+	) =>
+		outboxRoute(entry(state, extra), [sara, office], t).map(
+			(s) => `${s.name}: ${s.note} (${s.at})`
+		)
+	const copying = {
+		kind: 'copying',
+		holder: 'office',
+		holderName: 'Office PC',
+		done: 40,
+		total: 100,
+	} as const
+	const heldOn = (copies: { holder: string; holderName: string }[] = []) =>
+		({ ...held(copies), holder: 'office', holderName: 'Office PC' }) as const
+
+	it('draws a queued send on this device, with them still to come', () => {
+		expect(stops({ kind: 'queued' })).toEqual([
+			'This device: Waiting here (now)',
+			'Sara: Not yet (ahead)',
+		])
+	})
+
+	it('puts the holder between, and moves "now" to it once it holds', () => {
+		expect(stops(copying)).toEqual([
+			'This device: Copying (now)',
+			'Office PC: 40% (ahead)',
+			'Sara: Not yet (ahead)',
+		])
+		expect(stops(heldOn())).toEqual([
+			'This device: Sent (passed)',
+			'Office PC: Holding it (now)',
+			'Sara: Not yet (ahead)',
+		])
+		expect(stops(heldOn([{ holder: 'laptop', holderName: 'Laptop' }]))[1]).toBe(
+			'Office PC: Holding it, with Laptop (now)'
+		)
+	})
+
+	it('shows the copy’s ring on the holder, and its own face', () => {
+		const [, holder] = outboxRoute(entry(copying), [sara, office], t)
+		expect(holder).toMatchObject({ progress: 40, face: { name: 'Office PC' } })
+	})
+
+	it('says it is sending, or that it stopped and needs a look', () => {
+		expect(stops({ kind: 'delivering', transfer: 't' })[0]).toBe(
+			'This device: Sending now (now)'
+		)
+		const [here] = outboxRoute(entry({ kind: 'stale' }), [sara], t)
+		expect(here).toMatchObject({ note: 'Stopped', at: 'now', warning: true })
+	})
+
+	it('has one stop that is now, whatever the state', () => {
+		for (const state of [
+			{ kind: 'queued' },
+			copying,
+			heldOn(),
+			{ kind: 'delivering', transfer: 't' },
+			{ kind: 'stale' },
+		] as OutboxEntry['state'][])
+			expect(
+				outboxRoute(entry(state), [], t).filter((s) => s.at === 'now')
+			).toHaveLength(1)
+	})
+})
 
 describe('outboxRow', () => {
 	it('offers my desktop for a queued send, not for one to that desktop', () => {

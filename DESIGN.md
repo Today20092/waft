@@ -295,6 +295,8 @@ A photo file (`FileGlyph` component: a page with a folded corner and a picture o
 
 A source node (filled `primary`, white icon) and target nodes (`card` circles with `border` stroke and duotone `primary` icons) joined by dotted periwinkle routes. On a phone the same idea becomes a vertical dotted trunk with curved branches into each row's node.
 
+The app draws the same idea where it says where a send is (`SendRoute`): stops in a row for this device, a holder and who it is for, with the stop the send is at outlined in `primary`, a `primary` line behind it and a dashed `border` line ahead. Say where a send is with this picture before a sentence.
+
 ### Icons
 
 Phosphor (MIT), extracted path data on a 256 grid via the `Icon` component: `regular` for interface controls (arrows, download, check, pause, platform logos), `duotone` (20% opacity fill layer) for illustrated objects (devices, files, people, lock, cloud). Icons inherit `currentColor` and size in `em`; decorative icons are `aria-hidden`, meaningful ones take a `label`. Add icons by extending the extraction list in `data/icons.ts`, never by pasting SVG.

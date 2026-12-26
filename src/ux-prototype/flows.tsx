@@ -45,6 +45,7 @@ import { LogText } from '@/components/sections/LogSheet'
 import { MenuPanel } from '@/components/sections/MenuPanel'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
+import { SendRoute } from '@/components/sections/SendRoute'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { ShareLink } from '@/components/sections/ShareLink'
 import { SheetPreview } from '@/components/sections/SheetPreview'
@@ -79,6 +80,7 @@ import { animals } from '@/lib/animals'
 import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
 import { panelPeople } from '@/lib/panel'
 import type { ReleaseNotes } from '@/lib/release-notes'
+import { outboxRoute } from '@/lib/send-lifecycle'
 import { ContactDetailPage } from '@/routes/contacts'
 import { DevicesPage } from '@/routes/devices'
 import { HistoryPage } from '@/routes/history'
@@ -253,13 +255,14 @@ const waitingSample: OutboxEntry[] = [
 	waitingSend('full', 'Omar', { kind: 'stale' }, { notSaved: true }),
 	waitingSend('beside', 'Omar', { kind: 'queued' }, { alongside: 't1' }),
 ]
+const waitingContacts = [
+	...heldDevices,
+	device('Lina', { online: false, route: null }),
+]
 const waitingClient = {
 	onEvent: () => () => {},
 	listOutbox: async () => waitingSample,
-	listContacts: async () => [
-		...heldDevices,
-		device('Lina', { online: false, route: null }),
-	],
+	listContacts: async () => waitingContacts,
 	getSettings: async () => ({}),
 	cancelOutbox: async () => {},
 	keepOutbox: async () => {},
@@ -3020,6 +3023,24 @@ export const flows: Flow[] = [
 							</ScreenShell>
 						</NavCounts.Provider>
 					</CoreProvider>
+				),
+			},
+			{
+				// Each state's route, as the sheet of a waiting send draws it (#835).
+				id: 'routes',
+				label: 'In its sheet: where each send is',
+				screen: (
+					<SheetPreview title="Where each send is" behind={sendIdle}>
+						<div className="flex flex-col gap-6">
+							{waitingSample.slice(0, 5).map((send) => (
+								<SendRoute
+									key={send.id}
+									label={send.id}
+									stops={outboxRoute(send, waitingContacts, t)}
+								/>
+							))}
+						</div>
+					</SheetPreview>
 				),
 			},
 			{
