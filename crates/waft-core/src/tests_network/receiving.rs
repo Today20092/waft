@@ -737,14 +737,20 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
     let (a, mut b) = paired().await;
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
-    let small = b.file("first.txt", b"saved before the cut");
-    let item = b.big_file("resume.bin", 8);
-    let (mut a, sent) = cut_off_restart(a, &mut b, vec![small, item.clone()]).await;
-
-    assert_eq!(a.downloaded("first.txt"), b"saved before the cut");
-    let held = part_len(&a, "resume.bin").expect("the cut-off file is kept");
-    assert!(held > 0, "some bytes arrived before the cut");
-    assert!(!a.platform.downloads.path().join("resume.bin").exists());
+    // Either stream can take the folder first. At the 3 MiB cut one file
+    // has closed and the other is partway through, in either order.
+    let one = b.big_file("one.bin", 2);
+    let two = b.file("two.bin", &vec![42; 2 * MIB]);
+    let (mut a, sent) = cut_off_restart(a, &mut b, vec![one.clone(), two.clone()]).await;
+    let (saved, item) = if part_len(&a, &one.name).is_some() {
+        (two, one)
+    } else {
+        (one, two)
+    };
+    assert!(a.downloaded_matches(&saved.name, &saved));
+    let held = part_len(&a, &item.name).expect("the cut-off file is kept");
+    assert!(held > 0 && held < item.size, "expected a partial file");
+    assert!(!a.downloads_dir().join(&item.name).exists());
     assert!(
         a.core.inner.node.blobs.partials().await.is_empty(),
         "a streamed receive keeps nothing in the store"
@@ -762,20 +768,21 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
         "the file went through the store"
     );
 
+    // Rewriting the saved file or starting the partial file over would fail.
+    stop_writes_after(&a, item.size - held, false);
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
     let first = a.progress(&got).await;
     assert!(first >= held, "{first} < {held}: started over");
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
-    assert!(a.downloaded_matches("resume.bin", &item));
-    assert_eq!(a.downloaded("first.txt"), b"saved before the cut");
-    let mut names: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["first.txt", "resume.bin"], "no copies, no parts");
+    assert!(a.downloaded_matches(&item.name, &item));
+    assert!(a.downloaded_matches(&saved.name, &saved));
+    assert_eq!(
+        saved_names(&a),
+        ["one.bin", "two.bin"],
+        "no copies, no parts"
+    );
     let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
     assert_eq!(row.saved_to.as_deref(), Some("content://tree/Waft"));
 
