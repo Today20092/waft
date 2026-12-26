@@ -73,6 +73,7 @@ import {
 	type WaftClient,
 } from '@/core'
 import type { CoreEvent, UpdateInfo } from '@/core/types'
+import { t } from '@/i18n'
 import { withActivity } from '@/lib/activity-fixture'
 import { animals } from '@/lib/animals'
 import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
@@ -2114,11 +2115,28 @@ export const flows: Flow[] = [
 							rows={[
 								{
 									contact: { name: 'Bravo', device: 'Phone' },
-									status:
-										'Found over Bluetooth. Join the same Wi-Fi to add it.',
+									status: t('contacts.add.overBluetooth'),
 								},
 							]}
 						/>
+						<p className="text-muted-foreground text-xs">
+							{t('contacts.add.bluetoothNote')}
+						</p>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'nearby-bluetooth-empty',
+				label: 'Nearby: no phones found over Bluetooth',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('nearby')}
+						<p className="text-muted-foreground text-sm">
+							{t('contacts.add.bluetoothEmpty')}
+						</p>
+						<Button variant="ghost" className="rounded-full">
+							{t('offline.open')}
+						</Button>
 					</SheetPreview>
 				),
 			},
@@ -2128,7 +2146,7 @@ export const flows: Flow[] = [
 				screen: (
 					<SheetPreview title="Add a contact" behind={sendIdle}>
 						{addTabs('nearby')}
-						<Waiting title="Looking for people on this Wi-Fi…" />
+						<Waiting title={t('contacts.add.nearbyScanning')} />
 					</SheetPreview>
 				),
 			},

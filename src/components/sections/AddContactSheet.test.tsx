@@ -73,7 +73,8 @@ describe('Nearby with no one to show', () => {
 			listNearby: async () => [device('Bravo', true), device('Stale', false)],
 		})
 		expect(screen.queryByText('Bravo')).not.toBeNull()
-		expect(screen.queryByText(/^Found over Bluetooth/)).not.toBeNull()
+		expect(screen.queryByText('Found over Bluetooth')).not.toBeNull()
+		expect(screen.queryByText(/Open Send and pick the phone/)).not.toBeNull()
 		// Pairing needs a network.
 		expect(button('Add')).toBeNull()
 		expect(screen.queryByText('Stale')).toBeNull()
@@ -85,7 +86,9 @@ describe('Nearby with no one to show', () => {
 		})
 		expect(screen.queryByText('Looking for devices nearby…')).not.toBeNull()
 		await wait(10_000)
-		expect(screen.queryByText(/No one found yet/)).not.toBeNull()
+		const status = screen.getByText(/No one found yet/)
+		expect(status.textContent).toContain('Find phones over Bluetooth')
+		expect(status.textContent).not.toContain('same Wi-Fi')
 	})
 
 	it('says at once when Nearby cannot run', async () => {

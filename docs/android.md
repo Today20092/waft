@@ -147,7 +147,7 @@ adb shell am start -S -W -n app.usewaft.android.dev/app.usewaft.android.MainActi
 
 ### Send without scanning a code
 
-Two Android phones running Android 10 or later can set up an [offline transfer](adr/0025-peer-link-over-bluetooth.md) themselves. Both people turn on **Find phones over Bluetooth** in Settings and keep Waft open. Use Everyone for an unpaired phone. Contacts only lets already paired phones find each other without showing their profiles to strangers. Off hides the phone. Pairing still needs a shared network or another pairing method.
+Two Android phones running Android 10 or later can set up an [offline transfer](adr/0025-peer-link-over-bluetooth.md) themselves. Both people turn on **Find phones over Bluetooth** in Settings and keep Waft open. Under **Who can find me**, choose **Everyone** for an unpaired phone. **Contacts only** lets paired phones find each other without showing their profiles to strangers. **No one** hides the phone. Pairing still needs a shared network or another pairing method.
 
 Select the phone and send. The sender creates a temporary network and gives its password only to the phone whose device key it checked. Android asks the receiver to connect. Accept the connection and then answer Waft’s file offer as usual. Android 12 and later ask for Nearby devices to use Bluetooth. Android 10 and 11 require location permission to scan. On Android 10 to 12 the Wi-Fi step also needs location permission and Location switched on. Waft does not request coordinates. A denied Bluetooth permission leaves the QR option available.
 

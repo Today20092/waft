@@ -656,8 +656,11 @@ export const en = {
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',
 	'contacts.add.onThisNetwork': 'On this network',
-	'contacts.add.overBluetooth':
-		'Found over Bluetooth. Join the same Wi-Fi to add it.',
+	'contacts.add.overBluetooth': 'Found over Bluetooth',
+	'contacts.add.bluetoothNote':
+		'Open Send and pick the phone to share files. Join the same Wi-Fi to add it as a contact.',
+	'contacts.add.bluetoothEmpty':
+		'No one found yet. Keep Waft open on both phones and turn on “Find phones over Bluetooth”. To let unpaired phones find you, set “Who can find me” to Everyone.',
 	'contacts.add.localSendNote': 'Send to it from the Send screen',
 	'contacts.add.nearbyNote': "You'll both get a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
