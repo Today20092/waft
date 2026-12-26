@@ -116,6 +116,8 @@ pub(crate) struct TestPlatform {
     closing: Arc<Mutex<Option<Gate>>>,
     /// Each write to the picked folder blocks for this many milliseconds.
     slow_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Its Bluetooth and Wi-Fi, when it has them (issue #573).
+    radio: Mutex<Option<Arc<dyn PeerLink>>>,
 }
 
 /// Says it was reached, then waits to be let through.
@@ -364,11 +366,16 @@ impl TestPlatform {
             appears: Arc::default(),
             closing: Arc::default(),
             slow_ms: Arc::default(),
+            radio: Mutex::default(),
         })
     }
 }
 
 impl Platform for TestPlatform {
+    fn peer_link(&self) -> Option<Arc<dyn PeerLink>> {
+        self.radio.lock().unwrap().clone()
+    }
+
     fn vpn_takes_lan(&self) -> bool {
         self.vpn.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -517,6 +524,19 @@ impl Device {
 
     async fn start_as(name: &str, kind: DeviceKind) -> Self {
         Self::open(TestPlatform::new(name, kind), Arc::default()).await
+    }
+
+    /// A phone with `radio` and no mDNS, so only its radio finds others.
+    pub(crate) async fn start_with_radio(name: &str, radio: Arc<dyn PeerLink>) -> Self {
+        let platform = TestPlatform::new(name, DeviceKind::Phone);
+        *platform.radio.lock().unwrap() = Some(radio);
+        let device = Self::open(platform, Arc::default()).await;
+        let node = &device.core.inner.node;
+        for mdns in [&node.mdns, &node.peerdrop_mdns] {
+            mdns.off.store(true, std::sync::atomic::Ordering::SeqCst);
+            mdns.stop();
+        }
+        device
     }
 
     /// Quits and starts again on the same saved state, on a new port.

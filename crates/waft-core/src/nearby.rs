@@ -8,6 +8,7 @@
 //! they stay hidden. A LocalSend device is listed when its multicast
 //! announcement or `/register` arrives (see `localsend`). Nearby remembers which
 //! protocol reaches each id; the UI treats ids as opaque.
+//! A phone heard over Bluetooth has the same id. Prefer the network while it lasts.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -17,6 +18,8 @@ use specta::Type;
 
 use crate::error::Result;
 use crate::event::{CoreEvent, EventBus};
+#[cfg(not(target_family = "wasm"))]
+use crate::peer_link::Sighting;
 use crate::platform::lock;
 use crate::settings::Discoverability;
 use crate::{DeviceKind, Inner};
@@ -120,7 +123,11 @@ pub(crate) struct Nearby {
     peerdrop: Mutex<HashMap<String, (iroh::EndpointAddr, bool)>>,
     /// Where each listed Waft device was heard (from mDNS or `look_back`), so
     /// offline links with one-way multicast still dial its direct address.
-    waft_addrs: Mutex<HashMap<iroh::EndpointId, iroh::EndpointAddr>>,
+    waft_addrs: Mutex<HashMap<String, iroh::EndpointAddr>>,
+    /// Waft devices Bluetooth hears: how each showed itself there, where, and
+    /// when it was last heard.
+    #[cfg(not(target_family = "wasm"))]
+    bluetooth: Mutex<HashMap<String, (NearbyDevice, Sighting, n0_future::time::Instant)>>,
     /// How to reach each listed LocalSend device, and when it was last heard;
     /// `true` once the device proved its fingerprint.
     #[cfg(not(target_family = "wasm"))]
@@ -141,6 +148,8 @@ impl Nearby {
             asking: Mutex::new(HashSet::new()),
             peerdrop: Mutex::default(),
             waft_addrs: Mutex::default(),
+            #[cfg(not(target_family = "wasm"))]
+            bluetooth: Mutex::default(),
             #[cfg(not(target_family = "wasm"))]
             localsend: Mutex::new(HashMap::new()),
             #[cfg(not(target_family = "wasm"))]
@@ -217,7 +226,7 @@ impl Nearby {
 
     /// Where a listed Nearby Waft device was heard, if its address is known.
     pub(crate) fn waft_addr(&self, peer: iroh::EndpointId) -> Option<iroh::EndpointAddr> {
-        lock(&self.waft_addrs).get(&peer).cloned()
+        lock(&self.waft_addrs).get(&peer.to_string()).cloned()
     }
 
     pub(crate) fn unavailable(&self) -> Option<NearbyUnavailable> {
@@ -265,8 +274,17 @@ impl Inner {
         #[cfg(not(target_family = "wasm"))]
         {
             let advertise = value != Discoverability::Off;
-            // Strangers aren't looked up while hidden; start afresh either way.
-            self.nearby.edit(Vec::clear);
+            // A Wi-Fi change invalidates LAN sightings, not Bluetooth ones.
+            // The joining phone must still know the sender when its offer arrives.
+            let mut heard = lock(&self.nearby.bluetooth);
+            if value != Discoverability::Everyone {
+                heard.clear();
+            }
+            self.nearby.edit(|devices| {
+                devices.clear();
+                devices.extend(heard.values().map(|(device, ..)| device.clone()));
+            });
+            drop(heard);
             lock(&self.nearby.asked).clear();
             lock(&self.nearby.localsend).clear();
             lock(&self.nearby.proven_gone).clear();
@@ -376,10 +394,8 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool)
                 Some(DiscoveryEvent::Expired { endpoint_id }) if peerdrop => {
                     let key = endpoint_id.to_string();
                     let id = peerdrop_device(&key);
-                    lock(&this.nearby.asked).remove(&id);
-                    lock(&this.nearby.waft_addrs).remove(&endpoint_id);
                     this.nearby.forget_app(&id);
-                    this.nearby.edit(|d| d.retain(|d| d.id != key));
+                    this.nearby.left_network(&key);
                 }
                 Some(_) => {}
                 None => break,
@@ -444,9 +460,7 @@ impl Inner {
         match answer {
             Some(profile) if visible() => {
                 // Before the list shows it, so that a tap finds its direct address.
-                if !addr.addrs.is_empty() {
-                    lock(&self.nearby.waft_addrs).insert(peer, addr);
-                }
+                lock(&self.nearby.waft_addrs).insert(id.clone(), addr);
                 let listed = self.nearby.list_stranger(NearbyDevice {
                     id,
                     name: crate::text::clean_name(&profile.name),
@@ -457,15 +471,12 @@ impl Inner {
                     app_name: None,
                 });
                 if !listed {
-                    lock(&self.nearby.waft_addrs).remove(&peer);
+                    lock(&self.nearby.waft_addrs).remove(&peer.to_string());
                 }
             }
             Some(_) => return None,
             // It hides from strangers now: stop showing it.
-            None => {
-                lock(&self.nearby.waft_addrs).remove(&peer);
-                self.nearby.edit(|d| d.retain(|d| d.id != id));
-            }
+            None => self.nearby.drop_waft(&id),
         }
         Some(true)
     }
@@ -477,6 +488,7 @@ impl Inner {
         let token =
             visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
+        self.peer_links.set_visible(visible);
         let rev = data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<4>());
         // It answers v1 too; the newest is the one named.
         let details = format!("v={} rev={rev}", peerdrop::v2::PROTOCOL);
@@ -530,8 +542,10 @@ impl Inner {
         if let Some(listed) = lock(&self.nearby.peerdrop).get_mut(&id) {
             *listed = (addr.clone(), v2);
         }
-        if !addr.addrs.is_empty() && self.nearby.lists(addr.id) {
-            lock(&self.nearby.waft_addrs).insert(addr.id, addr.clone());
+        if !addr.addrs.is_empty()
+            && let Some(listed) = lock(&self.nearby.waft_addrs).get_mut(&key)
+        {
+            *listed = addr.clone();
         }
         // A code's slot coming or going is no new profile.
         let version = version.as_deref().map(without_slot);
@@ -693,6 +707,87 @@ impl Nearby {
         listed
     }
 
+    /// Lists a device that proved its key over Bluetooth, unless the network
+    /// shows it already, which says more.
+    pub(crate) fn saw_bluetooth(
+        &self,
+        device: NearbyDevice,
+        seen: Sighting,
+        now: n0_future::time::Instant,
+    ) {
+        {
+            let mut bluetooth = lock(&self.bluetooth);
+            // Anyone can make devices up: they can't fill the whole list.
+            if bluetooth.len() >= MAX_DEVICES / 2 && !bluetooth.contains_key(&device.id) {
+                return;
+            }
+            bluetooth.insert(device.id.clone(), (device.clone(), seen, now));
+        }
+        if !lock(&self.waft_addrs).contains_key(&device.id) {
+            self.list_stranger(device);
+        }
+    }
+
+    /// Bluetooth hears `seen`: whether that is a device it knows, unchanged.
+    pub(crate) fn heard_bluetooth(&self, seen: &Sighting, now: n0_future::time::Instant) -> bool {
+        let mut bluetooth = lock(&self.bluetooth);
+        let known = bluetooth.values_mut().find(|(_, s, _)| s == seen);
+        known.map(|(_, _, at)| *at = now).is_some()
+    }
+
+    /// Device `id` proved it is still here; false if Bluetooth never listed it.
+    pub(crate) fn keep_bluetooth(&self, id: &str, now: n0_future::time::Instant) -> bool {
+        let mut bluetooth = lock(&self.bluetooth);
+        bluetooth.get_mut(id).map(|(_, _, at)| *at = now).is_some()
+    }
+
+    /// Drops devices Bluetooth hasn't heard for a while.
+    pub(crate) fn forget_quiet_bluetooth(&self, now: n0_future::time::Instant) {
+        let quiet = |at| now.duration_since(at) >= crate::peer_link::FORGET_AFTER;
+        let gone: HashSet<String> = lock(&self.bluetooth)
+            .extract_if(|_, (_, _, at)| quiet(*at))
+            .map(|(id, _)| id)
+            .collect();
+        if !gone.is_empty() {
+            let mut gone = gone;
+            let addresses = lock(&self.waft_addrs);
+            gone.retain(|id| !addresses.contains_key(id));
+            drop(addresses);
+            self.edit(|d| d.retain(|d| !gone.contains(&d.id)));
+        }
+    }
+
+    /// Where Bluetooth hears a device the network doesn't reach.
+    pub(crate) fn bluetooth_only(&self, id: &str) -> Option<Sighting> {
+        if lock(&self.waft_addrs).contains_key(id) {
+            return None;
+        }
+        lock(&self.bluetooth)
+            .get(id)
+            .map(|(_, seen, _)| seen.clone())
+    }
+
+    /// A Waft device left the network, or this one did; Bluetooth may still
+    /// hear it. It is asked again when the network shows it again.
+    pub(crate) fn left_network(&self, id: &str) {
+        lock(&self.asked).remove(&peerdrop_device(id));
+        lock(&self.waft_addrs).remove(id);
+        let heard = lock(&self.bluetooth).get(id).map(|(d, ..)| d.clone());
+        match heard {
+            Some(device) => {
+                self.list_stranger(device);
+            }
+            None => self.edit(|d| d.retain(|d| d.id != id)),
+        }
+    }
+
+    /// Takes a Waft device off the list, however it was found.
+    fn drop_waft(&self, id: &str) {
+        lock(&self.waft_addrs).remove(id);
+        lock(&self.bluetooth).remove(id);
+        self.edit(|d| d.retain(|d| d.id != id));
+    }
+
     /// Takes a PeerDrop device off the list.
     fn forget_app(&self, id: &str) {
         lock(&self.peerdrop).remove(id);
@@ -737,10 +832,7 @@ impl Nearby {
     pub(crate) fn forget(&self, id: &str) {
         #[cfg(not(target_family = "wasm"))]
         {
-            if let Ok(peer) = id.parse::<iroh::EndpointId>() {
-                lock(&self.waft_addrs).remove(&peer);
-            }
-            self.edit(|d| d.retain(|d| d.id != id));
+            self.drop_waft(id);
             self.forget_app(&peerdrop_device(id));
         }
         let _ = id;
@@ -801,6 +893,65 @@ mod tests {
             nearby.asked(&id, None, true);
         }
         assert!(lock(&nearby.asked).len() <= MAX_ASKED);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_device_on_the_network_and_bluetooth_is_listed_once() {
+        use crate::peer_link::FORGET_AFTER;
+        let nearby = Nearby::new(EventBus::new());
+        let now = n0_future::time::Instant::now();
+        let device = |id: &str, name: &str| NearbyDevice {
+            id: id.into(),
+            name: name.into(),
+            photo: None,
+            device_kind: DeviceKind::Phone,
+            app: NearbyApp::Waft,
+            app_name: None,
+        };
+        let at = |peer: &str| Sighting {
+            peer: peer.into(),
+            hint: None,
+        };
+        let names = || {
+            let names = nearby.list().into_iter().map(|d| d.name);
+            names.collect::<Vec<_>>()
+        };
+        nearby.saw_bluetooth(device("b", "by Bluetooth"), at("mac 1"), now);
+        assert_eq!(names(), ["by Bluetooth"]);
+        assert_eq!(nearby.bluetooth_only("b"), Some(at("mac 1")));
+
+        // The network shows it too: that counts while it lasts.
+        lock(&nearby.waft_addrs).insert("b".into(), iroh::SecretKey::generate().public().into());
+        nearby.list_stranger(device("b", "by network"));
+        nearby.saw_bluetooth(device("b", "by Bluetooth"), at("mac 2"), now);
+        assert_eq!(names(), ["by network"]);
+        assert_eq!(nearby.bluetooth_only("b"), None);
+        nearby.left_network("b");
+        assert_eq!(names(), ["by Bluetooth"]);
+        assert_eq!(nearby.bluetooth_only("b"), Some(at("mac 2")));
+
+        // Heard again, it stays; quiet, it goes.
+        let later = now + FORGET_AFTER / 2;
+        assert!(nearby.heard_bluetooth(&at("mac 2"), later));
+        assert!(!nearby.heard_bluetooth(&at("mac 1"), later), "moved on");
+        nearby.forget_quiet_bluetooth(now + FORGET_AFTER);
+        assert_eq!(names(), ["by Bluetooth"]);
+        nearby.forget_quiet_bluetooth(later + FORGET_AFTER);
+        assert!(names().is_empty());
+
+        // Quiet on Bluetooth, but still on the network.
+        lock(&nearby.waft_addrs).insert("b".into(), iroh::SecretKey::generate().public().into());
+        nearby.list_stranger(device("b", "by network"));
+        nearby.saw_bluetooth(device("b", "by Bluetooth"), at("mac 2"), now);
+        nearby.forget_quiet_bluetooth(now + FORGET_AFTER);
+        assert_eq!(names(), ["by network"]);
+
+        // Made-up devices leave room for others.
+        for i in 0..MAX_DEVICES {
+            nearby.saw_bluetooth(device(&i.to_string(), "fake"), at(&i.to_string()), now);
+        }
+        assert_eq!(nearby.list().len(), MAX_DEVICES / 2 + 1);
     }
 
     #[cfg(not(target_family = "wasm"))]

@@ -118,7 +118,7 @@ pub(crate) fn sealed_len(plain: u64) -> u64 {
     plain + TAG as u64 * plain.div_ceil(CHUNK as u64).max(1)
 }
 
-fn kdf(ikm: &[u8], salt: &[u8], info: &[u8]) -> ChaCha20Poly1305 {
+pub(crate) fn kdf(ikm: &[u8], salt: &[u8], info: &[u8]) -> ChaCha20Poly1305 {
     let mut key = [0; 32];
     Hkdf::<Sha256>::new(Some(salt), ikm)
         .expand(info, &mut key)
