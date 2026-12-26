@@ -2,6 +2,10 @@
 
 Waft's work lives in GitHub issues on `Today20092/waft`. One feature or fix is one issue and one PR (`AGENTS.md`, "Features and the website"). This page says how an agent takes an issue, keeps its labels right, and lets go of it. Checking for branches and PRs already in flight is in [`../branch-workflow.md`](../branch-workflow.md).
 
+## Route transfer work before claiming
+
+Record what belongs to Waft and what another app could reuse ([ADR 0026](../adr/0026-peerdrop-first.md)). Link the PeerDrop issue for shared work. Keep adoption blocked on the upstream release and record its tag and parity checks here. The one-PR rule applies within each repository.
+
 ## Pick an issue
 
 The triage labels say who can take an issue:

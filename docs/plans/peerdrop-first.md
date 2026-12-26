@@ -1,0 +1,17 @@
+# Moving transfer implementations upstream
+
+[Waft #843](https://github.com/Today20092/waft/issues/843) tracks [ADR 0026](../adr/0026-peerdrop-first.md). This follows the [v2 integration](peerdrop-v2.md). The original release can ship while these migrations are open.
+
+## Inventory and order
+
+1. **Public interface.** Keep the current PeerDrop Carrier as the integration point. Use the application contract ([#176](https://github.com/Today20092/peerdrop/issues/176)), optional adapter interface ([#200](https://github.com/Today20092/peerdrop/issues/200)) and upgrade tests ([#201](https://github.com/Today20092/peerdrop/issues/201)). Treat drafts as design input until released.
+2. **LocalSend and sendme.** [#172](https://github.com/Today20092/peerdrop/issues/172) covers discovery and transfers with LocalSend and collection tickets with sendme. Retire the LocalSend implementation and Carrier together. Split ticket handling from Link shares before retiring the iroh Carrier. Verify that a link remains usable in a browser and a discovered device appears once.
+3. **Magic Wormhole.** [#203](https://github.com/Today20092/peerdrop/issues/203) covers the mailbox, transit and folder format. Check code entry, refusal, cancellation and files and folders in both directions before removing the Wormhole implementation and Carrier.
+4. **Shared plumbing.** Audit networking, discovery, pairing, stream recovery, blob storage and offline links with each move. Move reusable mechanics behind public interfaces. Keep platform radio access, local storage choices, app tokens and trusted-device policy here. Account for native, browser and phone paths before dropping an iroh or blob dependency.
+5. **Extensions.** Review text and drop-folder messages for independent consumers. Keep profile and device sync under Waft’s namespace. For [holding](../protocol/x-hold.md), evaluate sealed hand-off, retrieval, cancellation and receipts in [#184](https://github.com/Today20092/peerdrop/issues/184). Keep device selection, limits and notifications here. A second app can justify proposing an upstream experiment. Stable promotion still needs measurements, independent interoperability, rejection cases, the complete contract and any required outside review.
+
+## Exit tests for every move
+
+Record the SDK tag, peer versions, supported platforms and rollback in the tracking issue. Test a non-Waft peer both ways, including refusal, interruption, retry, cancellation, unsupported routes and a lost final response. Verify the saved files, consent, deduplication and History. Never turn a weaker acknowledgement into proof of a save. Check upgrades and rollback with pending sends.
+
+Keep the existing path until the replacement passes. Remove duplicate code, unused dependencies and its CI exception together. Review the combined migration against ADR 0026 before closing #843.

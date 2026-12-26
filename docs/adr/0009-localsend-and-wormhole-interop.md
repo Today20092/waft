@@ -1,6 +1,6 @@
 # 0009: Talk to LocalSend and Magic Wormhole behind Nearby and Transfer
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01). [ADR 0026](0026-peerdrop-first.md) supersedes where the adapters live.
 
 Renumbered from 0005, which the pairing ADR also used.
 

@@ -2,6 +2,12 @@
 
 Read this before you open a PR and when you review one. It holds the rules that need judgement; what a tool can check is in `pnpm lint`, the tests and the Git hooks, so don't spend review time on it.
 
+## Transfer ownership
+
+Apply [ADR 0026](docs/adr/0026-peerdrop-first.md). Check the released public API, independent peer evidence and honest delivery status. Review new dependencies, discovery code and changes inside existing Carriers for a second transfer implementation. CI can catch a new module or dependency more easily than new behaviour inside an existing one.
+
+Run `python3 scripts/check-transfer-api.py` with Python 3.11 or newer for the Carrier list, known direct dependencies and public SDK pin. CI also runs the standalone PeerDrop exchange for Carrier changes.
+
 ## Modules
 
 - Keep each module's interface small and its behaviour inside (ADR 0003). Ask of a new public method: could the module do this itself?
