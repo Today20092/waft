@@ -224,6 +224,15 @@ async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
     // A second arrival would land beside the first under another name.
     let landed = std::fs::read_dir(r.downloads_dir()).unwrap().count();
     assert_eq!(landed, sent.len(), "a send arrived twice\n{log}");
+    // A lost final reply can leave a saved send unconfirmed until the
+    // automatic delivery check finishes. It must still end confirmed.
+    a.until(|core| {
+        !core.history().iter().any(|row| {
+            row.direction == Direction::Send
+                && row.results.values().any(RecipientResult::unconfirmed)
+        })
+    })
+    .await;
     let (sender_rows, recipient_rows) = (a.core.history(), r.core.history());
     let named = |rows: &[HistoryEntry], name: &str, direction: Direction| -> Vec<HistoryEntry> {
         (rows.iter())
@@ -231,10 +240,7 @@ async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
             .cloned()
             .collect()
     };
-    let unconfirmed = TransferOutcome::Failed {
-        error: CoreError::Unconfirmed,
-    };
-    for (name, body, direct) in &sent {
+    for (name, body, _) in &sent {
         assert_eq!(&r.downloaded(name), body, "{name}\n{log}");
         // Romeo took it once: a repeat of the same bytes would leave no
         // second file, only a second row.
@@ -243,14 +249,12 @@ async fn soak_every_send_arrives_once_through_restarts_and_a_holder() {
             .iter()
             .filter(|row| row.outcome == TransferOutcome::Completed);
         assert_eq!(saved.count(), 1, "{name} at Romeo\n{log}\n{got:#?}");
-        // Alpha has one row for it, proven. Only a send that went direct may
-        // say "not confirmed" though it arrived (#680).
+        // Alpha has one row for it, proven, even just after Romeo restarts.
         let rows = named(&sender_rows, name, Direction::Send);
         let [row] = &rows[..] else {
             panic!("one row for {name} at Alpha\n{log}\n{rows:#?}")
         };
-        let proven = row.outcome == TransferOutcome::Completed && !row.unverified
-            || row.outcome == unconfirmed && direct.as_ref() == Some(&row.id);
+        let proven = row.outcome == TransferOutcome::Completed && !row.unverified;
         assert!(proven, "{name} at Alpha\n{log}\n{row:#?}");
     }
     // A send that went direct is in the count only if it fell back to the Outbox.
