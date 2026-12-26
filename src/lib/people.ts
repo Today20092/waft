@@ -2,6 +2,7 @@
 // (`Contact.person`), and the order Send lists them in.
 
 import type { Contact } from '@/core'
+import { isReachable } from '@/lib/format'
 
 /** One person and their devices paired here (#347). */
 export interface Person {
@@ -26,7 +27,7 @@ export function groupPeople(contacts: Contact[]): Person[] {
 	return [...people.values()]
 }
 
-/** Favourites, then my own devices, then who is online. */
+/** Favourites, then my own devices, then who can be reached. */
 export const inSendOrder = (contacts: Contact[]) =>
 	contacts
 		.filter((c) => !c.blocked)
@@ -34,14 +35,14 @@ export const inSendOrder = (contacts: Contact[]) =>
 			(a, b) =>
 				Number(b.favorite) - Number(a.favorite) ||
 				Number(b.kind === 'myDevice') - Number(a.kind === 'myDevice') ||
-				Number(b.online) - Number(a.online)
+				Number(isReachable(b)) - Number(isReachable(a))
 		)
 
-/** Each person once, addressed to a device that is online, if any is. */
+/** Each person once, addressed to an online device first, then one on Bluetooth. */
 export function onePerPerson(contacts: Contact[]) {
 	return contacts.flatMap((c) => {
 		const theirs = contacts.filter((d) => d.person === c.person)
-		const to = theirs.find((d) => d.online) ?? c
+		const to = theirs.find((d) => d.online) ?? theirs.find(isReachable) ?? c
 		return theirs[0] === c ? [{ to, devices: theirs }] : []
 	})
 }

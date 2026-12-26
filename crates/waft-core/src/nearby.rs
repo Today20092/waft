@@ -113,6 +113,9 @@ const MAX_LOOKUPS: usize = 8;
 pub(crate) const LOCALSEND_LOOKUP: &str = "register:";
 const MAX_ASKED: usize = 256;
 
+#[cfg(not(target_family = "wasm"))]
+type Heard = (Option<NearbyDevice>, Sighting, n0_future::time::Instant);
+
 pub(crate) struct Nearby {
     events: EventBus,
     devices: Mutex<Vec<NearbyDevice>>,
@@ -127,10 +130,10 @@ pub(crate) struct Nearby {
     /// Where each listed Waft device was heard (from mDNS or `look_back`), so
     /// offline links with one-way multicast still dial its direct address.
     waft_addrs: Mutex<HashMap<String, iroh::EndpointAddr>>,
-    /// Waft devices Bluetooth hears: how each showed itself there, where, and
-    /// when it was last heard.
+    /// Waft devices Bluetooth hears: how each showed itself there (`None` for
+    /// a Contact, which isn't listed here), where, and when it was last heard.
     #[cfg(not(target_family = "wasm"))]
-    bluetooth: Mutex<HashMap<String, (NearbyDevice, Sighting, n0_future::time::Instant)>>,
+    bluetooth: Mutex<HashMap<String, Heard>>,
     /// How to reach each listed LocalSend device, and when it was last heard;
     /// `true` once the device proved its fingerprint.
     #[cfg(not(target_family = "wasm"))]
@@ -280,12 +283,14 @@ impl Inner {
             // A Wi-Fi change invalidates LAN sightings, not Bluetooth ones.
             // The joining phone must still know the sender when its offer arrives.
             let mut heard = lock(&self.nearby.bluetooth);
-            if value != Discoverability::Everyone {
-                heard.clear();
+            match value {
+                Discoverability::Everyone => {}
+                Discoverability::ContactsOnly => heard.retain(|_, (device, ..)| device.is_none()),
+                Discoverability::Off => heard.clear(),
             }
             self.nearby.edit(|devices| {
                 devices.clear();
-                devices.extend(heard.values().map(|(device, ..)| device.clone()));
+                devices.extend(heard.values().filter_map(|(device, ..)| device.clone()));
             });
             drop(heard);
             lock(&self.nearby.asked).clear();
@@ -728,11 +733,24 @@ impl Nearby {
             if bluetooth.len() >= MAX_DEVICES / 2 && !bluetooth.contains_key(&device.id) {
                 return;
             }
-            bluetooth.insert(device.id.clone(), (device.clone(), seen, now));
+            bluetooth.insert(device.id.clone(), (Some(device.clone()), seen, now));
         }
         if !lock(&self.waft_addrs).contains_key(&device.id) {
             self.list_stranger(device);
         }
+    }
+
+    /// Contact `id` proved its key over Bluetooth.
+    pub(crate) fn saw_contact(&self, id: String, seen: Sighting, now: n0_future::time::Instant) {
+        lock(&self.bluetooth).insert(id, (None, seen, now));
+    }
+
+    /// The Contacts Bluetooth hears.
+    pub(crate) fn contacts_heard(&self) -> HashSet<String> {
+        (lock(&self.bluetooth).iter())
+            .filter(|(_, (device, ..))| device.is_none())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Bluetooth hears `seen`: whether that is a device it knows, unchanged.
@@ -786,7 +804,7 @@ impl Nearby {
     pub(crate) fn left_network(&self, id: &str) {
         lock(&self.asked).remove(&peerdrop_device(id));
         lock(&self.waft_addrs).remove(id);
-        let heard = lock(&self.bluetooth).get(id).map(|(d, ..)| d.clone());
+        let heard = (lock(&self.bluetooth).get(id)).and_then(|(d, ..)| d.clone());
         match heard {
             Some(device) => {
                 self.list_stranger(device);

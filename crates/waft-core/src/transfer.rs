@@ -1275,7 +1275,7 @@ impl Inner {
         }
         // On the whole list: a Link or code beside an offline Contact is refused too.
         alone_if_link_or_code(&unique)?;
-        let (now, offline) = self.split_offline(unique);
+        let (now, offline) = self.split_offline(unique, drop_folder.is_some());
         let content = if now.is_empty() {
             None
         } else {
@@ -1291,14 +1291,35 @@ impl Inner {
         self.start(content, items, now, offline, drop_folder, delivery)
     }
 
+    /// After checking presence, prefer the LAN when both radios see the device.
+    fn bluetooth_only(&self, id: &ContactId) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.nearby.bluetooth_only(&id.0).is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     /// Splits `to` into who is sent to now and the Contacts that are offline.
-    fn split_offline(&self, to: Vec<Recipient>) -> (Vec<Recipient>, Vec<ContactId>) {
+    /// A `drop_folder` sends by itself, so Bluetooth alone doesn't reach.
+    fn split_offline(
+        &self,
+        to: Vec<Recipient>,
+        drop_folder: bool,
+    ) -> (Vec<Recipient>, Vec<ContactId>) {
         let mut offline: Vec<ContactId> = Vec::new();
         let mut now = Vec::new();
         for recipient in to {
             match &recipient {
                 // A blocked or unknown Contact fails its own leg, in `peers_of`.
-                Recipient::Contact { id } if self.usable_contact(id).is_ok_and(|c| !c.online) => {
+                Recipient::Contact { id }
+                    if self.usable_contact(id).is_ok_and(|c| !c.online)
+                        && (drop_folder || !self.bluetooth_only(id)) =>
+                {
                     offline.push(id.clone())
                 }
                 _ => now.push(recipient),
@@ -1420,7 +1441,14 @@ impl Inner {
                 let content = &content;
                 async move {
                     let ended = inner
-                        .deliver(task_id, content, recipient.clone(), &cancel, report)
+                        .deliver(
+                            task_id,
+                            content,
+                            recipient.clone(),
+                            &cancel,
+                            report,
+                            !retry && content.drop_folder.is_none(),
+                        )
                         .await;
                     let failed = matches!(
                         ended,
@@ -1634,8 +1662,11 @@ impl Inner {
         recipient: Recipient,
         cancel: &watch::Receiver<bool>,
         report: Reporter,
+        manual: bool,
     ) -> Ended {
         let report = &report;
+        #[cfg(target_family = "wasm")]
+        let _ = manual;
         // Only a Waft device can open a sealed send.
         if content.sealed.is_some()
             && !matches!(self.carrier(&recipient), Ok(Some((_, Carrier::Iroh(_)))))
@@ -1668,18 +1699,37 @@ impl Inner {
                     };
                     // Held until the send ends; then the Wi-Fi goes down.
                     #[cfg(not(target_family = "wasm"))]
-                    let _link = match &recipient {
+                    let link = match &recipient {
                         Recipient::Nearby { device_id }
                             if self.nearby.bluetooth_only(device_id).is_some() =>
                         {
+                            Some(device_id)
+                        }
+                        // Recheck after import. Only a manual send may ask
+                        // the other person to join Wi-Fi (ADR 0025).
+                        Recipient::Contact { id }
+                            if manual
+                                && self.bluetooth_only(id)
+                                && self.usable_contact(id).is_ok_and(|c| !c.online) =>
+                        {
+                            Some(&id.0)
+                        }
+                        _ => None,
+                    };
+                    #[cfg(not(target_family = "wasm"))]
+                    let link = match link {
+                        Some(device_id) => {
                             report.report(Step::Connecting);
                             let link = self.host_for(device_id);
                             let link = async { link.await.map_err(End::Unreachable) };
                             Some(until_cancelled(cancel.clone(), link).await?)
                         }
-                        _ => None,
+                        None => None,
                     };
-                    if reach.len() > 1 {
+                    #[cfg(target_family = "wasm")]
+                    let link = None::<()>;
+                    // The link reaches that one device only.
+                    if reach.len() > 1 && link.is_none() {
                         self.send_fork(id, content, &recipient, reach, cancel, report)
                             .await
                     } else {
