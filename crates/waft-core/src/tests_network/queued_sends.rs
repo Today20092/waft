@@ -2,6 +2,54 @@
 
 use super::*;
 
+/// A busy receiver hasn't said no. Keep the send until a slot is free.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_send_survives_a_busy_receiver() {
+    let (mut a, mut b) = paired().await;
+    let slots = &a.core.inner.transfers;
+    let first = slots.reserve_offer(&b.id().0).unwrap();
+    let second = slots.reserve_offer(&b.id().0).unwrap();
+    let file = b.file("waiting.txt", b"waiting");
+    let entry = b.core.enqueue(a.id(), vec![file]).unwrap();
+    let transfer = b
+        .wait(|event| {
+            let CoreEvent::Outbox(entries) = event else {
+                return None;
+            };
+            match &entries.first()?.state {
+                OutboxState::Delivering { transfer } => Some(transfer.clone()),
+                _ => None,
+            }
+        })
+        .await;
+    assert_eq!(
+        b.finished(&transfer).await,
+        TransferOutcome::Failed {
+            error: CoreError::Busy
+        }
+    );
+    b.until(|core| {
+        !matches!(
+            core.outbox().first().map(|e| &e.state),
+            Some(OutboxState::Delivering { .. })
+        )
+    })
+    .await;
+    let after = b.core.outbox();
+    assert_eq!(after.first().map(|e| &e.id), Some(&entry.id));
+    assert_eq!(after[0].state, OutboxState::Queued);
+    drop((first, second));
+
+    a.accept_from(&b.id());
+    let b = b.restart().await;
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("waiting.txt"), b"waiting");
+    b.until(|core| core.outbox().is_empty()).await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// The Outbox doesn't ask someone again by itself (#773).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queued_send_nobody_answers_leaves_the_outbox() {
