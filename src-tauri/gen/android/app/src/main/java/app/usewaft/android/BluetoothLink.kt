@@ -127,9 +127,14 @@ internal object BluetoothLink {
     )
   }
 
-  /** Android's own question to turn Bluetooth on, if it is off. */
-  fun askToTurnOn(activity: Activity) {
-    if (adapter?.isEnabled == false) activity.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+  /** A saved opt-in can outlive Android's permission. In that case the
+   * setting won't change again when the user grants it, so retry now. */
+  fun permissionGranted(activity: Activity) {
+    if (adapter?.isEnabled == false) {
+      activity.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+    } else {
+      handler.post(::refresh)
+    }
   }
 
   // --- Showing this phone, and looking for others ---
