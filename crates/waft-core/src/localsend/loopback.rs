@@ -61,14 +61,26 @@ async fn raw_post_with(
          Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    tls.write_all(head.as_bytes()).await.unwrap();
-    tls.write_all(body).await.unwrap();
+    // A bad upload token gets a 403 from the headers alone. Send these
+    // small requests together so a late body cannot race the server closing
+    // the connection and reset it before we read that response on Windows.
+    let mut request = head.into_bytes();
+    request.extend_from_slice(body);
+    tls.write_all(&request).await.unwrap();
     tls.flush().await.unwrap();
     let mut answer = Vec::new();
     // The server may close without a TLS close_notify; what arrived counts.
-    let _ = tls.read_to_end(&mut answer).await;
+    let read = tls.read_to_end(&mut answer).await;
     let text = String::from_utf8_lossy(&answer);
-    let status = text[9..12].parse().unwrap();
+    let status = text
+        .get(9..12)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "missing HTTP status on {} ({read:?}): {text:?}",
+                path.split('?').next().unwrap()
+            )
+        });
     let body = text
         .split_once("\r\n\r\n")
         .map(|(_, b)| b.as_bytes().to_vec())
