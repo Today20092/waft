@@ -697,16 +697,19 @@ export const en = {
 
 	// Settings
 	'settingsScreen.title': 'Settings',
-	'settingsScreen.receiving': 'Receiving',
-	'settingsScreen.discoverability': 'Who can find me',
-	'settingsScreen.discoverabilityHint': 'Who sees this device in Nearby.',
+	'settingsScreen.lockPreview': 'Lock screen preview',
+	'settingsScreen.previewNow': 'now',
+	'settingsScreen.connections': 'Connections',
+	'settingsScreen.connectionsAndroid': 'App access, send without Wi-Fi',
+	'settingsScreen.privacy': 'Privacy & history',
+	'settingsScreen.discoverability': 'Who can find me nearby?',
 	'settingsScreen.discoverabilityEveryone': 'Everyone',
 	'settingsScreen.discoverabilityContacts': 'Contacts only',
 	'settingsScreen.discoverabilityOff': 'No one',
-	'settingsScreen.autoAccept': 'Accept from my devices',
-	'settingsScreen.autoAcceptHint':
-		'Files from your own devices arrive without asking.',
+	'settingsScreen.autoAccept': 'Auto-accept files',
+	'settingsScreen.autoAcceptHint': 'From my devices only',
 	'settingsScreen.notifications': 'Notifications',
+	'settingsScreen.notificationSettings': 'Notification settings',
 	'settingsScreen.notifyAll': 'All transfers',
 	'settingsScreen.notifyAttention': 'Needs attention',
 	'settingsScreen.notifyOff': 'Off',
@@ -719,20 +722,14 @@ export const en = {
 	'settingsScreen.notificationsBlocked':
 		'Your browser blocks Waft’s notifications. To get them, allow them for this site in the browser’s settings. Everything still shows here and in History.',
 	'settingsScreen.notifyPrivate': 'Hide names in notifications',
-	'settingsScreen.notifyPrivateHint':
-		'Notifications leave out people, devices, file names and texts, also on the lock screen.',
 	'settingsScreen.sounds': 'Sounds',
-	'settingsScreen.soundsHint':
-		'A soft sound when a send starts, finishes or fails, and when something arrives.',
 	'settingsScreen.haptics': 'Haptics',
-	'settingsScreen.hapticsHint':
-		'A buzz when a transfer finishes, fails or is turned down, and when something arrives.',
 	'settingsScreen.wakeByPush': 'Wake by push',
 	'settingsScreen.wakeByPushOn':
 		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files.',
 	'settingsScreen.wakeByPushOff':
 		'Google isn’t used to wake Waft. It keeps a “ready to receive” notification instead.',
-	'settingsScreen.saveTo': 'Save received files to',
+	'settingsScreen.saveTo': 'Save files to',
 	'settingsScreen.saveToOther': 'Other folder…',
 	'settingsScreen.permissions': 'Permissions',
 	'setup.title': 'Set up Waft',
@@ -773,7 +770,7 @@ export const en = {
 	'settingsScreen.themeSystem': 'System',
 	'settingsScreen.themeLight': 'Light',
 	'settingsScreen.themeDark': 'Dark',
-	'settingsScreen.app': 'App',
+
 	// App access (ADR 0019)
 	'appAccess.title': 'App access',
 	'appAccess.hint': 'Let a script or another app send files here.',
@@ -890,7 +887,7 @@ export const en = {
 	'settingsScreen.clearHistoryBody':
 		'Every sent and received transfer is removed from the list. Files you received stay where they were saved.',
 	'settingsScreen.historyCleared': 'History cleared',
-	'settingsScreen.about': 'About',
+	'settingsScreen.about': 'About Waft',
 	'settingsScreen.version': 'Version {version}',
 	'settingsScreen.updateAvailable': 'Update available: {version}',
 	'settingsScreen.updateRestart': 'Restart to update',

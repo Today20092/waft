@@ -1,4 +1,4 @@
-import { CaretRightIcon } from '@phosphor-icons/react'
+import { CaretRightIcon, type Icon } from '@phosphor-icons/react'
 import { useId } from 'react'
 import { Radio, RadioGroup } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 export type Setting =
 	| {
 			kind: 'toggle'
+			icon?: Icon
 			label: string
 			description?: string
 			on: boolean
@@ -53,6 +54,13 @@ export function SettingsList({
 							<ChoiceRow row={r} />
 						) : (
 							<Row onClick={r.kind === 'value' ? r.onClick : undefined}>
+								{r.kind === 'toggle' && r.icon && (
+									<r.icon
+										aria-hidden
+										weight="duotone"
+										className="hidden size-6 shrink-0 text-primary @min-[16rem]/settings:block"
+									/>
+								)}
 								<span className="min-w-0 flex-1">
 									<span
 										className={cn(

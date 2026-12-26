@@ -150,13 +150,68 @@ async function openSettings(
 	return { checkForUpdate, installUpdate, setOpenAtLogin, patchSettings }
 }
 
+function showNotifications() {
+	fireEvent.click(screen.getByRole('button', { name: /Notifications/ }))
+}
+async function openAbout(...args: Parameters<typeof openSettings>) {
+	const actions = await openSettings(...args)
+	fireEvent.click(screen.getByText('About Waft'))
+	return actions
+}
+
+describe('Settings overview', () => {
+	afterEach(cleanup)
+	it('changes who can find me independently of automatic acceptance', async () => {
+		const { patchSettings } = await openSettings(null)
+		expect(screen.queryByText('Lock screen preview')).toBeNull()
+		fireEvent.click(screen.getByRole('radio', { name: 'Contacts only' }))
+		expect(patchSettings).toHaveBeenCalledWith({
+			discoverability: 'contactsOnly',
+		})
+		fireEvent.click(screen.getByRole('switch', { name: 'Auto-accept files' }))
+		expect(patchSettings).toHaveBeenLastCalledWith({
+			autoAcceptFromMyDevices: true,
+		})
+	})
+	it('shows the saved folder and allows returning to Downloads', async () => {
+		const { patchSettings } = await openSettings(
+			null,
+			undefined,
+			undefined,
+			undefined,
+			{ downloadDir: { kind: 'path', path: '/home/Photos' } }
+		)
+		fireEvent.click(
+			screen.getByRole('button', { name: /Save files to.*Photos/ })
+		)
+		fireEvent.click(screen.getByRole('radio', { name: 'Downloads' }))
+		expect(patchSettings).toHaveBeenCalledWith({
+			downloadDir: { kind: 'default' },
+		})
+		showNotifications()
+		expect(screen.queryByRole('radio', { name: 'Other folder…' })).toBeNull()
+	})
+	it('hides sample names and keeps the size in private notifications', async () => {
+		await openSettings(null, undefined, undefined, undefined, {
+			notifyPrivate: true,
+		})
+		showNotifications()
+		expect(screen.getByText('Photo received from a contact')).toBeTruthy()
+		expect(screen.getByText('3.2 MB')).toBeTruthy()
+		expect(screen.queryByText(/Sara|Beach.jpg/)).toBeNull()
+	})
+})
+
 describe('Settings → What’s new', () => {
-	afterEach(() => vi.unstubAllGlobals())
+	afterEach(() => {
+		cleanup()
+		vi.unstubAllGlobals()
+	})
 
 	it('opens the sheet with the release notes', async () => {
 		const fetch = vi.fn(async () => Response.json([]))
 		vi.stubGlobal('fetch', fetch)
-		await openSettings(null)
+		await openAbout(null)
 		fireEvent.click(screen.getByRole('button', { name: /What's new/ }))
 		await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
 		expect(screen.getByRole('dialog', { name: "What's new" })).not.toBeNull()
@@ -172,6 +227,7 @@ describe('Settings → Bluetooth', () => {
 	const turnOn = async (now: string, asked: string) => {
 		platform.bluetooth = [now, asked]
 		const { patchSettings } = await openSettings(null)
+		fireEvent.click(screen.getByText('Connections'))
 		fireEvent.click(screen.getByRole('switch', { name }))
 		await settle()
 		return patchSettings
@@ -189,11 +245,13 @@ describe('Settings → Bluetooth', () => {
 	it('is greyed out on an old phone, and absent elsewhere', async () => {
 		platform.bluetooth = ['unsupported', 'unsupported']
 		await openSettings(null)
+		fireEvent.click(screen.getByText('Connections'))
 		const row = screen.getByRole('switch', { name })
 		expect(row.getAttribute('aria-disabled')).toBe('true')
 		cleanup()
 		platform.bluetooth = [null, null]
 		await openSettings(null)
+		fireEvent.click(screen.getByText('Connections'))
 		expect(screen.queryByRole('switch', { name })).toBeNull()
 	})
 })
@@ -204,8 +262,17 @@ describe('Settings → Notifications', () => {
 		vi.unstubAllGlobals()
 		platform.desktop = true
 	})
-	const open = (notify: Partial<Settings>) =>
-		openSettings(null, undefined, undefined, undefined, notify)
+	const open = async (notify: Partial<Settings>) => {
+		const actions = await openSettings(
+			null,
+			undefined,
+			undefined,
+			undefined,
+			notify
+		)
+		showNotifications()
+		return actions
+	}
 	const chosen = () =>
 		['All transfers', 'Needs attention', 'Off'].filter((name) =>
 			screen
@@ -216,6 +283,7 @@ describe('Settings → Notifications', () => {
 	it('keeps an off from before there were three choices', async () => {
 		await open({ notifications: false })
 		expect(chosen()).toContain('Off')
+		expect(screen.queryByText(/Sara|Beach.jpg/)).toBeNull()
 		expect(chosen()).not.toContain('All transfers')
 	})
 
@@ -256,7 +324,7 @@ describe('Settings updates', () => {
 	})
 
 	it('offers a newer version and installs it on request', async () => {
-		const { installUpdate } = await openSettings(newer('9.9.0'))
+		const { installUpdate } = await openAbout(newer('9.9.0'))
 
 		expect(screen.getByText(/Update available/)).not.toBeNull()
 		expect(screen.getByText(/9\.9\.0/)).not.toBeNull()
@@ -265,7 +333,7 @@ describe('Settings updates', () => {
 	})
 
 	it('says when Waft is up to date', async () => {
-		await openSettings(newer('0.8.0', null, { available: false }))
+		await openAbout(newer('0.8.0', null, { available: false }))
 
 		expect(screen.getByText(/Up to date/)).not.toBeNull()
 		expect(screen.queryByText(/Update available/)).toBeNull()
@@ -275,7 +343,7 @@ describe('Settings updates', () => {
 	})
 
 	it('checks now on request and says it just checked', async () => {
-		const { checkForUpdate } = await openSettings(
+		const { checkForUpdate } = await openAbout(
 			newer('0.8.0', null, { available: false })
 		)
 
@@ -286,7 +354,7 @@ describe('Settings updates', () => {
 	})
 
 	it('shows a newer version found by Check now', async () => {
-		const { checkForUpdate } = await openSettings(
+		const { checkForUpdate } = await openAbout(
 			newer('0.8.0', null, { available: false })
 		)
 		checkForUpdate.mockImplementation(async () => newer('9.9.0'))
@@ -298,7 +366,7 @@ describe('Settings updates', () => {
 	})
 
 	it('says when Check now could not reach the feed', async () => {
-		const { checkForUpdate } = await openSettings(
+		const { checkForUpdate } = await openAbout(
 			newer('0.8.0', null, { available: false })
 		)
 		checkForUpdate.mockImplementation(async () => {
@@ -313,14 +381,14 @@ describe('Settings updates', () => {
 
 	it('does not look for updates in a browser tab', async () => {
 		platform.desktop = false
-		const { checkForUpdate } = await openSettings(newer('9.9.0'))
+		const { checkForUpdate } = await openAbout(newer('9.9.0'))
 
 		expect(checkForUpdate).not.toHaveBeenCalled()
 		expect(screen.queryByText(/Update available/)).toBeNull()
 	})
 
 	it('offers a download, not a restart, for an install updated by hand', async () => {
-		const { installUpdate } = await openSettings(
+		const { installUpdate } = await openAbout(
 			newer('9.9.0', 'https://github.com/Today20092/waft/releases/latest')
 		)
 
@@ -332,7 +400,7 @@ describe('Settings updates', () => {
 	})
 
 	it('says a downloaded update installs by itself, with a quiet restart', async () => {
-		const { installUpdate } = await openSettings(
+		const { installUpdate } = await openAbout(
 			newer('9.9.0', null, { state: { kind: 'ready' } }),
 			undefined,
 			undefined,
@@ -348,7 +416,7 @@ describe('Settings updates', () => {
 	})
 
 	it('shows the download while it runs', async () => {
-		await openSettings(
+		await openAbout(
 			newer('9.9.0', null, { state: { kind: 'downloading', percent: null } }),
 			undefined,
 			undefined,
@@ -360,7 +428,7 @@ describe('Settings updates', () => {
 	})
 
 	it('keeps the restart flow when the setting is off', async () => {
-		const { patchSettings } = await openSettings(
+		const { patchSettings } = await openAbout(
 			newer('9.9.0', null, { state: { kind: 'ready' } }),
 			undefined,
 			undefined,
@@ -375,7 +443,7 @@ describe('Settings updates', () => {
 		})
 		cleanup()
 
-		await openSettings(
+		await openAbout(
 			newer('9.9.0', null, { state: { kind: 'ready' } }),
 			undefined,
 			undefined,
@@ -387,7 +455,7 @@ describe('Settings updates', () => {
 	})
 
 	it('offers to try again after a failed update', async () => {
-		const { installUpdate } = await openSettings(
+		const { installUpdate } = await openAbout(
 			newer('9.9.0', null, {
 				state: { kind: 'failed', reason: 'signature mismatch' },
 			}),
@@ -404,7 +472,7 @@ describe('Settings updates', () => {
 	it('disables the setting where installing needs an administrator', async () => {
 		const reason =
 			'Installed from a package, which needs an administrator to update.'
-		await openSettings(
+		await openAbout(
 			newer('9.9.0', null, { state: { kind: 'ready' }, manualOnly: reason }),
 			undefined,
 			undefined,
@@ -426,7 +494,7 @@ describe('Settings updates', () => {
 
 	it('updates an Android APK install in place', async () => {
 		platform.android = true
-		const { installUpdate } = await openSettings(newer('9.9.0'))
+		const { installUpdate } = await openAbout(newer('9.9.0'))
 
 		fireEvent.click(screen.getByRole('button', { name: 'Update' }))
 		expect(installUpdate).toHaveBeenCalledOnce()
@@ -435,7 +503,7 @@ describe('Settings updates', () => {
 
 	it('shows how much of the Android update has downloaded', async () => {
 		platform.android = true
-		await openSettings(
+		await openAbout(
 			newer('9.9.0', null, { state: { kind: 'downloading', percent: 42 } })
 		)
 
@@ -448,7 +516,7 @@ describe('Settings updates', () => {
 	it('offers GitHub as well as Try again when an Android update fails', async () => {
 		platform.android = true
 		const reason = 'The download was damaged, so Waft deleted it. Try again.'
-		const { installUpdate } = await openSettings(
+		const { installUpdate } = await openAbout(
 			newer('9.9.0', 'https://github.com/Today20092/waft/releases/latest', {
 				state: { kind: 'failed', reason },
 			})
@@ -464,7 +532,7 @@ describe('Settings updates', () => {
 
 	it('says an Android check failed, and asks again on Check now', async () => {
 		platform.android = true
-		const { checkForUpdate } = await openSettings(new Error('offline'))
+		const { checkForUpdate } = await openAbout(new Error('offline'))
 
 		expect(screen.getByText(/Couldn't check/)).not.toBeNull()
 		fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
@@ -483,14 +551,14 @@ describe('Settings updates', () => {
 
 	it('offers no check on a phone whose store updates Waft', async () => {
 		platform.android = true
-		await openSettings(null)
+		await openAbout(null)
 
 		expect(screen.queryByText(/Couldn't check/)).toBeNull()
 		expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
 	})
 
 	it('shows no update state where nothing is checked', async () => {
-		await openSettings(null)
+		await openAbout(null)
 
 		expect(screen.queryByText(/Up to date/)).toBeNull()
 		expect(screen.queryByText(/Update available/)).toBeNull()
@@ -505,6 +573,7 @@ describe('Settings → Share log', () => {
 
 	it('opens the log', async () => {
 		await openSettings(null)
+		fireEvent.click(screen.getByText('Help & feedback'))
 		fireEvent.click(screen.getByRole('button', { name: /Share log/ }))
 		await settle()
 		expect(screen.getByText('the log')).not.toBeNull()
@@ -513,6 +582,7 @@ describe('Settings → Share log', () => {
 	it('is not offered in a browser tab, which keeps no log', async () => {
 		platform.desktop = false
 		await openSettings(null)
+		fireEvent.click(screen.getByText('Help & feedback'))
 		expect(screen.queryByRole('button', { name: /Share log/ })).toBeNull()
 	})
 })
@@ -596,6 +666,7 @@ describe('Wake by push', () => {
 	it('is on by default on Android and turns off through the core', async () => {
 		platform.android = true
 		const { patchSettings } = await openSettings(null)
+		fireEvent.click(screen.getByText('Connections'))
 
 		expect(toggle()?.getAttribute('aria-checked')).toBe('true')
 		expect(screen.getByText(/Google delivers an empty signal/)).toBeTruthy()
@@ -606,6 +677,7 @@ describe('Wake by push', () => {
 
 	it('is not offered on a desktop', async () => {
 		await openSettings(null)
+		fireEvent.click(screen.getByText('Connections'))
 
 		expect(toggle()).toBeNull()
 	})
@@ -614,6 +686,7 @@ describe('Wake by push', () => {
 		platform.android = true
 		platform.playServices = false
 		await openSettings(null)
+		fireEvent.click(screen.getByText('Connections'))
 
 		expect(toggle()).toBeNull()
 	})
@@ -624,6 +697,7 @@ describe('Sounds', () => {
 
 	it('is on by default and turns off through the core', async () => {
 		const { patchSettings } = await openSettings(null)
+		showNotifications()
 		const toggle = screen.getByRole('switch', { name: /Sounds/ })
 
 		expect(toggle.getAttribute('aria-checked')).toBe('true')
@@ -645,6 +719,7 @@ describe('Haptics', () => {
 	it('is on by default on a phone and turns off through the core', async () => {
 		platform.android = true
 		const { patchSettings } = await openSettings(null)
+		showNotifications()
 
 		expect(toggle()?.getAttribute('aria-checked')).toBe('true')
 		fireEvent.click(toggle() as HTMLElement)
@@ -654,10 +729,12 @@ describe('Haptics', () => {
 
 	it('is not offered on a desktop or in a browser tab', async () => {
 		await openSettings(null)
+		showNotifications()
 		expect(toggle()).toBeNull()
 		cleanup()
 		platform.desktop = false
 		await openSettings(null)
+		showNotifications()
 		expect(toggle()).toBeNull()
 	})
 })

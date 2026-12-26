@@ -1,4 +1,15 @@
-import { CaretRightIcon, CheckIcon } from '@phosphor-icons/react'
+import {
+	CaretDownIcon,
+	CaretRightIcon,
+	CheckIcon,
+	DevicesIcon,
+	type Icon,
+	InfoIcon,
+	PaletteIcon,
+	PlugsConnectedIcon,
+	QuestionIcon,
+	ShieldCheckIcon,
+} from '@phosphor-icons/react'
 import { type ReactNode, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
@@ -12,6 +23,7 @@ import {
 	needsAttention,
 	PermissionList,
 } from '@/components/sections/SetupSheet'
+import { SettingsHighlights } from '@/components/sections/settings/SettingsHighlights'
 import { applyUpdate } from '@/components/sections/UpdateNotice'
 import { UsageSheet } from '@/components/sections/UsageCount'
 import { type UpdateCheck, VersionRow } from '@/components/sections/VersionRow'
@@ -20,7 +32,6 @@ import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import {
 	type Accent,
-	type Discoverability,
 	errorMessage,
 	type SettingsPatch,
 	type Theme,
@@ -47,39 +58,50 @@ const LINKS = [
 // Rows match SettingsList so About reads as the same kind of card.
 const ROW = 'flex items-center justify-between gap-3 px-4 py-3.5'
 
-function Group({ label, children }: { label: string; children: ReactNode }) {
+function Group({
+	label,
+	icon: Picture,
+	hint,
+	value,
+	children,
+}: {
+	label: string
+	icon: Icon
+	hint?: string
+	value?: ReactNode
+	children: ReactNode
+}) {
 	return (
-		<section className="flex flex-col gap-2">
-			<h2 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
-				{label}
-			</h2>
+		<details className="group">
+			<summary className="flex min-h-14 cursor-pointer list-none items-center gap-3 rounded-3xl px-4 py-3 text-sm focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+				<Picture
+					aria-hidden
+					weight="duotone"
+					className="hidden size-6 shrink-0 text-primary @min-[16rem]/settings:block"
+				/>
+				<span className="min-w-0 flex-1 font-semibold">
+					{label}
+					{hint && (
+						<span className="block font-normal text-muted-foreground text-xs">
+							{hint}
+						</span>
+					)}
+				</span>
+				{value && (
+					<span className="hidden text-muted-foreground text-xs @min-[16rem]/settings:block">
+						{value}
+					</span>
+				)}
+				<CaretDownIcon
+					aria-hidden
+					className="size-4 shrink-0 text-muted-foreground group-open:rotate-180"
+				/>
+			</summary>
 			{children}
-		</section>
+		</details>
 	)
 }
-
-const DISCOVERABILITY = [
-	'everyone',
-	'contactsOnly',
-	'off',
-] as const satisfies readonly Discoverability[]
 const THEMES = ['system', 'light', 'dark'] as const satisfies readonly Theme[]
-const DISCOVERABILITY_LABELS = {
-	everyone: 'settingsScreen.discoverabilityEveryone',
-	contactsOnly: 'settingsScreen.discoverabilityContacts',
-	off: 'settingsScreen.discoverabilityOff',
-} as const
-const NOTIFY = ['all', 'attention', 'off'] as const
-const NOTIFY_LABELS = {
-	all: 'settingsScreen.notifyAll',
-	attention: 'settingsScreen.notifyAttention',
-	off: 'settingsScreen.notifyOff',
-} as const
-const NOTIFY_HINTS = {
-	all: 'settingsScreen.notifyAllHint',
-	attention: 'settingsScreen.notifyAttentionHint',
-	off: 'settingsScreen.notifyOffHint',
-} as const
 const THEME_LABELS = {
 	system: 'settingsScreen.themeSystem',
 	light: 'settingsScreen.themeLight',
@@ -325,11 +347,6 @@ export function SettingsPage() {
 		const path = await client.pickFolder().catch(() => null)
 		if (path) patch({ downloadDir: { kind: 'path', path } })
 	}
-	const notify = !settings.notifications
-		? 'off'
-		: settings.notifyAttentionOnly
-			? 'attention'
-			: 'all'
 	const setNotify = async (value: string) => {
 		// The browser shows notifications only after the user allows them.
 		if (IS_WEB && value !== 'off') await askPermission('notifications')
@@ -348,51 +365,8 @@ export function SettingsPage() {
 			return
 		patch({ bluetoothNearby: on })
 	}
-	const receiving: Setting[] = [
-		// The browser saves where the Receive screen picks; desktop and Android here too.
-		...(IS_WEB
-			? []
-			: [
-					{
-						kind: 'choice',
-						label: t('settingsScreen.saveTo'),
-						value: saveTo.kind,
-						options: [
-							{ value: 'default', label: t('receiveScreen.downloads') },
-							...(saveTo.kind === 'path'
-								? [{ value: 'path', label: folderLabel(saveTo.path) }]
-								: []),
-							{ value: 'choose', label: t('settingsScreen.saveToOther') },
-						],
-						onChange: (value) => {
-							if (value === 'default')
-								patch({ downloadDir: { kind: 'default' } })
-							if (value === 'choose') void pickSaveFolder()
-						},
-					} satisfies Setting,
-				]),
-		{
-			kind: 'choice',
-			label: t('settingsScreen.discoverability'),
-			description: t('settingsScreen.discoverabilityHint'),
-			value: settings.discoverability,
-			options: DISCOVERABILITY.map((value) => ({
-				value,
-				label: t(DISCOVERABILITY_LABELS[value]),
-			})),
-			onChange: (value) => patch({ discoverability: value as Discoverability }),
-		},
-		// Only desktops hold sends for others (ADR 0013).
-		...(holding?.available
-			? [
-					{
-						kind: 'value',
-						label: t('holding.title'),
-						value: holdingSummary(holding, settings, t) ?? '',
-						onClick: () => navigate('/settings/holding'),
-					} satisfies Setting,
-				]
-			: []),
+
+	const connections: Setting[] = [
 		...(IS_TAURI
 			? [
 					{
@@ -431,55 +405,7 @@ export function SettingsPage() {
 					} satisfies Setting,
 				]
 			: []),
-		{
-			kind: 'toggle',
-			label: t('settingsScreen.autoAccept'),
-			description: t('settingsScreen.autoAcceptHint'),
-			on: settings.autoAcceptFromMyDevices,
-			onChange: (on) => patch({ autoAcceptFromMyDevices: on }),
-		},
-		{
-			kind: 'choice',
-			label: t('settingsScreen.notifications'),
-			description: t(
-				// The phone apps list a refused permission below, with a way to ask.
-				IS_WEB && permissions?.notifications === 'blocked'
-					? 'settingsScreen.notificationsBlocked'
-					: NOTIFY_HINTS[notify]
-			),
-			value: notify,
-			options: NOTIFY.map((value) => ({
-				value,
-				label: t(NOTIFY_LABELS[value]),
-			})),
-			onChange: (value) => void setNotify(value),
-		},
-		{
-			kind: 'toggle',
-			label: t('settingsScreen.notifyPrivate'),
-			description: t('settingsScreen.notifyPrivateHint'),
-			on: settings.notifyPrivate,
-			onChange: (on) => patch({ notifyPrivate: on }),
-		},
-		{
-			kind: 'toggle',
-			label: t('settingsScreen.sounds'),
-			description: t('settingsScreen.soundsHint'),
-			on: settings.sounds,
-			onChange: (on) => patch({ sounds: on }),
-		},
-		// The haptics plugin exists only in the phone apps.
-		...(IS_TAURI && IS_MOBILE
-			? [
-					{
-						kind: 'toggle',
-						label: t('settingsScreen.haptics'),
-						description: t('settingsScreen.hapticsHint'),
-						on: settings.haptics,
-						onChange: (on) => patch({ haptics: on }),
-					} satisfies Setting,
-				]
-			: []),
+
 		// Only Android with Play services wakes by push (ADR 0016); without them it stays always-on.
 		...(permissions?.pushWake
 			? [
@@ -497,112 +423,203 @@ export function SettingsPage() {
 				]
 			: []),
 	]
-
+	const folder: Setting | undefined = IS_WEB
+		? undefined
+		: {
+				kind: 'choice',
+				label: t('settingsScreen.saveTo'),
+				value: saveTo.kind,
+				options: [
+					{ value: 'default', label: t('receiveScreen.downloads') },
+					...(saveTo.kind === 'path'
+						? [{ value: 'path', label: folderLabel(saveTo.path) }]
+						: []),
+					{ value: 'choose', label: t('settingsScreen.saveToOther') },
+				],
+				onChange: (value) => {
+					if (value === 'default') patch({ downloadDir: { kind: 'default' } })
+					if (value === 'choose') void pickSaveFolder()
+				},
+			}
 	return (
 		<ScreenShell title={t('settingsScreen.title')} nav="settings">
-			<Group label={t('settingsScreen.receiving')}>
-				<SettingsList rows={receiving} />
-				{IS_ANDROID && (
-					<OfflineNetworkSheet
-						open={offline}
-						onClose={() => setOffline(false)}
+			<SettingsHighlights
+				settings={settings}
+				patch={patch}
+				onNotify={setNotify}
+				blocked={IS_WEB && permissions?.notifications === 'blocked'}
+				folder={folder}
+				haptics={IS_TAURI && IS_MOBILE}
+			>
+				<div className="divide-y divide-border/60 rounded-3xl bg-muted/60 [&>section>ul]:bg-transparent">
+					<SettingsList
+						rows={[
+							{
+								kind: 'toggle',
+								icon: DevicesIcon,
+								label: t('settingsScreen.autoAccept'),
+								description: t('settingsScreen.autoAcceptHint'),
+								on: settings.autoAcceptFromMyDevices,
+								onChange: (on) => patch({ autoAcceptFromMyDevices: on }),
+							},
+							// Only desktops hold sends for others (ADR 0013).
+							...(holding?.available
+								? [
+										{
+											kind: 'value',
+											label: t('holding.title'),
+											value: holdingSummary(holding, settings, t) ?? '',
+											onClick: () => navigate('/settings/holding'),
+										} satisfies Setting,
+									]
+								: []),
+							...(openAtLogin ? [openAtLogin] : []),
+						]}
 					/>
-				)}
-			</Group>
-			{/* Only while something is off: the app can't revoke a permission, only the system can. */}
-			{IS_TAURI && permissions && needsAttention(permissions) && (
-				<Group label={t('settingsScreen.permissions')}>
-					<PermissionList permissions={permissions} onAsk={askPermission} />
-				</Group>
+					{IS_TAURI && permissions && needsAttention(permissions) && (
+						<section>
+							<h2 className="px-4 pt-3 font-semibold text-sm">
+								{t('settingsScreen.permissions')}
+							</h2>
+							<PermissionList permissions={permissions} onAsk={askPermission} />
+						</section>
+					)}
+					{connections.length > 0 && (
+						<Group
+							label={t('settingsScreen.connections')}
+							icon={PlugsConnectedIcon}
+							hint={
+								IS_ANDROID
+									? t('settingsScreen.connectionsAndroid')
+									: t('appAccess.title')
+							}
+						>
+							<SettingsList rows={connections} />
+						</Group>
+					)}
+					<Group
+						label={t('settingsScreen.appearance')}
+						icon={PaletteIcon}
+						value={
+							<span className="flex items-center gap-3">
+								{t(THEME_LABELS[settings.theme])}
+								<span
+									aria-hidden
+									className="hidden -space-x-1.5 @min-[20rem]/settings:flex"
+								>
+									{Object.values(ACCENTS).map((accent) => (
+										<span
+											key={accent.light}
+											className="size-4 rounded-full ring-2 ring-card"
+											style={{ backgroundColor: accent.dark }}
+										/>
+									))}
+								</span>
+							</span>
+						}
+					>
+						<SettingsList
+							rows={[
+								{
+									kind: 'choice',
+									label: t('settingsScreen.theme'),
+									value: settings.theme,
+									options: THEMES.map((value) => ({
+										value,
+										label: t(THEME_LABELS[value]),
+									})),
+									onChange: (value) => patch({ theme: value as Theme }),
+								},
+							]}
+						/>
+						<AccentPicker
+							value={settings.accent}
+							onChange={(accent) => patch({ accent })}
+						/>
+					</Group>
+				</div>
+				<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
+					<Group label={t('settingsScreen.privacy')} icon={ShieldCheckIcon}>
+						<SettingsList
+							rows={[
+								...(IS_TAURI
+									? ([
+											{
+												kind: 'toggle',
+												label: t('usage.setting'),
+												description: t('usage.settingHint'),
+												on: settings.usageCounts === true,
+												onChange: (on) => patch({ usageCounts: on }),
+											},
+											{
+												kind: 'value',
+												label: t('usage.seeWhat'),
+												value: '',
+												onClick: () => setSeeingUsage(true),
+											},
+										] satisfies Setting[])
+									: []),
+								{
+									kind: 'value',
+									label: t('settingsScreen.clearHistory'),
+									value: '',
+									destructive: true,
+									onClick: () => setConfirmClear(true),
+								},
+							]}
+						/>
+					</Group>
+					<Group label={t('settingsScreen.help')} icon={QuestionIcon}>
+						<SettingsList
+							rows={[
+								{
+									kind: 'value',
+									label: t('settingsScreen.sendFeedback'),
+									description: t('settingsScreen.sendFeedbackHint'),
+									value: '',
+									onClick: () => openFeedback(),
+								},
+								...(IS_TAURI
+									? ([
+											{
+												kind: 'value',
+												label: t('settingsScreen.shareLog'),
+												description: t('settingsScreen.shareLogHint'),
+												value: '',
+												onClick: () => setSharingLog(true),
+											},
+										] satisfies Setting[])
+									: []),
+							]}
+						/>
+					</Group>
+					<Group
+						label={t('settingsScreen.about')}
+						icon={InfoIcon}
+						value={version}
+					>
+						<About
+							automatic={settings.installUpdatesAutomatically}
+							onAutomatic={(on) => patch({ installUpdatesAutomatically: on })}
+						/>
+					</Group>
+				</div>
+			</SettingsHighlights>
+			<ConfirmSheet
+				open={confirmClear}
+				onOpenChange={setConfirmClear}
+				title={t('settingsScreen.clearHistoryTitle')}
+				body={t('settingsScreen.clearHistoryBody')}
+				action={t('settingsScreen.clearHistory')}
+				onConfirm={clearHistory}
+			/>
+
+			{IS_ANDROID && (
+				<OfflineNetworkSheet open={offline} onClose={() => setOffline(false)} />
 			)}
-			<Group label={t('settingsScreen.appearance')}>
-				<SettingsList
-					rows={[
-						{
-							kind: 'choice',
-							label: t('settingsScreen.theme'),
-							value: settings.theme,
-							options: THEMES.map((value) => ({
-								value,
-								label: t(THEME_LABELS[value]),
-							})),
-							onChange: (value) => patch({ theme: value as Theme }),
-						},
-					]}
-				/>
-				<AccentPicker
-					value={settings.accent}
-					onChange={(accent) => patch({ accent })}
-				/>
-			</Group>
-			<Group label={t('settingsScreen.app')}>
-				<SettingsList
-					rows={[
-						...(openAtLogin ? [openAtLogin] : []),
-						{
-							kind: 'value',
-							label: t('settingsScreen.clearHistory'),
-							value: '',
-							destructive: true,
-							onClick: () => setConfirmClear(true),
-						},
-					]}
-				/>
-				<ConfirmSheet
-					open={confirmClear}
-					onOpenChange={setConfirmClear}
-					title={t('settingsScreen.clearHistoryTitle')}
-					body={t('settingsScreen.clearHistoryBody')}
-					action={t('settingsScreen.clearHistory')}
-					onConfirm={clearHistory}
-				/>
-			</Group>
-			<Group label={t('settingsScreen.help')}>
-				<SettingsList
-					rows={[
-						{
-							kind: 'value',
-							label: t('settingsScreen.sendFeedback'),
-							description: t('settingsScreen.sendFeedbackHint'),
-							value: '',
-							onClick: () => openFeedback(),
-						},
-						// The web app keeps no log, and never sends the count.
-						...(IS_TAURI
-							? ([
-									{
-										kind: 'value',
-										label: t('settingsScreen.shareLog'),
-										description: t('settingsScreen.shareLogHint'),
-										value: '',
-										onClick: () => setSharingLog(true),
-									},
-									{
-										kind: 'toggle',
-										label: t('usage.setting'),
-										description: t('usage.settingHint'),
-										on: settings.usageCounts === true,
-										onChange: (on) => patch({ usageCounts: on }),
-									},
-									{
-										kind: 'value',
-										label: t('usage.seeWhat'),
-										value: '',
-										onClick: () => setSeeingUsage(true),
-									},
-								] satisfies Setting[])
-							: []),
-					]}
-				/>
-				<LogSheet open={sharingLog} onClose={() => setSharingLog(false)} />
-				<UsageSheet open={seeingUsage} onClose={() => setSeeingUsage(false)} />
-			</Group>
-			<Group label={t('settingsScreen.about')}>
-				<About
-					automatic={settings?.installUpdatesAutomatically}
-					onAutomatic={(on) => patch({ installUpdatesAutomatically: on })}
-				/>
-			</Group>
+
+			<LogSheet open={sharingLog} onClose={() => setSharingLog(false)} />
+			<UsageSheet open={seeingUsage} onClose={() => setSeeingUsage(false)} />
 		</ScreenShell>
 	)
 }

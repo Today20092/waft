@@ -50,7 +50,11 @@ export function ScreenShell({
 						key={title}
 						initial={{ opacity: 0, y: 4 }}
 						animate={{ opacity: 1, y: 0 }}
-						className="truncate px-1 font-semibold text-base @3xl:text-lg"
+						className={
+							nav === 'settings' && !back
+								? 'truncate px-1 font-extrabold text-2xl tracking-tight'
+								: 'truncate px-1 font-semibold text-base @3xl:text-lg'
+						}
 					>
 						{title}
 					</motion.h1>
@@ -77,7 +81,11 @@ export function ScreenShell({
 						initial={{ opacity: 0, y: 10 }}
 						animate={{ opacity: 1, y: 0 }}
 						transition={spring.smooth}
-						className="mx-auto flex max-w-xl flex-col gap-4"
+						className={
+							nav === 'settings' && !back
+								? 'mx-auto flex max-w-3xl flex-col gap-4'
+								: 'mx-auto flex max-w-xl flex-col gap-4'
+						}
 					>
 						{children}
 					</motion.div>

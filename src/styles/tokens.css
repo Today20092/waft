@@ -39,6 +39,22 @@
 		var(--brand-mint)
 	);
 
+	/* The illustrated lock screen stays the same in both themes. */
+	--lock-zenith: #253765;
+	--lock-dusk: #6674bd;
+	--lock-sunset: #f2b4ae;
+	--lock-horizon: #4669a0;
+	--lock-ridge: #675ba2;
+	--lock-shade: #1b254f;
+	--lock-moon: #f7e8c2;
+	--lock-cloud: #e5c3d2;
+	--lock-peak: #9082b6;
+	--lock-snow: #b3a3d0;
+	--lock-forest: #222f59;
+	--lock-valley: #172341;
+	--lock-notice: #10132ce8;
+	--lock-detail: #e0e4ff;
+
 	--background: oklch(0.98 0.009 279.7);
 	--foreground: oklch(0.251 0.053 275.7);
 	--card: oklch(1 0 0);
