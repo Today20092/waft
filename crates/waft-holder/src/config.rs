@@ -24,6 +24,9 @@ struct File {
     device_name: Option<String>,
     log_level: Option<String>,
     hold_right_away: Option<bool>,
+    allow_contacts: Option<bool>,
+    invite_reusable: Option<bool>,
+    invite_minutes: Option<u32>,
 }
 
 /// The settings in force: file, then env, then defaults.
@@ -40,6 +43,9 @@ pub struct Config {
     pub log_level: log::LevelFilter,
     /// Takes sends at once, not after the sender's wait for a wake.
     pub hold_right_away: bool,
+    pub allow_contacts: bool,
+    pub invite_reusable: bool,
+    pub invite_minutes: u32,
 }
 
 /// `$HOME/.local/share/waft-holder`, or `waft-holder` here without a home.
@@ -69,6 +75,22 @@ impl Config {
                 })
                 .transpose()
         };
+        let boolean = |key: &str, value: Option<bool>| {
+            env(key)
+                .map(|v| {
+                    v.trim()
+                        .parse()
+                        .map_err(|_| format!("{key} must be true or false, not {v:?}"))
+                })
+                .unwrap_or_else(|| Ok(value.unwrap_or(false)))
+        };
+        let minutes = number("WAFT_HOLDER_INVITE_MINUTES")?
+            .or(file.invite_minutes.map(u64::from))
+            .unwrap_or(10);
+        let invite_minutes = u32::try_from(minutes)
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or("invite_minutes must be between 1 and 4294967295")?;
         let level = env("WAFT_HOLDER_LOG")
             .or(file.log_level)
             .unwrap_or_else(|| "info".into());
@@ -90,15 +112,10 @@ impl Config {
             log_level: level.trim().parse().map_err(|_| {
                 format!("log level must be error, warn, info, debug or trace, not {level:?}")
             })?,
-            hold_right_away: env("WAFT_HOLDER_HOLD_RIGHT_AWAY")
-                .map(|v| {
-                    v.trim().parse().map_err(|_| {
-                        format!("WAFT_HOLDER_HOLD_RIGHT_AWAY must be true or false, not {v:?}")
-                    })
-                })
-                .transpose()?
-                .or(file.hold_right_away)
-                .unwrap_or(false),
+            hold_right_away: boolean("WAFT_HOLDER_HOLD_RIGHT_AWAY", file.hold_right_away)?,
+            allow_contacts: boolean("WAFT_HOLDER_ALLOW_CONTACTS", file.allow_contacts)?,
+            invite_reusable: boolean("WAFT_HOLDER_INVITE_REUSABLE", file.invite_reusable)?,
+            invite_minutes,
         })
     }
 }
@@ -137,6 +154,16 @@ pub fn template(default_data: &Path) -> String {
 # while to answer.
 # WAFT_HOLDER_HOLD_RIGHT_AWAY
 # hold_right_away = false
+
+# Allow "waft-holder invite" and hold for Person contacts.
+# WAFT_HOLDER_ALLOW_CONTACTS
+# allow_contacts = false
+
+# Friend links only. Anyone with a reusable link can pair until it expires.
+# WAFT_HOLDER_INVITE_REUSABLE
+# invite_reusable = false
+# WAFT_HOLDER_INVITE_MINUTES
+# invite_minutes = 10
 "#,
         data = default_data.display().to_string(),
     )
@@ -168,6 +195,9 @@ hold_keep_days = 3
 device_name = "File name"
 log_level = "warn"
 hold_right_away = true
+allow_contacts = true
+invite_reusable = true
+invite_minutes = 45
 "#;
 
     fn load(text: &str, env: &[(&str, &str)]) -> Result<Config, String> {
@@ -191,6 +221,9 @@ hold_right_away = true
                 device_name: DEFAULT_NAME.into(),
                 log_level: log::LevelFilter::Info,
                 hold_right_away: false,
+                allow_contacts: false,
+                invite_reusable: false,
+                invite_minutes: 10,
             }
         );
         let core = waft_core::Settings::default();
@@ -211,6 +244,8 @@ hold_right_away = true
         assert_eq!(config.device_name, "File name");
         assert_eq!(config.log_level, log::LevelFilter::Warn);
         assert!(config.hold_right_away);
+        assert!(config.allow_contacts && config.invite_reusable);
+        assert_eq!(config.invite_minutes, 45);
     }
 
     #[test]
@@ -223,6 +258,9 @@ hold_right_away = true
             ("WAFT_HOLDER_DEVICE_NAME", "Env name"),
             ("WAFT_HOLDER_LOG", "debug"),
             ("WAFT_HOLDER_HOLD_RIGHT_AWAY", "false"),
+            ("WAFT_HOLDER_ALLOW_CONTACTS", "false"),
+            ("WAFT_HOLDER_INVITE_REUSABLE", "false"),
+            ("WAFT_HOLDER_INVITE_MINUTES", "10"),
         ];
         let config = load(FILE, &env).unwrap();
         assert_eq!(
@@ -235,6 +273,9 @@ hold_right_away = true
                 device_name: "Env name".into(),
                 log_level: log::LevelFilter::Debug,
                 hold_right_away: false,
+                allow_contacts: false,
+                invite_reusable: false,
+                invite_minutes: 10,
             }
         );
         // The template names every one of them.
@@ -255,6 +296,8 @@ hold_right_away = true
     fn bad_values_and_unknown_keys_are_refused() {
         assert!(load(FILE, &[("WAFT_HOLDER_HOLD_LIMIT_GB", "lots")]).is_err());
         assert!(load(FILE, &[("WAFT_HOLDER_LOG", "loud")]).is_err());
+        assert!(load("invite_minutes = 0", &[]).is_err());
+        assert!(load(FILE, &[("WAFT_HOLDER_ALLOW_CONTACTS", "yes")]).is_err());
         assert!(load(FILE, &[("WAFT_HOLDER_HOLD_RIGHT_AWAY", "yes")]).is_err());
         assert!(
             load("hold_limit = 5", &[]).is_err(),

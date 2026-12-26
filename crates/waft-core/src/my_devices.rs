@@ -393,6 +393,7 @@ impl Inner {
                 (true, Some(_)) => {
                     let _ = self.contacts.update(&id, |c| {
                         c.kind = ContactKind::MyDevice;
+                        c.holder_only = false;
                         c.my_device_request = None;
                         c.devices.clear();
                     });
@@ -492,7 +493,7 @@ impl Inner {
 
     pub(crate) fn share_with_contacts(self: &Arc<Self>) {
         for c in self.contacts.list() {
-            if c.kind == ContactKind::Person && c.online && !c.blocked {
+            if c.kind == ContactKind::Person && !c.holder_only && c.online && !c.blocked {
                 self.send_to(&c.id, Request::SharedDevices(self.shared_devices()));
             }
         }
@@ -517,7 +518,7 @@ impl Inner {
             // A device never in a group has nothing to share: the receiver
             // drops the sender from the list, leaving it empty (#414). One
             // that left a group still sends, so contacts clear what it shared.
-            (ContactKind::Person, _) if self.group.shares() => {
+            (ContactKind::Person, _) if !contact.holder_only && self.group.shares() => {
                 self.send_to(&contact.id, Request::SharedDevices(self.shared_devices()));
             }
             _ => {}

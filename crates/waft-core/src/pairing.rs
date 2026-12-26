@@ -1,6 +1,6 @@
 //! Pairing: the handshake that makes two devices Contacts (ADR 0005). Over
 //! PeerDrop v2's `x-pake-pair` (ADR 0022): by its spoken code, found by the
-//! code's slot on this network; by invite link or QR code, whose one-time
+//! code's slot on this network; by invite link or QR code, whose
 //! secret the joiner proves; or by a Nearby request, where both users compare
 //! the joiner's fingerprint. By code or from Nearby, both users confirm.
 //!
@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::oneshot;
 
-use crate::Inner;
 use crate::contacts::{Contact, ContactId, OLDER_WAFT};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
@@ -29,6 +28,7 @@ use crate::net;
 use crate::platform::{DeviceKind, lock, random_bytes};
 use crate::settings::Discoverability;
 use crate::waft_profile::Profile;
+use crate::{HeadlessInvite, Inner};
 
 const INVITE_TTL: Duration = Duration::from_secs(10 * 60);
 /// Invites open at once; the shown one and the one it is about to replace.
@@ -53,7 +53,7 @@ const OTHERS: Duration = Duration::from_secs(2);
 /// How long a joiner waits for the new contact's profile to arrive.
 const PROFILE_WAIT: Duration = Duration::from_secs(10);
 
-/// A one-time invitation to pair with this device, valid for 10 minutes: a link
+/// An invitation to pair (normally once within 10 minutes): a link
 /// (also shown as a QR code) and a short code to say in person, such as
 /// `417-apple-river-stone` (PeerDrop's `x-pake-pair`). The code is empty where
 /// this device takes none: a headless holder, or a browser.
@@ -210,17 +210,18 @@ impl Pairing {
         self.open().last().and_then(|i| i.slot)
     }
 
-    /// Withdraws every invite: one was used.
-    fn withdraw(&self) {
-        lock(&self.invites).clear();
-    }
-
     /// Whether `proof` proves the secret of an open invite's link. A wrong
     /// guess leaves it open (#483).
-    fn proven(&self, proof: &v2::LinkProof) -> bool {
-        self.open()
+    fn redeem(&self, proof: &v2::LinkProof, reusable: bool) -> bool {
+        let mut invites = self.open();
+        let valid = invites
             .iter()
-            .any(|i| v2::token_id(&i.secret) == proof.token_id() && proof.proves(&i.secret))
+            .any(|i| v2::token_id(&i.secret) == proof.token_id() && proof.proves(&i.secret));
+        // Check and consume under one lock, even for simultaneous joiners.
+        if valid && !reusable {
+            invites.clear();
+        }
+        valid
     }
 }
 
@@ -264,10 +265,21 @@ fn new_request_id() -> PairRequestId {
 
 impl Inner {
     pub(crate) async fn create_invite_link(self: &Arc<Self>) -> Result<InviteLink> {
+        let ttl = if self.platform.headless() {
+            match self.platform.headless_invite() {
+                HeadlessInvite::Closed => return Err(CoreError::invalid("pairing is disabled")),
+                HeadlessInvite::Owner => INVITE_TTL,
+                HeadlessInvite::Contacts { minutes, .. } => {
+                    Duration::from_secs(u64::from(minutes) * 60)
+                }
+            }
+        } else {
+            INVITE_TTL
+        };
         let secret = Secret::generate();
         // Never hand out a link that can't be joined (#192).
         let addr = net::dialable_addr(&self.node.endpoint).await?;
-        let expires_at_ms = now_ms() + INVITE_TTL.as_millis() as u64;
+        let expires_at_ms = now_ms() + ttl.as_millis() as u64;
         let payload = serde_json::to_vec(&LinkPayload {
             addr,
             token: secret.expose(),
@@ -339,7 +351,6 @@ impl Inner {
     /// An invite was used: every code ends with it, and its slot is no
     /// longer shown.
     fn invites_used(&self) {
-        self.pairing.withdraw();
         if let Err(e) = self.app_state.close_codes(v2::capability::X_PAKE_PAIR) {
             log::warn!("an invite's code still works: {e}");
         }
@@ -376,15 +387,24 @@ impl Inner {
             .parse()
             .map_err(|_| DeclineReason::Unauthorized)?;
         let flow = match (&request.link_proof, &request.number) {
-            (Some(proof), _) => self.pairing.proven(proof).then_some(Flow::Link),
-            // The library used up the code.
-            (None, Some(_)) => Some(Flow::Code),
+            (Some(proof), _) => {
+                let reusable = matches!(
+                    self.platform.headless_invite(),
+                    HeadlessInvite::Contacts { reusable: true, .. }
+                );
+                self.pairing.redeem(proof, reusable).then_some(Flow::Link)
+            }
+            // The library used up the code. Withdraw its links too.
+            (None, Some(_)) => {
+                self.pairing.open().clear();
+                Some(Flow::Code)
+            }
             (None, None) => self.lists_nearby(peer).then_some(Flow::Nearby),
         };
         let Some(flow) = flow else {
             return Err(DeclineReason::Unauthorized);
         };
-        if flow != Flow::Nearby {
+        if flow != Flow::Nearby && !self.platform.headless() {
             self.invites_used();
         }
         let claims = request.claims;
@@ -418,7 +438,7 @@ impl Inner {
     }
 
     /// PeerDrop stored `peer` as paired here, as `profile` claims: it becomes
-    /// a Contact, whose presence link the joiner opens. A headless holder
+    /// a Contact, whose presence link the joiner opens. Only owner setup
     /// asks it to join My devices.
     pub(crate) fn paired_by_peerdrop(self: &Arc<Self>, peer: &str, profile: &Profile) {
         let saved =
@@ -432,7 +452,7 @@ impl Inner {
         };
         // Not dialled from here too: two crossed dials end one link, and a
         // send on it.
-        if self.platform.headless()
+        if self.platform.headless_invite() == HeadlessInvite::Owner
             && let Err(err) = self.ask_my_device(&id)
         {
             log::warn!("couldn't ask the paired device to join My devices: {err}");

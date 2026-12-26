@@ -45,6 +45,7 @@ async fn post_wake(client: &reqwest::Client, url: &str, push_id: String) {
 }
 
 pub struct HolderPlatform {
+    pub invite: waft_core::HeadlessInvite,
     pub name: String,
     pub data_dir: PathBuf,
     /// Where held sends are, for the free space that caps the holding limit.
@@ -71,6 +72,10 @@ impl Platform for HolderPlatform {
 
     fn headless(&self) -> bool {
         true
+    }
+
+    fn headless_invite(&self) -> waft_core::HeadlessInvite {
+        self.invite
     }
 
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
@@ -144,6 +149,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let platform = HolderPlatform {
             name: "H".into(),
+            invite: waft_core::HeadlessInvite::Closed,
             data_dir: dir.path().into(),
             held_dir: dir.path().into(),
         };
