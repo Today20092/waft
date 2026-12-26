@@ -871,7 +871,8 @@ async fn a_week_old_kept_part_is_swept() {
     .unwrap();
     a.core.inner.kept.put(&stale);
     a.core.inner.sweep_kept().await;
-    assert!(!part.exists());
+    // The startup sweep may have taken the record and still be deleting its part.
+    a.until(|_| !part.exists()).await;
     assert!(a.core.inner.kept.take_old().is_empty());
     a.core.shutdown().await;
 }
