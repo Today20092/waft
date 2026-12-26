@@ -1120,7 +1120,7 @@ export type IncomingOffer_Serialize = {
 };
 
 /**
- *  A one-time invitation to pair with this device, valid for 10 minutes: a link
+ *  An invitation to pair (normally once within 10 minutes): a link
  *  (also shown as a QR code) and a short code to say in person, such as
  *  `417-apple-river-stone` (PeerDrop's `x-pake-pair`). The code is empty where
  *  this device takes none: a headless holder, or a browser.
