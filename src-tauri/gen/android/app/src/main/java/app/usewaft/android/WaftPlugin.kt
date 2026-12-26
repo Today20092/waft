@@ -686,6 +686,13 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
 
   private val hotspotAlias = offlineWifiPermission(Build.VERSION.SDK_INT)
 
+  /** Returning from Send must still show Stop, without starting a new group. */
+  @Command
+  fun currentHotspot(invoke: Invoke) {
+    val running = hotspot.running
+    if (running == null) invoke.resolve() else invoke.resolve(running)
+  }
+
   /** Starts the offline network ([OfflineHotspot]); resolves its name, password and security. */
   @Command
   fun startHotspot(invoke: Invoke) {
