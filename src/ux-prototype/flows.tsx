@@ -1292,7 +1292,11 @@ export const flows: Flow[] = [
 									relay: true,
 								},
 								{
-									contact: omar,
+									contact: {
+										name: 'Amina’s Galaxy S25 Ultra',
+										device: 'Unpaired',
+										presence: 'online',
+									},
 									value: 0,
 									status: 'Waiting for them to accept',
 									stage: 'asking',

@@ -126,12 +126,11 @@ export function RecipientProgress({
 							/>
 						</span>
 						<div className="min-w-0 flex-1">
-							<div className="truncate font-medium text-sm">
-								{r.contact.name}
+							<div className="flex flex-wrap items-baseline gap-x-1.5 font-medium text-sm">
+								<span className="truncate">{r.contact.name}</span>
 								{r.contact.device && (
-									<span className="text-muted-foreground">
-										{' '}
-										· {r.contact.device}
+									<span className="truncate font-normal text-muted-foreground text-xs">
+										{r.contact.device}
 									</span>
 								)}
 							</div>
