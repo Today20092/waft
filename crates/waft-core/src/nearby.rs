@@ -794,6 +794,11 @@ impl Nearby {
         if lock(&self.waft_addrs).contains_key(id) {
             return None;
         }
+        self.bluetooth_sighting(id)
+    }
+
+    /// Where Bluetooth hears a device, even on a temporary Wi-Fi network.
+    pub(crate) fn bluetooth_sighting(&self, id: &str) -> Option<Sighting> {
         lock(&self.bluetooth)
             .get(id)
             .map(|(_, seen, _)| seen.clone())

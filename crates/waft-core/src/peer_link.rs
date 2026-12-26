@@ -55,8 +55,8 @@ pub trait PeerLink: Send + Sync {
     fn stop_hosting(&self);
 
     /// Joins `wifi`, and routes the app's sockets over it. The system may ask
-    /// its person first.
-    fn join(&self, wifi: WifiNetwork) -> BoxFuture<Result<()>>;
+    /// its person first. Only proceed when the advertised host is its gateway.
+    fn join(&self, wifi: WifiNetwork, gateway: Ipv4Addr) -> BoxFuture<Result<()>>;
 
     /// Leaves the joined network, or a join still under way, so the device
     /// goes back to the one it had. Harmless when there is none.
@@ -90,7 +90,9 @@ pub struct WifiNetwork {
 }
 
 /// A network this device hosts, and its own address there.
+#[derive(Deserialize)]
 pub struct HostedWifi {
+    #[serde(flatten)]
     pub wifi: WifiNetwork,
     pub address: Ipv4Addr,
 }
@@ -248,6 +250,15 @@ impl PeerLinks {
         false
     }
 
+    /// mDNS and presence can see the other phone on a temporary network.
+    /// A second send cannot borrow it because the first tears it down.
+    pub(crate) fn temporary_with(&self, peer: EndpointId) -> bool {
+        lock(&self.guest).as_ref().is_some_and(|g| g.peer == peer)
+            || lock(&self.joined)
+                .as_ref()
+                .is_some_and(|c| c.remote_id() == peer)
+    }
+
     /// The connection from `peer` over the network hosted for it.
     pub(crate) fn connection(
         &self,
@@ -334,6 +345,23 @@ pub(crate) async fn run(inner: Weak<Inner>, mut events: mpsc::Receiver<PeerLinkE
     }
 }
 
+/// A Contact may have opened a separate presence connection on this
+/// temporary network. Leaving it up would send the next file down a dead
+/// path until it timed out. Keep connections using another route.
+fn end_presence(inner: &Inner, transfer: &Connection) {
+    let Some(presence) = inner.contacts.link(transfer.remote_id()) else {
+        return;
+    };
+    let paths = transfer.paths();
+    if presence.paths().iter().any(|p| {
+        p.is_selected()
+            && matches!(p.remote_addr(), TransportAddr::Ip(addr) if net::is_local(addr.ip()))
+            && paths.iter().any(|q| q.remote_addr() == p.remote_addr())
+    }) {
+        presence.close(0u32.into(), b"temporary network ended");
+    }
+}
+
 /// A network this device hosts for one send. Dropping it ends the link.
 pub(crate) struct Hosting {
     inner: Arc<Inner>,
@@ -344,18 +372,27 @@ pub(crate) struct Hosting {
 impl Drop for Hosting {
     fn drop(&mut self) {
         let (inner, link, wifi) = (self.inner.clone(), self.link.clone(), self.wifi.take());
-        let guest = lock(&inner.peer_links.guest).take();
         // Without a runtime the app is closing, and nothing can wait.
         if tokio::runtime::Handle::try_current().is_err() {
+            lock(&inner.peer_links.guest).take();
             return link.stop_hosting();
         }
+        let conn = lock(&inner.peer_links.guest)
+            .as_mut()
+            .and_then(|g| g.conn.take());
         n0_future::task::spawn(async move {
-            if let Some((conn, _)) = guest.as_ref().and_then(|g| g.conn.as_ref()) {
+            if let Some((conn, _)) = &conn {
                 conn.close(0u32.into(), b"done");
                 n0_future::time::sleep(LINGER).await;
             }
             link.stop_hosting();
+            // Closing presence wakes an immediate redial. Do so only once
+            // the other phone has had time to leave the network.
+            if let Some((conn, _)) = conn {
+                end_presence(&inner, &conn);
+            }
             // mDNS found it on that network, and is slow to notice the end.
+            let guest = lock(&inner.peer_links.guest).take();
             if let Some(guest) = guest {
                 inner.nearby.left_network(&guest.peer.to_string());
             }
@@ -375,13 +412,19 @@ struct Joining {
 
 impl Drop for Joining {
     fn drop(&mut self) {
-        lock(&self.inner.peer_links.joined).take();
+        let joined = lock(&self.inner.peer_links.joined).take();
         self.link.leave();
         self.inner.nearby.left_network(&self.host.to_string());
         let (inner, wifi) = (self.inner.clone(), self.wifi.take());
         if tokio::runtime::Handle::try_current().is_ok() {
             n0_future::task::spawn(async move {
                 inner.node.network_changed().await;
+                if let Some(conn) = joined {
+                    // The system drops the request asynchronously. Ending
+                    // presence earlier lets it reconnect on the old network.
+                    n0_future::time::sleep(LINGER / 2).await;
+                    end_presence(&inner, &conn);
+                }
                 drop(wifi);
             });
         }
@@ -530,9 +573,13 @@ impl Inner {
             .await
             .map_err(|_| CoreError::network("this device's Wi-Fi network didn't start"))??;
         self.node.network_changed().await;
+        let addr = self.addr_at(hosted.address).await?;
 
         // Looked up again: its Bluetooth address may have changed meanwhile.
-        let seen = (self.nearby.bluetooth_only(device_id)).ok_or_else(no_answer)?;
+        let seen = self
+            .nearby
+            .bluetooth_sighting(device_id)
+            .ok_or_else(no_answer)?;
         let refused = || CoreError::network("the nearby device doesn't take files from others now");
         let opening = self.opening(Intent::Handover, seen.hint);
         let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
@@ -544,7 +591,7 @@ impl Inner {
             self.node.endpoint.secret_key(),
             &Handover {
                 wifi: hosted.wifi,
-                addr: self.addr_at(hosted.address),
+                addr,
                 name: self.device_name(),
                 kind: self.platform.device_kind(),
             },
@@ -583,14 +630,41 @@ impl Inner {
         }
     }
 
-    /// This device's address on the network it hosts at `ip`.
-    fn addr_at(&self, ip: Ipv4Addr) -> EndpointAddr {
-        let sockets = self.node.endpoint.bound_sockets();
-        let port = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port());
-        EndpointAddr::from_parts(
-            self.node.endpoint.id(),
-            port.map(|port| TransportAddr::Ip((IpAddr::V4(ip), port).into())),
-        )
+    /// The radio can report success before iroh has bound the new interface.
+    /// Tell the other phone only the address it can reach over this network.
+    async fn addr_at(&self, ip: Ipv4Addr) -> Result<EndpointAddr> {
+        use n0_future::StreamExt;
+
+        let endpoint = &self.node.endpoint;
+        let wait = async {
+            // The test radios use loopback, which iroh never advertises.
+            #[cfg(test)]
+            if ip.is_loopback() {
+                let port = endpoint
+                    .bound_sockets()
+                    .iter()
+                    .find(|s| s.is_ipv4())?
+                    .port();
+                return Some(EndpointAddr::new(endpoint.id()).with_ip_addr((ip, port).into()));
+            }
+            let mut addresses = iroh::Watcher::stream(endpoint.watch_addr());
+            while let Some(addr) = addresses.next().await {
+                if let Some(socket) = addr
+                    .ip_addrs()
+                    .find(|a| a.ip() == IpAddr::V4(ip) && a.port() != 0)
+                {
+                    return Some(EndpointAddr::new(endpoint.id()).with_ip_addr(*socket));
+                }
+            }
+            None
+        };
+        // Offline, the previous network report can still be waiting for
+        // internet when the hotspot comes up. Give the update a full turn.
+        timeout(HOST_WAIT, wait)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| CoreError::network("the Wi-Fi network has no usable address yet"))
     }
 
     /// Another device called over Bluetooth.
@@ -639,7 +713,10 @@ impl Inner {
             return refuse(answer);
         }
         let addr = on_hosted_network(handover.addr);
-        if addr.id != from || addr.addrs.is_empty() || self.contacts.is_blocked(from) {
+        let Some(gateway) = host_gateway(&addr) else {
+            return refuse(answer);
+        };
+        if addr.id != from || self.contacts.is_blocked(from) {
             return refuse(answer);
         }
         let say = |answer: oneshot::Sender<_>, what| {
@@ -658,7 +735,7 @@ impl Inner {
             wifi: Some(wifi),
         };
         let joined = tokio::select! {
-            joined = timeout(JOIN_WAIT, link.join(handover.wifi)) => matches!(joined, Ok(Ok(()))),
+            joined = timeout(JOIN_WAIT, link.join(handover.wifi, gateway)) => matches!(joined, Ok(Ok(()))),
             // The sender gave up.
             () = answer.closed() => return,
         };
@@ -726,6 +803,18 @@ fn on_hosted_network(mut addr: EndpointAddr) -> EndpointAddr {
         socket.port() != 0 && (ip.is_private() || (cfg!(test) && ip.is_loopback()))
     });
     addr
+}
+
+/// A handover names exactly one host. Android verifies this address again
+/// against the network's actual gateway before the first dial.
+fn host_gateway(addr: &EndpointAddr) -> Option<Ipv4Addr> {
+    if addr.addrs.len() != 1 {
+        return None;
+    }
+    let IpAddr::V4(ip) = addr.ip_addrs().next()?.ip() else {
+        return None;
+    };
+    Some(ip)
 }
 
 #[cfg(test)]
@@ -814,7 +903,11 @@ mod tests {
                 hosted.clone(),
             ],
         );
-        let kept: Vec<_> = on_hosted_network(addr).addrs.into_iter().collect();
-        assert_eq!(kept, [hosted]);
+        let mut addr = on_hosted_network(addr);
+        assert_eq!(host_gateway(&addr), Some(Ipv4Addr::new(192, 168, 49, 1)));
+        assert!(addr.addrs.contains(&hosted));
+        addr.addrs
+            .insert(TransportAddr::Ip("192.168.49.2:1".parse().unwrap()));
+        assert_eq!(host_gateway(&addr), None);
     }
 }

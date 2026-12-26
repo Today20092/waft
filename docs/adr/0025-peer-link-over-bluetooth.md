@@ -12,7 +12,7 @@ Anyone within about 30 m can hear Bluetooth, answer on it, and replay what they 
 
 ### The seam
 
-`PeerLink` (`crates/waft-core/src/peer_link.rs`) is a phone's radios: advertise and scan, carry one request and its answer, host or join a Wi-Fi network. The platform supplies it through `Platform::peer_link`; the default is none. Android is its first real adapter (#574 for Bluetooth, #575 for Wi-Fi) and iOS its second (#252). Until #575 only debug builds use Android's.
+`PeerLink` (`crates/waft-core/src/peer_link.rs`) is a phone's radios: advertise and scan, carry one request and its answer, host or join a Wi-Fi network. The platform supplies it through `Platform::peer_link`; the default is none. Android 10 and later supply the first adapter (#574 and #575). iOS is planned in #252.
 
 The adapter decides nothing. The core decides who is asked and answered, encrypts, lists devices, and says when Wi-Fi goes up and down. So both phones' systems share one set of rules, tested without a radio.
 
@@ -21,12 +21,18 @@ The adapter decides nothing. The core decides who is asked and answered, encrypt
 1. Both phones advertise and scan, only while Discoverability is `everyone` or `contactsOnly`, the user has turned on Bluetooth in Settings, and Waft is on screen.
 2. Each asks the devices it hears who they are (a _probe_) and lists those that answer in Nearby. A device found by mDNS too is listed once, by its device key, and the network wins while it is there. A Contact isn't listed in Nearby: it shows as reachable wherever Contacts are.
 3. The user sends to a device that only Bluetooth reaches. The sender hosts a Wi-Fi network. Only a send that someone starts does this, as the other phone asks its person: a queued send or a Drop folder waits until the Contact is online. If the link fails, a send to a Contact is queued.
-4. The sender opens a session with the receiver, checks that it is the device the user picked, and hands over the network's name, its password, and the sender's own address there.
+4. The sender waits until iroh sees the hosted interface. It opens a session with the receiver, checks that it is the device the user picked, and hands over the network's name, its password and its one address on that interface.
 5. The receiver joins. Its system may ask its person first. It answers that it joined and opens a PeerDrop v2 session to the sender over iroh. It sends an `x-waft-profile` message with `peerLink` set to the lowercase hex of this handover’s `eph_r`. The sender accepts it only on a connection from the expected device for this handover, and answers with an empty body. A simultaneous discovery probe or presence connection cannot take its place.
 6. The Bluetooth handover proves proximity for that connection alone, even if iroh has already switched paths by the time PeerDrop checks. The normal offer runs on that connection: the receiver's person is asked, and files go as on any network.
 7. However the send ends, the sender closes the connection and stops the network half a second later. The receiver leaves when the connection closes, or after a minute with no transfer.
 
-A phone has one such link at a time. A second send waits for the first. A phone asked to join while it is hosting or joined answers "busy".
+A phone has one such link at a time. A second send waits even if mDNS or presence found the other phone on the temporary network. A phone asked to join while it is hosting or joined answers "busy".
+
+### Android Wi-Fi
+
+The sender uses a local-only hotspot or a Wi-Fi Direct group. The receiver requests the named network with Android’s [Wi-Fi network request API](https://developer.android.com/reference/android/net/wifi/WifiNetworkSpecifier.Builder). It asks for WPA2 or WPA3 as specified, without requiring internet. Waft binds only its own process before asking iroh to refresh the sockets. It checks the advertised address against the Wi-Fi gateway or, if there is no default route, the DHCP server where Android exposes it. A different address ends the request.
+
+Android may time out the chooser. A separate deadline also covers address assignment. Completion, cancellation, losing the network and closing the Activity release the request and Waft’s binding. The QR sheet and a single send cannot share credentials or stop one another’s networks.
 
 ### Bluetooth format
 
@@ -60,7 +66,7 @@ refused   1 | 0
 - **Who it is:** `id` is the device key, and `sig` its Ed25519 signature over `"waft/peer-link/1 signed\0" | part | eph_i | eph_r | (id_r, in a handover) | what follows sig`. The sender continues only if `id_r` is the device the user picked. The receiver dials only the address of the `id_i` that signed.
 - **Intent:** 0 is a probe. 1 is a handover. The receiver then keeps the session for 30 seconds, for one handover. `eph_r` names that session, so it is also the nonce that stops a replay.
 - **Card:** JSON with only the device name and kind. The reader cleans the name. A stranger never gets a profile picture (ADR 0017).
-- **Handover body:** JSON with `wifi` (`ssid`, `password`, `wpa3Only`), `addr`, `name` and `kind`. The receiver keeps only private IPv4 addresses with a nonzero port from `addr`, so a stranger can't make it dial the internet.
+- **Handover body:** JSON with `wifi` (`ssid`, `password`, `wpa3Only`), `addr`, `name` and `kind`. The receiver requires exactly one private IPv4 address with a nonzero port after discarding public and relay addresses.
 - **Answer:** the JSON string `joined`, `notJoined` or `busy`.
 
 ### Contacts, while hidden from strangers

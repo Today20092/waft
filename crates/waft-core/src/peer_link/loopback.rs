@@ -171,6 +171,57 @@ async fn a_send_goes_from_bluetooth_to_wifi_and_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_send_waits_even_when_mdns_finds_the_temporary_network() {
+    let (mut a, mut b) = two_phones().await;
+    let first = a.send(&b, "first.txt", b"one").await;
+    let offer = b.offer_from(&mut a, &first).await;
+    let addr = b.device.core.inner.node.endpoint.addr();
+    // The transport can reuse a stable_id once its connection is gone.
+    // Compare the two authenticated handovers instead.
+    let handover = |phone: &Phone| {
+        lock(&phone.device.core.inner.peer_links.guest)
+            .as_ref()
+            .unwrap()
+            .handover
+            .clone()
+    };
+    let old = handover(&a);
+    assert!(a.device.core.inner.clone().look_up(addr).await);
+    assert!(
+        a.device
+            .core
+            .inner
+            .nearby
+            .bluetooth_only(&b.device.id().0)
+            .is_none()
+    );
+
+    let second = a.send(&b, "second.txt", b"two").await;
+    a.device
+        .until(|core| {
+            core.transfers()
+                .iter()
+                .any(|t| t.id == second && !t.states.is_empty())
+        })
+        .await;
+    b.device.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.device.finished(&first).await, TransferOutcome::Declined);
+
+    let next = b.offer_from(&mut a, &second).await;
+    assert_ne!(
+        handover(&a),
+        old,
+        "the first link belongs to the first send"
+    );
+    b.device.core.respond_to_offer(&next.id, true).unwrap();
+    assert_eq!(a.device.finished(&second).await, TransferOutcome::Completed);
+    assert_eq!(b.device.downloaded("second.txt"), b"two");
+    a.back_to_normal().await;
+    b.back_to_normal().await;
+    shutdown([a, b]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_offer_declined_or_cancelled_ends_the_link() {
     let (mut a, mut b) = two_phones().await;
 
@@ -332,12 +383,23 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     let offer = b.offer_from(&mut a, &sent).await;
     assert_eq!(offer.from, a.device.id());
     assert!(a.radio.hosts());
+    // Presence can reach the contact over the temporary network too.
+    let peer = b.device.core.inner.node.endpoint.id();
+    a.device.core.inner.contacts.look_for(&[b.device.id()]);
+    a.device
+        .until(|core| core.inner.contacts.link(peer).is_some())
+        .await;
+    let presence = a.device.core.inner.contacts.link(peer).unwrap();
     b.device.core.respond_to_offer(&offer.id, true).unwrap();
     assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(b.device.downloaded("photo.jpg"), b"a photo");
     a.back_to_normal().await;
     b.back_to_normal().await;
 
+    assert!(
+        presence.close_reason().is_some(),
+        "a quick second send would use the dead Wi-Fi"
+    );
     a.device.core.network_changed().await;
     assert!(
         a.hears(&b),

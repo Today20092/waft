@@ -1024,7 +1024,7 @@ export const en = {
 	'usage.privacy': 'Privacy policy',
 	'bluetooth.setting': 'Find phones over Bluetooth',
 	'bluetooth.settingHint':
-		'Android phones with Waft open find each other with no Wi-Fi. On Android 10 and 11, keep Location on too.',
+		'Keep Waft open on both phones. Android asks the receiver to join a temporary Wi-Fi network. On Android 10 to 12, keep Location on too.',
 	'bluetooth.unsupported': 'Needs Android 10 or later, and Bluetooth.',
 	'offline.setting': 'Send without Wi-Fi',
 	'offline.settingHint':

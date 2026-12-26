@@ -1699,9 +1699,11 @@ impl Inner {
                     };
                     // Held until the send ends; then the Wi-Fi goes down.
                     #[cfg(not(target_family = "wasm"))]
+                    let temporary = self.peer_links.temporary_with(peer);
+                    #[cfg(not(target_family = "wasm"))]
                     let link = match &recipient {
                         Recipient::Nearby { device_id }
-                            if self.nearby.bluetooth_only(device_id).is_some() =>
+                            if temporary || self.nearby.bluetooth_only(device_id).is_some() =>
                         {
                             Some(device_id)
                         }
@@ -1709,8 +1711,9 @@ impl Inner {
                         // the other person to join Wi-Fi (ADR 0025).
                         Recipient::Contact { id }
                             if manual
-                                && self.bluetooth_only(id)
-                                && self.usable_contact(id).is_ok_and(|c| !c.online) =>
+                                && (temporary
+                                    || (self.bluetooth_only(id)
+                                        && self.usable_contact(id).is_ok_and(|c| !c.online))) =>
                         {
                             Some(&id.0)
                         }

@@ -19,10 +19,6 @@ use crate::secrets::SecretStore;
 #[cfg(target_os = "android")]
 use crate::secrets::platform_error;
 
-/// Whether this build finds phones over Bluetooth.
-#[cfg(target_os = "android")]
-pub(crate) const HAS_BLUETOOTH: bool = cfg!(debug_assertions);
-
 pub struct AppPlatform {
     /// For the download folder (Android has its own).
     #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -255,7 +251,7 @@ impl Platform for AppPlatform {
 
     #[cfg(target_os = "android")]
     fn peer_link(&self) -> Option<Arc<dyn waft_core::PeerLink>> {
-        HAS_BLUETOOTH.then(|| Arc::new(crate::bluetooth::PhoneRadios::new()) as _)
+        Some(Arc::new(crate::bluetooth::PhoneRadios::new()))
     }
 
     #[cfg(target_os = "android")]

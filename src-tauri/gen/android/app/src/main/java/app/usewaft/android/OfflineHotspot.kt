@@ -5,6 +5,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import app.tauri.plugin.JSObject
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 /**
  * The offline network: a Wi-Fi network without internet this phone hosts
@@ -22,26 +24,32 @@ internal class OfflineHotspot(
   // Each request owns its callbacks. A late onStarted after Stop must
   // close its own reservation, never replace the next network.
   private var current: Request? = null
-  val running: JSObject? get() = current?.details
+  val busy get() = current != null
+  // The QR sheet must never expose or stop a one-transfer network.
+  val running: JSObject? get() = current?.takeUnless { it.transfer }?.details
 
-  fun start(forceDirect: Boolean, started: (JSObject) -> Unit, failed: (String) -> Unit) {
+  fun start(forceDirect: Boolean, transfer: Boolean, started: (JSObject) -> Unit, failed: (String) -> Unit) {
     if (current != null) return failed("A network is already starting or in use. Stop it first.")
-    val request = Request(started, failed)
+    val request = Request(transfer, started, failed)
     current = request
     request.begin(forceDirect)
   }
 
-  fun stop(): Boolean {
-    val request = current ?: return false
+  fun stop(transfer: Boolean): Boolean {
+    val request = current?.takeIf { it.transfer == transfer } ?: return false
     request.close()
     return true
   }
 
   private inner class Request(
+    val transfer: Boolean,
     val started: (JSObject) -> Unit,
     val failed: (String) -> Unit,
   ) : WifiManager.LocalOnlyHotspotCallback() {
     var details: JSObject? = null
+    // Android gives us the SSID but no interface name for LocalOnlyHotspot.
+    private val before = if (transfer) addresses(null) else emptySet()
+    private var checkAddress: Runnable? = null
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
     private var direct: DirectGroup? = null
     private val timeout = Runnable { close("Android took too long to start Wi-Fi. Please try again.") }
@@ -86,11 +94,23 @@ internal class OfflineHotspot(
       group.start()
     }
 
-    private fun ready(value: JSObject) {
+    private fun ready(value: JSObject, device: String? = null) {
       if (current !== this || details != null) return
+      if (transfer) {
+        if (value.optString("ssid").isBlank() || value.optString("password").isBlank()) {
+          return close("Android didn't provide a protected Wi-Fi network.")
+        }
+        val candidates = addresses(device)
+        val address = (if (device == null) candidates - before else candidates).singleOrNull()
+        if (address == null) {
+          // The group can be reported before DHCP has an address to give out.
+          checkAddress = Runnable { ready(value, device) }.also { handler.postDelayed(it, 200) }
+          return
+        }
+        value.put("address", address)
+      }
       handler.removeCallbacks(timeout)
       details = value
-      // This is not the default network. Ask iroh to find the new interface.
       changed()
       started(value)
     }
@@ -98,6 +118,7 @@ internal class OfflineHotspot(
     fun close(reason: String = "Network start cancelled.", unexpected: Boolean = false) {
       if (current !== this) return
       current = null
+      checkAddress?.let { handler.removeCallbacks(it) }
       handler.removeCallbacks(timeout)
       try {
         reservation?.close()
@@ -108,9 +129,24 @@ internal class OfflineHotspot(
       if (details == null) failed(reason)
       else if (unexpected) {
         changed()
-        stopped()
+        if (!transfer) stopped()
       }
     }
+  }
+
+  /** Only a private IPv4 on the group interface or a newly appeared hotspot. */
+  private fun addresses(device: String?): Set<String> = try {
+    NetworkInterface.getNetworkInterfaces().asSequence()
+      .filter { iface ->
+        if (device != null) iface.name == device
+        else listOf("ap", "wlan", "swlan", "softap", "wifi", "br").any { iface.name.startsWith(it) }
+      }
+      .flatMap { it.inetAddresses.asSequence() }
+      .filter { it is Inet4Address && it.isSiteLocalAddress }
+      .mapNotNull { it.hostAddress }
+      .toSet()
+  } catch (_: java.net.SocketException) {
+    emptySet()
   }
 
   @Suppress("DEPRECATION")
