@@ -207,7 +207,8 @@ jobs:
           tool: wasm-bindgen@0.2.130
       - run: pnpm install --frozen-lockfile
       - run: bash scripts/ci-retry.sh pnpm exec playwright install --with-deps chromium
-      - run: node crates/waft-web/build.mjs --dev
+      # Test the same optimized browser core the size budget measures below.
+      - run: pnpm build:wasm
       - run: pnpm e2e:transfer
       - uses: ./.github/actions/peerdrop
         if: needs.changes.outputs.peerdrop == 'true'
@@ -224,8 +225,6 @@ jobs:
           name: transfer-trace
           path: test-results
           retention-days: 14
-      # Size budget for the shipped (release) browser core.
-      - run: node crates/waft-web/build.mjs
       - uses: ./.github/actions/bench
         with:
           group: wasm
