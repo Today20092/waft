@@ -292,8 +292,7 @@ export function SendPage() {
 		setUndo({ id, left: UNDO_SECONDS })
 	}
 
-	const onFace = (i: number) => {
-		const d = targets[i]
+	const onFace = (d: Target) => {
 		// Offline devices can be picked too: their send waits in the Outbox.
 		if (!d) return
 		if (!items.length) return setFaceFirst(d.id)
@@ -400,7 +399,8 @@ export function SendPage() {
 		if (!(await sender.pickFiles()).length) linkNext.current = false
 	}
 
-	const faces = targets.map((d) => d.face)
+	const mine = targets.filter((d) => d.contact?.kind === 'myDevice')
+	const people = targets.filter((d) => d.contact?.kind !== 'myDevice')
 
 	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
 	// Refused at once, or failed later, such as with no relay to make a link through.
@@ -1123,15 +1123,32 @@ export function SendPage() {
 						onRemove={remove}
 					/>
 				)}
+				<DropTarget
+					compact={hasFiles}
+					dragging={sender.dragging}
+					onFiles={() => void sender.pickFiles(hasFiles)}
+					onFolder={() => void sender.pickFolder(hasFiles)}
+					onText={() => setTextOpen(true)}
+				/>
 				{targets.length ? (
-					<FaceRow
-						label={t('sendScreen.sendTo')}
-						contacts={faces}
-						selected={picked}
-						add={request ? undefined : t('sendScreen.add')}
-						onSelect={onFace}
-						onAdd={request ? undefined : () => navigate('/contacts')}
-					/>
+					<>
+						{mine.length > 0 && (
+							<FaceRow
+								label={t('contacts.myDevices')}
+								contacts={mine.map((d) => d.face)}
+								selected={picked}
+								onSelect={(i) => onFace(mine[i])}
+							/>
+						)}
+						<FaceRow
+							label={t(request ? 'sendScreen.sendTo' : 'contacts.title')}
+							contacts={people.map((d) => d.face)}
+							selected={picked}
+							add={request ? undefined : t('sendScreen.add')}
+							onSelect={(i) => onFace(people[i])}
+							onAdd={() => navigate('/contacts')}
+						/>
+					</>
 				) : allContacts || request ? (
 					<section className="flex flex-col items-center gap-3 py-6 text-center">
 						<div className="flex -space-x-3">
@@ -1188,13 +1205,7 @@ export function SendPage() {
 					// Contacts still loading: hold a row of faces, not the empty state.
 					<div className="min-h-28" />
 				)}
-				<DropTarget
-					compact={hasFiles || !targets.length}
-					dragging={sender.dragging}
-					onFiles={() => void sender.pickFiles(hasFiles)}
-					onFolder={() => void sender.pickFolder(hasFiles)}
-					onText={() => setTextOpen(true)}
-				/>
+
 				{/* Last: it arrives after the screen does. */}
 				{!request && !hasFiles && <OpenAtLoginCard />}
 				<TextSheet

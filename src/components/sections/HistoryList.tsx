@@ -51,7 +51,7 @@ export function HistoryList({
 							{g.day}
 						</h3>
 					)}
-					<ul className="relative -mx-2 flex flex-col">
+					<ul className="relative flex flex-col divide-y divide-border/70 rounded-3xl bg-muted/60 px-1.5 py-1">
 						{/* Rows cascade in; a new transfer slides in at the top and pushes the rest down. */}
 						<AnimatePresence mode="popLayout">
 							{g.entries.map((e, i) => {
@@ -72,7 +72,7 @@ export function HistoryList({
 											transition: { delay: Math.min(i, 8) * 0.03 },
 										}}
 										exit={{ opacity: 0, scale: 0.96 }}
-										className="relative flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl px-2 py-2 has-[>button:hover]:bg-muted/60"
+										className="relative flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-2 has-[>button:hover]:bg-muted/60"
 									>
 										{e.onClick && (
 											// Transparent overlay so the row stays one tap target without re-nesting its layout.

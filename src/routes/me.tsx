@@ -101,18 +101,28 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 				</Button>
 			}
 		>
-			<div className="flex flex-col items-center gap-2 py-2">
-				<ContactFace
-					contact={{
-						name: myName || '?',
-						photo: myPhoto,
-						icon: myIcon,
-						presence: 'mine',
-						seed: me?.id,
-					}}
-					size={88}
-					showLabel={false}
-				/>
+			<div className="flex flex-col items-center gap-2 rounded-3xl bg-muted/60 px-3.5 py-4 text-center [&_button[type=button]]:min-h-9 [&_button[type=button]]:text-primary">
+				<div className="relative grid w-full place-items-center py-1">
+					<div
+						aria-hidden
+						className="absolute h-[92%] w-5/6 rounded-[50%] border border-border"
+					/>
+					<div
+						aria-hidden
+						className="absolute h-5/6 w-2/3 rounded-[50%] border border-border"
+					/>
+					<ContactFace
+						contact={{
+							name: myName || '?',
+							photo: myPhoto,
+							icon: myIcon,
+							presence: 'mine',
+							seed: me?.id,
+						}}
+						size={100}
+						showLabel={false}
+					/>
+				</div>
 				{editing ? (
 					<form
 						className="flex w-full gap-2"
@@ -136,7 +146,9 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 					</form>
 				) : (
 					<>
-						<div className="font-semibold text-lg">{myName}</div>
+						<div className="max-w-full wrap-anywhere font-semibold text-xl">
+							{myName}
+						</div>
 						<Button
 							size="xs"
 							variant="ghost"
@@ -167,32 +179,34 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 					{t('contacts.onlyContactsSee')}
 				</p>
 			</div>
-			<ContactList
-				label={t('contacts.myDevices')}
-				rows={[
-					...(me
-						? [
-								{
-									contact: {
-										name: myName,
-										photo: myPhoto,
-										icon: myIcon,
-										seed: me.id,
-										presence: 'mine',
-									} as const,
-									status: t('contacts.thisDevice'),
-									tone: 'success' as const,
-									trailing: <span />,
-								},
-							]
-						: []),
-					...mine.map((d) => ({
-						contact: toFace(d),
-						status: presenceLabel(d, t),
-						onClick: () => setOpenId(d.id),
-					})),
-				]}
-			/>
+			<div className="[&_ul]:mx-0 [&_ul]:divide-y [&_ul]:divide-border">
+				<ContactList
+					label={t('contacts.myDevices')}
+					rows={[
+						...(me
+							? [
+									{
+										contact: {
+											name: myName,
+											photo: myPhoto,
+											icon: myIcon,
+											seed: me.id,
+											presence: 'mine',
+										} as const,
+										status: t('contacts.thisDevice'),
+										tone: 'success' as const,
+										trailing: <span />,
+									},
+								]
+							: []),
+						...mine.map((d) => ({
+							contact: toFace(d),
+							status: presenceLabel(d, t),
+							onClick: () => setOpenId(d.id),
+						})),
+					]}
+				/>
+			</div>
 			{mine.length > 0 && (
 				<SettingsList
 					rows={[

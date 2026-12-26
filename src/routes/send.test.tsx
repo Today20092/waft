@@ -1002,6 +1002,19 @@ describe('the Sending screen', () => {
 			kind: 'person',
 			online: true,
 		}
+		it('keeps device and person selections independent across the two groups', async () => {
+			await openSend({
+				listContacts: async () => [sam_, desk],
+			} as unknown as Partial<WaftClient>)
+			const person = screen.getByRole('button', { name: /Sam/, pressed: true })
+			const device = screen.getByRole('button', { name: /Office PC/ })
+			expect(person.getAttribute('aria-pressed')).toBe('true')
+			expect(device.getAttribute('aria-pressed')).toBe('false')
+			fireEvent.click(device)
+			expect(device.getAttribute('aria-pressed')).toBe('true')
+			expect(person.getAttribute('aria-pressed')).toBe('true')
+		})
+
 		const beside = (state: object) =>
 			({
 				kind: 'outbox',

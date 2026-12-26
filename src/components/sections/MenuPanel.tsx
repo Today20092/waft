@@ -126,7 +126,7 @@ export function MenuPanel({
 			)}
 
 			{people.length > 0 ? (
-				<ul className="flex max-h-[22rem] flex-col overflow-y-auto px-1.5 py-1">
+				<ul className="flex max-h-[22rem] flex-col divide-y divide-border/70 overflow-y-auto px-1.5 py-1">
 					{people.map((person) => (
 						<PersonRow
 							key={person.devices[0]?.id}
@@ -205,7 +205,7 @@ function PersonRow({
 				aria-describedby={`panel-${to.id}`}
 				className={cn(
 					row,
-					'min-h-13 py-1.5 pr-11',
+					'min-h-12 py-1 pr-11',
 					target && 'bg-primary/14 ring-2 ring-primary ring-inset'
 				)}
 			>
@@ -216,7 +216,7 @@ function PersonRow({
 							...face,
 							presence: activity && to.online ? undefined : face.presence,
 						}}
-						size={40}
+						size={34}
 						showLabel={false}
 						progress={
 							activity?.kind === 'moving' || activity?.kind === 'asking'

@@ -2,6 +2,7 @@ import {
 	ClipboardTextIcon,
 	LinkBreakIcon,
 	LinkIcon,
+	LinkSimpleIcon,
 } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -13,9 +14,9 @@ import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { RelayHint } from '@/components/sections/RelayHint'
-import { SettingsList } from '@/components/sections/SettingsList'
 import { ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { TransferArt } from '@/components/sections/TransferArt'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -106,7 +107,7 @@ export function ReceivePage() {
 	const [stopOpen, setStopOpen] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 	const [webFolder, setWebFolder] = useState<string>()
-	const saveTo = useRef<HTMLDivElement>(null)
+	const saveTo = useRef<HTMLButtonElement>(null)
 	useEffect(() => {
 		if (IS_WEB) void saveFolderName().then(setWebFolder)
 	}, [])
@@ -300,11 +301,7 @@ export function ReceivePage() {
 						</p>
 					</section>
 				)}
-				{!IS_WEB && !welcome && (
-					<p className="text-muted-foreground text-sm">
-						{t('receiveScreen.arrive')}
-					</p>
-				)}
+
 				{IS_IOS && (
 					<StatusNotice tone="info" title={t('receiveScreen.iosTitle')}>
 						{t('receiveScreen.iosBody')}
@@ -312,17 +309,23 @@ export function ReceivePage() {
 				)}
 				{/* The iOS app always saves into its own folder in the Files app. */}
 				{((IS_TAURI && !IS_IOS) || (IS_WEB && CAN_PICK_FOLDER)) && (
-					<div ref={saveTo} className="flex flex-col gap-2">
-						<SettingsList
-							rows={[
-								{
-									kind: 'value',
-									label: t('receiveScreen.saveTo'),
-									value: folder,
-									onClick: () => void chooseFolder(),
-								},
-							]}
-						/>
+					<div className="flex flex-col items-center gap-2 rounded-3xl bg-muted/60 px-3.5 py-4.5 text-center">
+						{!welcome && <TransferArt direction="receive" />}
+						<p
+							id="receive-folder"
+							className="max-w-full font-bold tracking-tight [overflow-wrap:anywhere]"
+						>
+							{t('receiveScreen.saveTo')} <bdi>{folder}</bdi>
+						</p>
+						<Button
+							render={<button type="button" ref={saveTo} />}
+							variant="ghost"
+							aria-describedby="receive-folder"
+							className="font-semibold text-primary"
+							onClick={() => void chooseFolder()}
+						>
+							{t('receiveScreen.changeFolder')}
+						</Button>
 						{webFolder && (
 							<Button
 								size="lg"
@@ -332,7 +335,7 @@ export function ReceivePage() {
 									void forgetSaveFolder()
 									setWebFolder(undefined)
 									// This button is going away; keep focus on the choice.
-									saveTo.current?.querySelector('button')?.focus()
+									saveTo.current?.focus()
 								}}
 							>
 								{t('receiveScreen.useDownloads')}
@@ -350,11 +353,11 @@ export function ReceivePage() {
 						{t('receiveScreen.otherLink')}
 					</Button>
 				) : (
-					<section className="mt-2 flex flex-col gap-3">
+					<section className="grid grid-cols-1 gap-3.5 rounded-3xl bg-muted/60 px-4 py-4.5">
 						<h2 className="font-semibold">{t('receiveScreen.pasteTitle')}</h2>
 						<div className="flex gap-2">
 							<Input
-								className="rounded-full"
+								className="min-h-11 min-w-0 items-center rounded-full"
 								value={ticket}
 								onValueChange={(value) => setTicket(value)}
 								placeholder={t('receiveScreen.placeholder')}
@@ -370,7 +373,7 @@ export function ReceivePage() {
 							{!ticket && (
 								<Button
 									variant="outline"
-									className="shrink-0 rounded-full"
+									className="min-h-11 shrink-0 rounded-full"
 									onClick={async () => {
 										const text = await readClipboard()
 										if (text) setTicket(text.trim())
@@ -381,7 +384,7 @@ export function ReceivePage() {
 											})
 									}}
 								>
-									<ClipboardTextIcon />
+									<ClipboardTextIcon aria-hidden className="text-primary" />
 									{t('contacts.add.paste')}
 								</Button>
 							)}
@@ -400,9 +403,15 @@ export function ReceivePage() {
 				/>
 				{/* A browser can't take sends once its tab closes: the apps make these. */}
 				{!IS_WEB && (
-					// A rule and extra space: asking someone for files is a separate job from receiving.
-					<section className="mt-2 flex flex-col gap-3 border-border border-t pt-6">
-						<h2 className="font-semibold">{t('receiveScreen.askTitle')}</h2>
+					<section className="grid grid-cols-1 gap-3.5 rounded-3xl bg-muted/60 px-4 py-4.5">
+						<h2 className="flex items-center gap-2 font-semibold">
+							<LinkSimpleIcon
+								aria-hidden
+								weight="duotone"
+								className="size-5.5 text-primary"
+							/>
+							{t('receiveScreen.askTitle')}
+						</h2>
 						{asked ? (
 							<>
 								<ShareLink
@@ -424,10 +433,10 @@ export function ReceivePage() {
 						) : (
 							<>
 								<p className="text-muted-foreground text-sm">
-									{t('receiveScreen.askBody')}
+									{t('receiveScreen.askHint')}
 								</p>
 								<Button
-									ref={askButton}
+									render={<button type="button" ref={askButton} />}
 									size="lg"
 									variant="secondary"
 									className="rounded-full"
@@ -440,6 +449,11 @@ export function ReceivePage() {
 							</>
 						)}
 					</section>
+				)}
+				{!IS_WEB && !welcome && (
+					<p className="text-center text-muted-foreground text-sm">
+						{t('receiveScreen.arrive')}
+					</p>
 				)}
 				{notice}
 			</ScreenShell>

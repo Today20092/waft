@@ -82,12 +82,13 @@ import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
 import { panelPeople } from '@/lib/panel'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { outboxRoute } from '@/lib/send-lifecycle'
-import { ContactDetailPage } from '@/routes/contacts'
+import { ContactDetailPage, ContactsPage } from '@/routes/contacts'
 import { DevicesPage } from '@/routes/devices'
 import { HistoryPage } from '@/routes/history'
 import { HoldingPage } from '@/routes/holding'
 import { MePage } from '@/routes/me'
 import { ReceivePage } from '@/routes/receive'
+import { SendPage } from '@/routes/send'
 import { SettingsPage } from '@/routes/settings'
 
 export interface State {
@@ -147,22 +148,34 @@ const sarasLaptop = {
 	deviceKind: 'computer' as const,
 	holds: true,
 }
+const face = (slug: string) => animals.find((animal) => animal.id === slug)?.url
 const sampleDevices: CoreContact[] = [
-	device('Pixel 8', { kind: 'myDevice' }),
+	device('Pixel 8', { photo: face('fox'), kind: 'myDevice' }),
 	device('Office PC', {
+		photo: face('bear'),
 		kind: 'myDevice',
 		deviceKind: 'computer',
 		route: 'relay',
 	}),
 	device('iPad', {
+		photo: face('octopus'),
 		kind: 'myDevice',
 		deviceKind: 'tablet',
 		online: false,
 		route: null,
 	}),
-	device('Sara', { devices: [sarasLaptop], others: [sarasLaptop] }),
-	device('Omar', { route: 'relay' }),
-	device('Mum', { online: false, route: null, deviceKind: 'tablet' }),
+	device('Sara', {
+		photo: face('red-panda'),
+		devices: [sarasLaptop],
+		others: [sarasLaptop],
+	}),
+	device('Omar', { photo: face('tiger'), route: 'relay' }),
+	device('Mum', {
+		photo: face('rabbit'),
+		online: false,
+		route: null,
+		deviceKind: 'tablet',
+	}),
 ]
 /** My iPad, seen two days ago, still on an older Waft (#446). */
 const olderIpad = device('iPad', {
@@ -322,12 +335,12 @@ const receivedScreen = (savedTo: string | null) => (
 		</TransfersProvider>
 	</CoreProvider>
 )
-const receivingClient = (transfer: TransferStatus) =>
+const receivingClient = (transfer?: TransferStatus) =>
 	({
 		onEvent: () => () => {},
 		onExternalItems: () => () => {},
 		takeExternalItems: async () => [],
-		listTransfers: async () => [transfer],
+		listTransfers: async () => (transfer ? [transfer] : []),
 		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		listHistory: async () => [],
 		listContacts: async () => [],
@@ -654,12 +667,12 @@ const idleHoldingClient = {
 		holdForMyDevices: false,
 		holdForContacts: false,
 		holdTurnedOnBy: null,
+		holdKeepDays: 7,
 		holdLimitBytes: 10 * GB,
 	}),
 } as unknown as WaftClient
 
 /** Each of my devices with its own face (#567). */
-const face = (slug: string) => animals.find((animal) => animal.id === slug)?.url
 const facePhone = device('Pixel 8', {
 	kind: 'myDevice',
 	photo: face('fox'),
@@ -679,17 +692,32 @@ const faceDevices = [
 ]
 const faceClient = (sameFace: boolean) =>
 	({
-		...holdingClient,
+		...idleHoldingClient,
 		listContacts: async () => faceDevices,
 		listDropFolders: async () => [],
 		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		getSettings: async () => ({
+			...(await idleHoldingClient.getSettings()),
 			photo: face('owl'),
 			face: null,
 			sameFace,
 		}),
 	}) as unknown as WaftClient
 
+const homeScreen = (screen: ReactNode) => (
+	<CoreProvider
+		client={withActivity({
+			...settingsClient,
+			...receivingClient(),
+			listContacts: async () => sampleDevices,
+			listDropFolders: async () => [],
+		})}
+	>
+		<TransfersProvider>
+			<SenderProvider>{screen}</SenderProvider>
+		</TransfersProvider>
+	</CoreProvider>
+)
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
 	name: 'Ayoub',
@@ -1263,6 +1291,11 @@ export const flows: Flow[] = [
 			'Phone backgrounding mid-send.',
 		],
 		states: [
+			{
+				id: 'home',
+				label: 'Choose files and recipients',
+				screen: homeScreen(<SendPage />),
+			},
 			{ id: 'idle', label: 'Idle', screen: sendIdle },
 			{
 				id: 'picked',
@@ -2384,6 +2417,11 @@ export const flows: Flow[] = [
 		],
 		states: [
 			{
+				id: 'home',
+				label: 'Save folder and requests',
+				screen: homeScreen(<ReceivePage />),
+			},
+			{
 				id: 'receiving',
 				label: 'Receiving a link',
 				screen: runningScreen(linkReceive(), <ReceivePage />),
@@ -2798,6 +2836,22 @@ export const flows: Flow[] = [
 		counts: { today: 'Settings → Devices.', proposed: 'Contacts tab = 1 tap.' },
 		gaps: ['Is silent removal fair to the other person?'],
 		states: [
+			{
+				id: 'own-devices',
+				label: 'Only my devices are paired',
+				screen: (
+					<CoreProvider client={withActivity(faceClient(false))}>
+						<ContactsPage onOpenMe={() => {}} onOpenMap={() => {}} />
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'home',
+				label: 'People and My devices',
+				screen: homeScreen(
+					<ContactsPage onSend={() => {}} onOpenMap={() => {}} />
+				),
+			},
 			{
 				id: 'list',
 				label: 'List',
@@ -3866,6 +3920,15 @@ export const flows: Flow[] = [
 							/>
 						</section>
 					</ScreenShell>
+				),
+			},
+			{
+				id: 'empty-holder',
+				label: 'Nothing held',
+				screen: (
+					<CoreProvider client={withActivity(idleHoldingClient)}>
+						<HoldingPage />
+					</CoreProvider>
 				),
 			},
 			{

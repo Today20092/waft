@@ -1,6 +1,8 @@
+import { cn } from '@/lib/utils'
 import { AddFace, type Contact, ContactFace } from './ContactFace'
 
-/** Who to send to: tap faces to pick one or more. Scrolls sideways, ends with an add tile. */
+const tile =
+	'grid h-full min-h-30.5 w-full place-items-center rounded-[1.25rem] bg-muted/60 py-2.5 outline-none transition-[scale] duration-500 ease-spring hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-primary/15 aria-pressed:ring-2 aria-pressed:ring-primary aria-pressed:ring-inset motion-safe:active:scale-95 motion-safe:active:duration-100 motion-safe:active:ease-out'
 export function FaceRow({
 	label,
 	contacts,
@@ -18,8 +20,13 @@ export function FaceRow({
 }) {
 	return (
 		<section className="flex flex-col gap-3">
-			{label && <h2 className="font-semibold text-sm">{label}</h2>}
-			<ul className="-mx-4 flex gap-4 overflow-x-auto px-4 pb-1 @3xl:mx-0 @3xl:flex-wrap @3xl:px-0">
+			{label && <h2 className="font-bold tracking-tight">{label}</h2>}
+			<ul
+				className={cn(
+					'grid grid-cols-3 gap-2',
+					contacts.length + (add ? 1 : 0) >= 4 && '@min-[22rem]:grid-cols-4'
+				)}
+			>
 				{contacts.map((c, i) => {
 					const key = c.id ?? c.name + (c.device ?? '')
 					const isSelected = selected.includes(key)
@@ -29,20 +36,32 @@ export function FaceRow({
 								type="button"
 								aria-pressed={isSelected}
 								onClick={() => onSelect?.(i)}
-								className="rounded-full outline-none transition-[scale] duration-500 ease-spring focus-visible:ring-2 focus-visible:ring-ring motion-safe:active:scale-95 motion-safe:active:duration-100 motion-safe:active:ease-out"
+								className={tile}
 							>
-								<ContactFace contact={c} selected={isSelected} />
+								<span className="flex w-full min-w-0 flex-col items-center gap-1.5">
+									<ContactFace
+										contact={c}
+										selected={isSelected}
+										showLabel={false}
+									/>
+									<span className="w-full px-1 leading-tight">
+										<span className="block truncate font-semibold text-sm">
+											{c.name}
+										</span>
+										{c.device && (
+											<span className="block truncate text-muted-foreground text-xs">
+												{c.device}
+											</span>
+										)}
+									</span>
+								</span>
 							</button>
 						</li>
 					)
 				})}
 				{add && (
 					<li>
-						<button
-							type="button"
-							onClick={onAdd}
-							className="rounded-full transition-[scale] duration-500 ease-spring motion-safe:active:scale-95 motion-safe:active:duration-100 motion-safe:active:ease-out"
-						>
+						<button type="button" onClick={onAdd} className={tile}>
 							<AddFace label={add} />
 						</button>
 					</li>

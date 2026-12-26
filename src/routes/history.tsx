@@ -183,7 +183,7 @@ function Section({
 }) {
 	const id = useId()
 	return (
-		<section aria-labelledby={id} className="flex flex-col gap-3">
+		<section aria-labelledby={id} className="flex flex-col gap-2">
 			<h2
 				id={id}
 				ref={headingRef}
@@ -677,7 +677,7 @@ export function HistoryPage() {
 					{t('history.empty.description')}
 				</StatusNotice>
 			) : (
-				<div className="flex flex-col gap-8">
+				<div className="flex flex-col gap-5">
 					<Section
 						title={t('history.inProgress')}
 						empty={

@@ -1,4 +1,4 @@
-import { MapTrifoldIcon } from '@phosphor-icons/react'
+import { MapTrifoldIcon, PlusIcon } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import type { NavKey } from '@/components/layouts/AppNav'
@@ -6,6 +6,7 @@ import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
+import { ContactGrid } from '@/components/sections/ContactGrid'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
 import { DeviceFace } from '@/components/sections/DeviceFace'
 import {
@@ -63,7 +64,7 @@ function sortContacts(contacts: Contact[]): Contact[] {
 		)
 }
 
-/** People (ADR 0014): my devices first, then contacts; the Devices map opens from the header. */
+/** People and My devices share the profile and map. */
 export function ContactsPage({
 	onOpenMe,
 	onOpenMap,
@@ -83,6 +84,8 @@ export function ContactsPage({
 	// Back (Android's swipe) leaves a contact's page for the list, like its back arrow.
 	const closeDetail = useRef({ close: () => setOpenId(null) })
 	const [adding, setAdding] = useState<null | 'contact' | 'device'>(null)
+	const [devicesTab, setDevices] = useState<boolean>()
+	const [selected, setSelected] = useState<string>()
 	// The menu bar panel's "Add a device or person" opens the sheet at once.
 	const { state } = useLocation()
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once per link; going back makes a new `state` of the same one
@@ -92,7 +95,19 @@ export function ContactsPage({
 
 	const sorted = sortContacts(contacts ?? [])
 	const mine = sorted.filter((d) => d.kind === 'myDevice')
-	const people = sorted.filter((d) => d.kind !== 'myDevice')
+	const requests = sorted.filter(
+		(d) => d.kind !== 'myDevice' && d.myDeviceRequest === 'received'
+	)
+	const people = sorted.filter(
+		(d) => d.kind !== 'myDevice' && d.myDeviceRequest !== 'received'
+	)
+	const devices =
+		devicesTab ??
+		(mine.length > 0 && people.length === 0 && requests.length === 0)
+	const person =
+		selected === undefined ? people[0] : people.find((d) => d.id === selected)
+	// A presence update can reorder the grid. Keep Send aimed at the same person.
+	if (person && person.id !== selected) setSelected(person.id)
 	const blocked = (contacts ?? []).filter((d) => d.blocked)
 	const open = contacts?.find((d) => d.id === openId)
 	useExternalLinkTarget(!open && !!contacts)
@@ -195,7 +210,7 @@ export function ContactsPage({
 			<button
 				type="button"
 				onClick={onOpenMe}
-				className="-mx-2 flex items-center gap-3 rounded-2xl p-2 text-left hover:bg-muted/60"
+				className="flex items-center gap-3 rounded-3xl bg-muted/60 p-4 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
 			>
 				<ContactFace
 					contact={{
@@ -208,43 +223,89 @@ export function ContactsPage({
 					size={52}
 					showLabel={false}
 				/>
-				<span className="flex-1">
-					<span className="block font-semibold">{myName}</span>
+				<span className="min-w-0 flex-1">
+					<span className="block truncate font-semibold">{myName}</span>
 					<span className="block text-muted-foreground text-xs">
 						{t('contacts.myProfile', { count: mine.length + 1 })}
 					</span>
 				</span>
 			</button>
-			<ContactList
-				label={t('contacts.myDevices')}
-				action={
-					<Button
-						size="xs"
-						variant="ghost"
-						className="rounded-full"
-						onClick={() => setAdding('device')}
+			<fieldset className="grid min-w-0 grid-cols-2 gap-1 rounded-2xl bg-muted/60 p-1.5">
+				<legend className="sr-only">{t('contacts.title')}</legend>
+				{[false, true].map((showDevices) => (
+					<button
+						key={String(showDevices)}
+						type="button"
+						aria-pressed={showDevices === devices}
+						onClick={() => setDevices(showDevices)}
+						className="min-h-11 rounded-xl font-semibold text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary/10 aria-pressed:inset-ring-2 aria-pressed:inset-ring-primary"
 					>
-						{t('contacts.addShort')}
-					</Button>
-				}
-				empty={t('contacts.myDevicesEmpty')}
-				rows={mine.map((d) => row(d))}
-			/>
-			<HoldSends offer />
-			<ContactList
-				label={t('contacts.people')}
-				action={
-					<Button
-						size="xs"
-						variant="ghost"
-						className="rounded-full"
-						onClick={() => setAdding('contact')}
-					>
-						{t('contacts.addShort')}
-					</Button>
-				}
-				rows={people.map((d) => row(d))}
-			/>
+						{t(showDevices ? 'contacts.myDevices' : 'contacts.title')}
+					</button>
+				))}
+			</fieldset>
+			{requests.length > 0 && <ContactList rows={requests.map(row)} />}
+			{devices ? (
+				<>
+					<ContactList
+						label={t('contacts.myDevices')}
+						action={
+							<Button variant="ghost" onClick={() => setAdding('device')}>
+								<PlusIcon aria-hidden />
+								{t('contacts.addDeviceShort')}
+							</Button>
+						}
+						empty={t('contacts.myDevicesEmpty')}
+						rows={mine.map(row)}
+					/>
+					<HoldSends offer />
+				</>
+			) : (
+				<>
+					<div className="flex flex-wrap items-center justify-between">
+						<h2 className="font-bold">{t('contacts.people')}</h2>
+						<Button variant="ghost" onClick={() => setAdding('contact')}>
+							<PlusIcon aria-hidden />
+							{t('contacts.addPerson')}
+						</Button>
+					</div>
+					{people.length > 0 && (
+						<ContactGrid
+							contacts={people}
+							selected={selected}
+							onSelect={setSelected}
+						/>
+					)}
+					{person && (
+						<section
+							aria-label={person.name}
+							className="grid min-w-0 grid-cols-1 gap-2 rounded-3xl bg-muted/60 px-4 py-3.5"
+						>
+							<ContactList
+								rows={[
+									{
+										...row(person),
+										status:
+											presenceLabel(person, t) ||
+											t(person.online ? 'contacts.online' : 'contacts.offline'),
+									},
+								]}
+							/>
+							{onSend && (
+								<Button
+									size="lg"
+									className="min-h-12 min-w-0"
+									onClick={() => onSend(person.id)}
+								>
+									<span className="truncate">
+										{t('contacts.sendTo', { name: person.name })}
+									</span>
+								</Button>
+							)}
+						</section>
+					)}
+				</>
+			)}
 			{blocked.length > 0 && (
 				<ContactList
 					label={t('contacts.blocked')}

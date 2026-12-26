@@ -1,7 +1,18 @@
-import { ArrowRightIcon } from '@phosphor-icons/react'
-import { useEffect, useId, useState } from 'react'
+import {
+	ArrowRightIcon,
+	CaretRightIcon,
+	ClockIcon,
+	DevicesIcon,
+	HardDrivesIcon,
+	type Icon,
+	LightningIcon,
+	LockKeyIcon,
+	TrashIcon,
+	UsersThreeIcon,
+} from '@phosphor-icons/react'
+import { useId, useState } from 'react'
+import { ProgressCircle } from '@/components/charts/progress-circle'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -12,12 +23,18 @@ import {
 	useClient,
 	useContacts,
 	useHolding,
+	useMyDevice,
 } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
 import { HOLD_SENDS, markAnswered } from '@/lib/answered'
-import { formatFileSize } from '@/lib/format'
+import { deviceKind, formatFileSize, toFace } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { ConfirmSheet } from './ConfirmSheet'
+import { type Contact, ContactFace } from './ContactFace'
+import { HoldingLimits } from './HoldingLimits'
+import { SendRoute } from './SendRoute'
 import { StatusNotice } from './StatusNotice'
+import { FolderArt } from './settings/SettingsArt'
 
 const GB = 2 ** 30
 
@@ -100,144 +117,164 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 					{t('holding.folderMissingBody')}
 				</StatusNotice>
 			)}
-			<figure className="m-0 rounded-3xl bg-muted/60 px-4 py-3.5">
-				{picture ? (
-					<ol className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-sm">
-						{picture.map((key, i) => (
-							<li key={key} className="flex items-center gap-2">
-								{i > 0 && (
-									<ArrowRightIcon
-										aria-hidden
-										className="size-4 text-muted-foreground"
+
+			<div className="@container">
+				<div className="grid gap-5 @3xl:grid-cols-[minmax(0,1fr)_22rem] items-start">
+					<section className="min-w-0">
+						{holding.items.length ? (
+							<HeldList items={holding.items} showRoute />
+						) : (
+							<>
+								<figure className="m-0 rounded-3xl bg-muted/60 px-4 py-3.5">
+									{picture ? (
+										<ol className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-sm">
+											{picture.map((key, i) => (
+												<li key={key} className="flex items-center gap-2">
+													{i > 0 && (
+														<ArrowRightIcon
+															aria-hidden
+															className="size-4 text-muted-foreground"
+														/>
+													)}
+													{t(key)}
+												</li>
+											))}
+										</ol>
+									) : (
+										<p className="m-0 text-muted-foreground text-sm">
+											{t('holding.pictureOff')}
+										</p>
+									)}
+								</figure>
+								<p className="mt-4 px-1 text-muted-foreground text-sm">
+									{t('holding.empty')}
+								</p>
+							</>
+						)}
+					</section>
+					<aside className="grid min-w-0 gap-4">
+						<section className="rounded-3xl bg-muted/60 px-5 pt-4 pb-2">
+							<h2 className="mb-2 font-extrabold tracking-tight">
+								{t('holding.who')}
+							</h2>
+							<div className="divide-y divide-border/70">
+								<SwitchCard
+									icon={DevicesIcon}
+									label={t('holding.myDevices')}
+									on={settings.holdForMyDevices}
+									onChange={(on) => {
+										// Chosen here: the offer to turn it on has its answer.
+										markAnswered(HOLD_SENDS)
+										patch({ holdForMyDevices: on })
+									}}
+								/>
+								<SwitchCard
+									icon={UsersThreeIcon}
+									label={t('holding.contacts')}
+									hint={t('holding.contactsHint')}
+									on={settings.holdForContacts}
+									onChange={(on) => patch({ holdForContacts: on })}
+								/>
+
+								{settings.holdForMyDevices && (
+									<SwitchCard
+										icon={LightningIcon}
+										label={t('holding.rightAway')}
+										hint={t('holding.rightAwayHint')}
+										on={settings.holdRightAway}
+										onChange={(on) => patch({ holdRightAway: on })}
 									/>
 								)}
-								{t(key)}
-							</li>
-						))}
-					</ol>
-				) : (
-					<p className="m-0 text-muted-foreground text-sm">
-						{t('holding.pictureOff')}
-					</p>
-				)}
-			</figure>
-
-			{settings.holdTurnedOnBy && (
-				<p className="m-0 px-1 text-muted-foreground text-xs">
-					{t('holding.turnedOnBy', { name: settings.holdTurnedOnBy })}
-				</p>
-			)}
-			<div className="grid gap-3 sm:grid-cols-2">
-				<SwitchCard
-					label={t('holding.myDevices')}
-					hint={t('holding.myDevicesHint')}
-					on={settings.holdForMyDevices}
-					onChange={(on) => {
-						// Chosen here: the offer to turn it on has its answer.
-						markAnswered(HOLD_SENDS)
-						patch({ holdForMyDevices: on })
-					}}
-				/>
-				<SwitchCard
-					label={t('holding.contacts')}
-					hint={t('holding.contactsHint')}
-					on={settings.holdForContacts}
-					onChange={(on) => patch({ holdForContacts: on })}
-				/>
-			</div>
-			{settings.holdForMyDevices && (
-				<SwitchCard
-					label={t('holding.rightAway')}
-					hint={t('holding.rightAwayHint')}
-					on={settings.holdRightAway}
-					onChange={(on) => patch({ holdRightAway: on })}
-				/>
-			)}
-			<p className="m-0 px-1 text-muted-foreground text-xs">
-				{t('holding.strangers')}
-			</p>
-
-			<div className="flex flex-col divide-y divide-border/60 rounded-3xl bg-muted/60">
-				<NumberRow
-					label={t('holding.limit')}
-					hint={
-						freeGb === undefined
-							? t('holding.limitHintUnknown')
-							: freeGb < 1
-								? t('holding.limitHintFull')
-								: t('holding.limitHint', { max: freeGb })
-					}
-					unit="GB"
-					value={toGb(settings.holdLimitBytes)}
-					min={1}
-					max={maxGb}
-					onCommit={(gb) => patch({ holdLimitBytes: gb * GB })}
-				/>
-				<NumberRow
-					label={t('holding.keepFor')}
-					hint={t('holding.keepForHint')}
-					unit={t('holding.days')}
-					value={settings.holdKeepDays}
-					min={1}
-					max={30}
-					onCommit={(days) => patch({ holdKeepDays: days })}
-				/>
-				<div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-					<span className="min-w-0">
-						<span className="block text-sm">{t('holding.folder')}</span>
-						<span className="block break-all text-muted-foreground text-xs">
-							{folder}
-						</span>
-					</span>
-					<span className="flex gap-2">
-						{settings.heldDir && (
-							<Button
-								size="sm"
-								variant="ghost"
-								className="rounded-full"
+							</div>
+						</section>
+						<section className="rounded-3xl bg-muted/60 p-4">
+							<div className="mb-4 flex items-center gap-4">
+								<ProgressCircle
+									aria-label={t('holding.limit')}
+									value={holding.usedBytes}
+									max={settings.holdLimitBytes}
+									color="var(--brand-mint)"
+									size={60}
+								>
+									<HardDrivesIcon
+										className="size-7 text-primary"
+										weight="duotone"
+									/>
+								</ProgressCircle>
+								<div>
+									<h2 className="font-extrabold tracking-tight">
+										{t('holding.storage')}
+									</h2>
+									<p className="text-sm text-muted-foreground tabular-nums">
+										{t('holding.usage', {
+											used: formatFileSize(holding.usedBytes),
+											limit: toGb(settings.holdLimitBytes),
+										})}
+									</p>
+									{holding.usedBytes >= settings.holdLimitBytes && (
+										<p className="text-warning-foreground text-sm">
+											{t('holding.full')}
+										</p>
+									)}
+								</div>
+							</div>
+							<HoldingLimits
+								limit={toGb(settings.holdLimitBytes)}
+								days={settings.holdKeepDays}
+								max={maxGb}
+								hint={
+									freeGb === undefined
+										? t('holding.limitHintUnknown')
+										: freeGb < 1
+											? t('holding.limitHintFull')
+											: t('holding.limitHint', { max: freeGb })
+								}
+								onLimit={(n) => patch({ holdLimitBytes: n * GB })}
+								onDays={(n) => patch({ holdKeepDays: n })}
+							/>
+							<button
+								type="button"
 								disabled={moving}
-								onClick={() => setMoveTo(null)}
+								onClick={() => void chooseFolder()}
+								className="mt-2.5 flex w-full items-center gap-2 rounded-2xl bg-background p-3 text-start hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-ring"
 							>
-								{t('holding.folderReset')}
-							</Button>
-						)}
-						<Button
-							size="sm"
-							variant="outline"
-							className="rounded-full"
-							disabled={moving}
-							onClick={() => void chooseFolder()}
-						>
-							{moving ? t('holding.folderMoving') : t('holding.folderChange')}
-						</Button>
-					</span>
-				</div>
-				<div className="px-4 py-3.5">
-					<p className="m-0 text-sm">
-						{t('holding.usage', {
-							used: formatFileSize(holding.usedBytes),
-							limit: toGb(settings.holdLimitBytes),
-						})}
-					</p>
-					<progress
-						className="mt-2 h-1.5 w-full appearance-none overflow-hidden rounded-full bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
-						value={holding.usedBytes}
-						max={settings.holdLimitBytes}
-						aria-label={t('holding.limit')}
-					/>
+								<span className="w-14 shrink-0 [&>svg]:m-0">
+									<FolderArt />
+								</span>
+								<span className="min-w-0 grow">
+									<span className="block font-medium text-muted-foreground text-xs">
+										{t('holding.folder')}
+									</span>
+									<strong className="block wrap-anywhere text-sm">
+										{moving ? t('holding.folderMoving') : folder}
+									</strong>
+									<span className="sr-only">{t('holding.folderChange')}</span>
+								</span>
+								<CaretRightIcon
+									aria-hidden
+									className="shrink-0 text-muted-foreground"
+								/>
+							</button>
+							{settings.heldDir && (
+								<Button
+									className="mt-2 w-full"
+									variant="ghost"
+									disabled={moving}
+									onClick={() => setMoveTo(null)}
+								>
+									{t('holding.folderReset')}
+								</Button>
+							)}
+						</section>
+						<p className="text-center text-xs text-muted-foreground wrap-anywhere">
+							<LockKeyIcon aria-hidden className="inline me-1 size-4" />
+							{t('holding.needsOpen')}{' '}
+							{settings.holdTurnedOnBy &&
+								t('holding.turnedOnBy', { name: settings.holdTurnedOnBy })}
+						</p>
+					</aside>
 				</div>
 			</div>
-
-			<section className="flex flex-col gap-2">
-				<h3 className="m-0 px-1 font-medium text-sm">{t('holding.held')}</h3>
-				{holding.items.length === 0 ? (
-					<p className="m-0 px-1 text-muted-foreground text-sm">
-						{t('holding.empty')}
-					</p>
-				) : (
-					<HeldList items={holding.items} />
-				)}
-			</section>
 			<ConfirmSheet
 				open={moveTo !== undefined}
 				onOpenChange={(open) => !open && setMoveTo(undefined)}
@@ -283,136 +320,232 @@ export function holdingSummary(
 }
 
 /** What this desktop holds: who, size and expiry, each droppable. */
-export function HeldList({ items }: { items: Holding['items'] }) {
+export function HeldList({
+	items,
+	showRoute = false,
+}: {
+	items: Holding['items']
+	showRoute?: boolean
+}) {
 	const { t } = useTranslation()
 	const client = useClient()
 	const fail = useFail()
 	const { data: contacts } = useContacts()
-	// A contact's device I'm not paired with is named in the devices they shared.
+	const [selection, select] = useState<string>()
+	const key = (h: Holding['items'][number]) => `${h.id}-${h.forDevice}`
+	const current = items.find((h) => key(h) === selection) ?? items[0]
+	// A contact's devices can have names and kinds even if we haven't paired with them.
+	const shared = contacts?.flatMap((c) => c.devices ?? [])
+	const sharedDevice = (id: string) => shared?.find((d) => d.id === id)
 	const name = (id: string) =>
-		(
-			contacts?.find((c) => c.id === id) ??
-			contacts?.flatMap((c) => c.devices ?? []).find((d) => d.id === id)
-		)?.name ?? t('holding.unknownDevice')
+		contacts?.find((c) => c.id === id)?.name ??
+		sharedDevice(id)?.name ??
+		t('holding.unknownDevice')
 	// The core announces the drop as a held change, so the list follows by itself.
 	const drop = (id: string, forDevice: string) =>
 		void client.dropHeld(id, forDevice).catch(fail)
+	const face = (id: string): Contact => {
+		const c = contacts?.find((contact) => contact.id === id)
+		return c
+			? { ...toFace(c), presence: undefined }
+			: {
+					name: name(id),
+					seed: id,
+					icon: deviceKind(sharedDevice(id)?.deviceKind),
+				}
+	}
 	return (
-		<ul className="m-0 flex list-none flex-col divide-y divide-border/60 rounded-3xl bg-muted/60 p-0">
-			{items.map((h) => {
-				const who = { from: name(h.fromDevice), to: name(h.forDevice) }
-				return (
-					<li
-						key={`${h.id}-${h.forDevice}`}
-						className="flex items-center justify-between gap-3 px-4 py-3"
-					>
-						<span className="min-w-0">
-							<span className="block truncate text-sm">
-								{t('holding.entry', who)}
-							</span>
-							<span className="block text-muted-foreground text-xs">
-								{t('holding.expires', {
-									size: formatFileSize(h.size),
-									date: new Date(h.expiresAtMs).toLocaleDateString(),
-								})}
-							</span>
-							{h.copies[0] && (
-								<span className="block text-muted-foreground text-xs">
-									{t('holding.copy', { holder: name(h.copies[0]) })}
+		<>
+			{showRoute && current && (
+				<>
+					<HeldRoute
+						from={face(current.fromDevice)}
+						to={face(current.forDevice)}
+						size={current.size}
+					/>
+					<h2 className="mt-5 mb-3 px-1 font-bold">
+						{t('holding.queue')}{' '}
+						<span className="ms-1 rounded-full bg-muted px-2 py-1 text-primary text-sm tabular-nums">
+							{items.length}
+						</span>
+					</h2>
+				</>
+			)}
+			<ul
+				className={cn(
+					'm-0 flex list-none flex-col p-0',
+					showRoute
+						? 'gap-2'
+						: 'divide-y divide-border/60 rounded-3xl bg-muted/60'
+				)}
+			>
+				{items.map((h) => {
+					const who = { from: name(h.fromDevice), to: name(h.forDevice) }
+					return (
+						<li
+							key={`${h.id}-${h.forDevice}`}
+							className={cn(
+								'flex items-center justify-between',
+								showRoute ? 'rounded-3xl bg-muted/60 pe-2' : 'gap-3 px-4 py-3',
+								showRoute &&
+									current === h &&
+									'ring-2 ring-inset ring-primary bg-primary/10'
+							)}
+						>
+							{showRoute ? (
+								<button
+									type="button"
+									aria-pressed={current === h}
+									onClick={() => select(key(h))}
+									className="flex min-w-0 grow items-center gap-3 rounded-3xl p-3.5 text-start hover:bg-primary/5"
+								>
+									<ContactFace
+										contact={face(h.fromDevice)}
+										size={38}
+										showLabel={false}
+									/>
+									<span className="min-w-0 grow">
+										<strong className="block wrap-anywhere text-sm">
+											{who.from} → {who.to}
+										</strong>
+										<span className="block text-muted-foreground text-xs wrap-anywhere">
+											{t('holding.expiry', {
+												date: new Date(h.expiresAtMs).toLocaleDateString(
+													undefined,
+													{ month: 'short', day: 'numeric' }
+												),
+											})}
+											{h.copies[0] &&
+												` · ${t('holding.copy', { holder: name(h.copies[0]) })}`}
+										</span>
+									</span>
+									<strong className="text-sm tabular-nums">
+										{formatFileSize(h.size)}
+									</strong>
+								</button>
+							) : (
+								<span className="min-w-0">
+									<span className="block truncate text-sm">
+										{t('holding.entry', who)}
+									</span>
+									<span className="block text-muted-foreground text-xs">
+										{t('holding.expires', {
+											size: formatFileSize(h.size),
+											date: new Date(h.expiresAtMs).toLocaleDateString(),
+										})}
+									</span>
+									{h.copies[0] && (
+										<span className="block text-muted-foreground text-xs">
+											{t('holding.copy', { holder: name(h.copies[0]) })}
+										</span>
+									)}
 								</span>
 							)}
-						</span>
-						<Button
-							size="sm"
-							variant="outline"
-							className="rounded-full"
-							aria-label={t('holding.dropLabel', who)}
-							onClick={() => drop(h.id, h.forDevice)}
-						>
-							{t('holding.drop')}
-						</Button>
-					</li>
-				)
-			})}
-		</ul>
+							<Button
+								size={showRoute ? 'icon' : 'sm'}
+								variant={showRoute ? 'ghost' : 'outline'}
+								className="rounded-full"
+								aria-label={t('holding.dropLabel', who)}
+								onClick={() => drop(h.id, h.forDevice)}
+							>
+								{showRoute ? <TrashIcon /> : t('holding.drop')}
+							</Button>
+						</li>
+					)
+				})}
+			</ul>
+		</>
 	)
 }
 
 function SwitchCard({
+	icon: Icon,
 	label,
 	hint,
 	on,
 	onChange,
 }: {
 	label: string
-	hint: string
+	icon: Icon
+	hint?: string
 	on: boolean
 	onChange: (on: boolean) => void
 }) {
 	const id = useId()
 	return (
-		<label
-			htmlFor={id}
-			className="flex cursor-pointer items-start justify-between gap-4 rounded-3xl border border-border/60 bg-muted/60 p-4 has-data-checked:border-primary"
-		>
-			<span className="min-w-0">
-				<span className="block font-medium">{label}</span>
-				<span className="block text-muted-foreground text-sm">{hint}</span>
+		<label htmlFor={id} className="flex cursor-pointer items-center gap-3 py-4">
+			<Icon
+				aria-hidden
+				className="size-6 shrink-0 text-primary"
+				weight="duotone"
+			/>
+			<span className="min-w-0 grow">
+				<span className="block font-semibold text-sm">{label}</span>
+				{hint && (
+					<span className="block text-muted-foreground text-xs">{hint}</span>
+				)}
 			</span>
 			<Switch id={id} checked={on} onCheckedChange={onChange} />
 		</label>
 	)
 }
 
-/** A number saved on blur or Enter; an out-of-range value snaps back. */
-function NumberRow({
-	label,
-	hint,
-	unit,
-	value,
-	min,
-	max,
-	onCommit,
+function HeldRoute({
+	from,
+	to,
+	size,
 }: {
-	label: string
-	hint: string
-	unit: string
-	value: number
-	min: number
-	max: number
-	onCommit: (value: number) => void
+	from: Contact
+	to: Contact
+	size: number
 }) {
-	const id = useId()
-	const [draft, setDraft] = useState(String(value))
-	useEffect(() => setDraft(String(value)), [value])
-	const commit = () => {
-		const n = Number(draft)
-		if (Number.isInteger(n) && n >= min && n <= max) {
-			if (n !== value) onCommit(n)
-		} else setDraft(String(value))
-	}
+	const { t } = useTranslation()
+	const me = useMyDevice()
+	const here = me?.name ?? t('holding.here')
 	return (
-		<div className="flex items-center justify-between gap-3 px-4 py-3.5">
-			<label htmlFor={id} className="min-w-0">
-				<span className="block font-medium text-sm">{label}</span>
-				<span className="block text-muted-foreground text-xs">{hint}</span>
-			</label>
-			<span className="flex shrink-0 items-center gap-2 text-sm">
-				<Input
-					id={id}
-					type="number"
-					inputMode="numeric"
-					min={min}
-					max={max}
-					step={1}
-					value={draft}
-					onChange={(e) => setDraft(e.currentTarget.value)}
-					onBlur={commit}
-					onKeyDown={(e) => e.key === 'Enter' && commit()}
-					className="w-20 rounded-xl"
+		<div className="rounded-3xl bg-muted/60 p-5" aria-live="polite">
+			<div className="mb-6 flex items-center gap-2">
+				<ClockIcon
+					aria-hidden
+					className="size-5 shrink-0 text-warning-foreground"
+					weight="duotone"
 				/>
-				{unit}
-			</span>
+				<h2 className="grow font-extrabold wrap-anywhere">
+					{t('holding.waiting', { name: to.name })}
+				</h2>
+				<strong className="text-muted-foreground text-sm tabular-nums">
+					{formatFileSize(size)}
+				</strong>
+			</div>
+			<SendRoute
+				holderView
+				stops={[
+					{
+						key: 'from',
+						at: 'passed',
+						face: from,
+						name: from.name,
+						note: t('holding.sent'),
+					},
+					{
+						key: 'holder',
+						at: 'now',
+
+						name: here,
+						note: t('holding.held'),
+					},
+					{
+						key: 'to',
+						at: 'ahead',
+						face: to,
+						name: to.name,
+						note: t('holding.next'),
+					},
+				]}
+			/>
+			<p className="mt-4 border-t border-border/60 pt-4 text-center text-muted-foreground text-sm wrap-anywhere">
+				{t('holding.delivery', { name: to.name })}
+			</p>
 		</div>
 	)
 }
