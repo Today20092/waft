@@ -943,7 +943,12 @@ pub fn ask_permission(
     call("askPermission", PermissionArgs { permission }).map(bluetooth_in_debug)
 }
 
-/// Starts the offline network; Android shows its permission dialog first.
+/// Reads the network the QR sheet can show without asking for permission.
+pub fn current_hotspot() -> waft_core::Result<Option<crate::hotspot::Hotspot>> {
+    call("currentHotspot", ())
+}
+
+/// Starts the offline network. Android shows its permission dialog first.
 pub fn start_hotspot() -> waft_core::Result<crate::hotspot::Hotspot> {
     call("startHotspot", ())
 }

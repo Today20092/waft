@@ -1253,7 +1253,15 @@ export const flows: Flow[] = [
 						{sel()}
 						<FaceRow
 							label="Send to"
-							contacts={everyone}
+							contacts={[
+								...everyone,
+								{
+									id: 'nearby-phone',
+									name: 'Pixel',
+									device: 'Unpaired',
+									presence: 'online',
+								},
+							]}
 							selected={['SaraiPhone', 'AyoubPixel 8']}
 							add="Add"
 						/>
@@ -1284,7 +1292,11 @@ export const flows: Flow[] = [
 									relay: true,
 								},
 								{
-									contact: omar,
+									contact: {
+										name: 'Amina’s Galaxy S25 Ultra',
+										device: 'Unpaired',
+										presence: 'online',
+									},
 									value: 0,
 									status: 'Waiting for them to accept',
 									stage: 'asking',

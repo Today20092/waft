@@ -116,6 +116,8 @@ export const commands = {
 	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
 	/**  Returns why there was nothing to send, for the panel to say. */
 	panel: (action: PanelAction_Deserialize, options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("panel", { action }, options)),
+	/**  Returns the offline network that can be joined by QR, if one is running. */
+	currentHotspot: (options?: InvokeOptions) => typedError<Hotspot_Serialize | null, CoreError>(__TAURI_INVOKE("current_hotspot", undefined, options)),
 	/**  Starts this phone's offline network, or returns the one already running. */
 	startHotspot: (options?: InvokeOptions) => typedError<Hotspot_Serialize, CoreError>(__TAURI_INVOKE("start_hotspot", undefined, options)),
 	/**  Stops this phone's offline network, if it runs. */
