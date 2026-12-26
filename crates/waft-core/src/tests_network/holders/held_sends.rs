@@ -1137,9 +1137,13 @@ async fn a_send_whose_only_held_copy_expires_is_queued_again_and_arrives() {
     let entry = send_held(&mut a, &r_id, "again.txt", body).await;
     expire_only_copy(&a, &h, &entry).await;
 
-    let mut r = r.restart().await;
-    let got = r.incoming().await;
-    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    // The offer may already be waiting when the restarted device subscribes.
+    // Read its open questions before answering, as the app does at startup.
+    let (platform, storage) = off(r).await;
+    let mut r = Device::open(platform, storage).await;
+    let offer = r.asked().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("again.txt"), body);
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
     for d in [a, h, r] {
