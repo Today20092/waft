@@ -58,6 +58,7 @@ class MainActivity : TauriActivity() {
     val reopened = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
     if (savedInstanceState != null || reopened) intent = Intent(this, MainActivity::class.java)
     enableEdgeToEdge()
+    NetworkWatch.beforeSockets(applicationContext)
     super.onCreate(savedInstanceState)
     // The plugin reads the first Activity's intent as it loads. It loads once
     // per process, so hand it the intent that opened a later one.
