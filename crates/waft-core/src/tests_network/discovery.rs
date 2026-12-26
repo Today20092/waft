@@ -514,7 +514,12 @@ async fn stranger_probe_and_nearby_send_cross_a_custom_transport() {
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_hotspot_carries_peerdrop_v2_pairing_presence_and_send() {
     let offline: net::EndpointHook = Arc::new(|builder, _| {
+        // A second interface (for example a VPN) can win the dial with a
+        // non-local address. Give the simulated hotspot just one local path.
         builder
+            .clear_ip_transports()
+            .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
             .relay_mode(iroh::RelayMode::Disabled)
             .clear_address_lookup()
     });
