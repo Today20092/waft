@@ -22,7 +22,7 @@ use crate::error::{CoreError, Result};
 use crate::net;
 use crate::platform::{BoxFuture, lock, random_bytes};
 use crate::settings::Discoverability;
-use crate::{ContactId, Inner, NearbyApp, NearbyDevice};
+use crate::{ContactId, Inner, NearbyApp, NearbyDevice, TransferId};
 
 mod handover;
 #[cfg(test)]
@@ -153,6 +153,7 @@ struct Hint {
 
 struct Guest {
     peer: EndpointId,
+    transfer: TransferId,
     /// Told once it dials in, on `conn`.
     arrived: Option<oneshot::Sender<()>>,
     handover: String,
@@ -259,13 +260,28 @@ impl PeerLinks {
                 .is_some_and(|c| c.remote_id() == peer)
     }
 
-    /// The connection from `peer` over the network hosted for it.
+    /// Only the send that brought up Wi-Fi can use it. A retry, a fork
+    /// to another device or a receipt must not take its presence route either.
     pub(crate) fn connection(
         &self,
         peer: EndpointId,
-    ) -> Option<(Connection, peerdrop::v2::Persistent)> {
+        transfer: Option<&TransferId>,
+    ) -> Result<Option<(Connection, peerdrop::v2::Persistent)>> {
+        let busy = || CoreError::network("the nearby device is busy; try again");
         let guest = lock(&self.guest);
-        guest.as_ref().filter(|g| g.peer == peer)?.conn.clone()
+        if let Some(g) = guest.as_ref().filter(|g| g.peer == peer) {
+            if Some(&g.transfer) != transfer {
+                return Err(busy());
+            }
+            return g.conn.clone().map(Some).ok_or_else(busy);
+        }
+        if lock(&self.joined)
+            .as_ref()
+            .is_some_and(|c| c.remote_id() == peer)
+        {
+            return Err(busy());
+        }
+        Ok(None)
     }
 
     /// iroh can move onto a VPN before PeerDrop samples the local path.
@@ -412,22 +428,25 @@ struct Joining {
 
 impl Drop for Joining {
     fn drop(&mut self) {
-        let joined = lock(&self.inner.peer_links.joined).take();
         self.link.leave();
         self.inner.nearby.left_network(&self.host.to_string());
         let (inner, wifi) = (self.inner.clone(), self.wifi.take());
-        if tokio::runtime::Handle::try_current().is_ok() {
-            n0_future::task::spawn(async move {
-                inner.node.network_changed().await;
-                if let Some(conn) = joined {
-                    // The system drops the request asynchronously. Ending
-                    // presence earlier lets it reconnect on the old network.
-                    n0_future::time::sleep(LINGER / 2).await;
-                    end_presence(&inner, &conn);
-                }
-                drop(wifi);
-            });
+        if tokio::runtime::Handle::try_current().is_err() {
+            lock(&inner.peer_links.joined).take();
+            return;
         }
+        n0_future::task::spawn(async move {
+            inner.node.network_changed().await;
+            // Keep the temporary route marked while Android releases the
+            // request. A reply must wait instead of taking the old presence.
+            let joined = lock(&inner.peer_links.joined).clone();
+            if let Some(conn) = joined {
+                n0_future::time::sleep(LINGER / 2).await;
+                end_presence(&inner, &conn);
+                lock(&inner.peer_links.joined).take();
+            }
+            drop(wifi);
+        });
     }
 }
 
@@ -558,7 +577,11 @@ impl Inner {
 
     /// Brings up Wi-Fi for a send to the device `device_id`, which only
     /// Bluetooth reaches. The send goes over it until the link is dropped.
-    pub(crate) async fn host_for(self: &Arc<Self>, device_id: &str) -> Result<Hosting> {
+    pub(crate) async fn host_for(
+        self: &Arc<Self>,
+        device_id: &str,
+        transfer: &TransferId,
+    ) -> Result<Hosting> {
         let link = self.peer_links.link.as_ref().ok_or_else(no_answer)?;
         let expected = net::parse_id(device_id)?;
         // Another send may be using the radios; this one is next.
@@ -599,6 +622,7 @@ impl Inner {
         let (tx, mut arrived) = oneshot::channel();
         *lock(&self.peer_links.guest) = Some(Guest {
             peer: expected,
+            transfer: transfer.clone(),
             handover: data_encoding::HEXLOWER
                 .encode(&handover::session_of(&message).ok_or_else(no_answer)?),
             arrived: Some(tx),
@@ -724,7 +748,9 @@ impl Inner {
                 let _ = answer.send(message);
             }
         };
-        let wifi = self.peer_links.wifi.clone().try_lock_owned();
+        // A reply can reach the previous host while it is still letting
+        // the close reach us. Give it that grace period, never a whole send.
+        let wifi = timeout(LINGER, self.peer_links.wifi.clone().lock_owned()).await;
         let (Some(link), Ok(wifi)) = (&self.peer_links.link, wifi) else {
             return say(answer, Answer::Busy);
         };

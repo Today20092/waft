@@ -1723,7 +1723,7 @@ impl Inner {
                     let link = match link {
                         Some(device_id) => {
                             report.report(Step::Connecting);
-                            let link = self.host_for(device_id);
+                            let link = self.host_for(device_id, id);
                             let link = async { link.await.map_err(End::Unreachable) };
                             Some(until_cancelled(cancel.clone(), link).await?)
                         }
