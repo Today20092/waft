@@ -134,7 +134,7 @@ function toItem(
 	}
 }
 
-/** Someone to send to: a contact, another app in Nearby, or a request link's maker. */
+/** A contact, a nearby device, or a request link's maker. */
 interface Target {
 	id: string
 	name: string
@@ -174,7 +174,7 @@ export function SendPage() {
 	const sendTo = routeState?.sendTo
 	// Kept once taken: the route state is cleared so Back doesn't bring it again.
 	const [request, setRequest] = useState<string>()
-	// Then other apps on this network: they can't be contacts, but take sends.
+	// A nearby phone can receive a file without pairing.
 	const nearby = useNearby().data
 	const targets = useMemo<Target[]>(() => {
 		// Sending with a request link: only the person who asked, so
@@ -212,19 +212,17 @@ export function SendPage() {
 					ids: theirs.map((d) => d.id),
 				}
 			}),
-			...(nearby ?? [])
-				.filter((d) => d.app !== 'waft')
-				.map((d) => ({
+			...(nearby ?? []).map((d) => ({
+				id: d.id,
+				name: d.name,
+				ids: [d.id],
+				face: {
 					id: d.id,
 					name: d.name,
-					ids: [d.id],
-					face: {
-						id: d.id,
-						name: d.name,
-						device: nearbyAppName(d),
-						presence: 'online' as const,
-					},
-				})),
+					device: nearbyAppName(d) ?? t('nearby.unpaired'),
+					presence: 'online' as const,
+				},
+			})),
 		]
 	}, [devices, nearby, request, t])
 	const byId = (id: string) => targets.find((d) => d.ids.includes(id))
