@@ -35,7 +35,7 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 ### Who you can send to
 
 - **Your own devices.** Pair your phone and computer once, then send between them from anywhere. They accept from each other without asking, and keep your contacts and rules the same on every device.
-- **People nearby.** Waft devices on the same Wi-Fi show up on their own. With no Wi-Fi, an Android phone can start a network for the others to join.
+- **People nearby.** Waft devices on the same Wi-Fi show up on their own. Without shared Wi-Fi, two Android 10+ phones can [find each other over Bluetooth](docs/android.md#send-without-scanning-a-code) and send over temporary Wi-Fi. An Android phone can also show a Wi-Fi QR code for another device to join.
 - **Anyone, by link.** Share a link or QR code, and they receive in a browser without installing anything. A request link works the other way round: anyone who opens it can send files to you.
 - **People who are offline.** A desktop you choose holds the send, sealed so it can't read it, and delivers it within seconds of them coming back. A closed Android app is woken up to take it.
 
