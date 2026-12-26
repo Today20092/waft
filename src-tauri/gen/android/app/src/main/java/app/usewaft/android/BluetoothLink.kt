@@ -481,7 +481,7 @@ internal object BluetoothLink {
 
   // --- Calling ---
 
-  private val calls = HashMap<Long, Call>()
+  private val calls = linkedMapOf<Long, Call>()
 
   /** Sends [request] to [peer], and gives its one answer, or why there is none. */
   fun call(
@@ -497,7 +497,12 @@ internal object BluetoothLink {
         failed("That phone is out of Bluetooth range.")
         return@post
       }
-      calls[id] = Call(id, device, request, answered, failed).also { it.dial() }
+      // Android shares one GATT connection per phone. A probe must not
+      // interrupt the handover while the person is answering the Wi-Fi dialog.
+      val busy = calls.values.any { it.device == device }
+      val call = Call(id, device, request, answered, failed)
+      calls[id] = call
+      if (!busy) call.dial()
     }
   }
 
@@ -547,14 +552,29 @@ internal object BluetoothLink {
     private fun finish() {
       calls.remove(id)
       release()
+      if (tries > 0) handler.post {
+        // Turning Bluetooth off or cancelling can also remove waiting calls.
+        val next = calls.values.firstOrNull { it.device == device }
+        if (next?.tries == 0) next.dial()
+      }
     }
 
     private fun release() {
       val gatt = gatt ?: return
       this.gatt = null
-      gatt.disconnect()
+      try {
+        gatt.disconnect()
+      } catch (_: SecurityException) {
+        // Permission was revoked during this call.
+      }
       // Closed at once, some phones never send the disconnect.
-      handler.postDelayed(gatt::close, 500)
+      handler.postDelayed({
+        try {
+          gatt.close()
+        } catch (_: SecurityException) {
+          // Permission was revoked before the delayed close.
+        }
+      }, 500)
     }
 
     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -562,8 +582,14 @@ internal object BluetoothLink {
       if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
         up = true
         gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
-        // Android 14+ asks for 517 whatever the number.
-        if (!gatt.requestMtu(MAX_MTU)) discover(gatt)
+        // Android 14+ only honours the first MTU request on a connection.
+        // If the other phone called too, the callback may never arrive.
+        // Continue with the default frame size in that case.
+        if (gatt.requestMtu(MAX_MTU)) {
+          handler.postDelayed({ if (live && gatt === this.gatt) discover(gatt) }, 1_000)
+        } else {
+          discover(gatt)
+        }
       } else if (!up && tries < 2) {
         // The first try often fails for no reason (status 133).
         release()
@@ -574,7 +600,7 @@ internal object BluetoothLink {
     }
 
     override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-      if (!live) return
+      if (!live || gatt !== this.gatt) return
       if (status == BluetoothGatt.GATT_SUCCESS) this.mtu = mtu
       discover(gatt)
     }
@@ -587,7 +613,8 @@ internal object BluetoothLink {
     }
 
     override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-      if (!live || frames.isNotEmpty()) return
+      if (!live || gatt !== this.gatt || frames.isNotEmpty()) return
+      if (status != BluetoothGatt.GATT_SUCCESS) return fail("Bluetooth couldn't look for Waft there.")
       val answer = gatt.getService(SERVICE)?.getCharacteristic(ANSWER)
       val subscribe = answer?.getDescriptor(SUBSCRIBE)
       if (subscribe == null || !gatt.setCharacteristicNotification(answer, true)) {
@@ -617,7 +644,7 @@ internal object BluetoothLink {
 
     /** Android takes one write at a time: the next goes once this one is confirmed. */
     private fun wrote(gatt: BluetoothGatt, status: Int) {
-      if (!live) return
+      if (!live || gatt !== this.gatt) return
       if (status != BluetoothGatt.GATT_SUCCESS) return fail("Bluetooth refused the message (status $status).")
       val frame = frames.removeFirstOrNull() ?: return
       val request = gatt.getService(SERVICE)?.getCharacteristic(REQUEST)
@@ -639,7 +666,7 @@ internal object BluetoothLink {
       gatt: BluetoothGatt,
       characteristic: BluetoothGattCharacteristic,
       value: ByteArray,
-    ) = read(value)
+    ) = read(gatt, value)
 
     @Deprecated("Android 12 and older call this one")
     override fun onCharacteristicChanged(
@@ -647,11 +674,11 @@ internal object BluetoothLink {
       characteristic: BluetoothGattCharacteristic,
     ) {
       @Suppress("DEPRECATION")
-      read(characteristic.value ?: return)
+      read(gatt, characteristic.value ?: return)
     }
 
-    private fun read(frame: ByteArray) {
-      if (!live) return
+    private fun read(gatt: BluetoothGatt, frame: ByteArray) {
+      if (!live || gatt !== this.gatt) return
       val whole = try {
         // Another call's answer, on a connection both phones use.
         if (frame.firstOrNull() != id.toByte()) return

@@ -95,7 +95,13 @@ async fn a_send_goes_from_bluetooth_to_wifi_and_back() {
     let (mut a, mut b) = two_phones().await;
     // Wi-Fi reports a new network before and during a handover. A refresh
     // must not forget a device that Bluetooth still hears.
+    let hint = a.radio.hint();
     a.device.core.network_changed().await;
+    assert_eq!(
+        a.radio.hint(),
+        hint,
+        "a Wi-Fi change must not restart Bluetooth"
+    );
     let listed = a.device.core.nearby();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "Bravo");
