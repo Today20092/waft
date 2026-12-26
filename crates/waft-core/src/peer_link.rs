@@ -529,7 +529,10 @@ impl Inner {
         let refuse = |answer: oneshot::Sender<_>| {
             let _ = answer.send(handover::REFUSAL.to_vec());
         };
-        if !self.open_to_all() || request.len() > handover::MAX_MESSAGE {
+        if !self.peer_links.in_view.load(Ordering::Relaxed)
+            || !self.open_to_all()
+            || request.len() > handover::MAX_MESSAGE
+        {
             return refuse(answer);
         }
         let me = self.node.endpoint.secret_key();
