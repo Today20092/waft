@@ -2,6 +2,7 @@
 // entries waiting for offline contacts say, on Send and in History's "Waiting
 // to send". Pure: no React, no DOM.
 
+import type { RouteStop } from '@/components/sections/SendRoute'
 import type {
 	Contact,
 	DeviceKind,
@@ -10,7 +11,7 @@ import type {
 	WakeStage,
 } from '@/core'
 import type { t } from '@/i18n'
-import { percent } from '@/lib/format'
+import { percent, toFace } from '@/lib/format'
 import { IS_MOBILE } from './platform'
 
 type Translate = typeof t
@@ -115,6 +116,68 @@ export function outboxRow(
 		// With more devices it says it goes to the first online, no warning.
 		tone: entry.wake === 'noAnswer' && reach.length <= 1 ? 'warning' : 'muted',
 	}
+}
+
+/**
+ * Where a waiting send is, as the stops its sheet draws (#835): this device,
+ * the holder once one is involved, and who it is for. Exactly one is "now".
+ */
+export function outboxRoute(
+	entry: OutboxEntry,
+	contacts: Contact[],
+	t: Translate
+): RouteStop[] {
+	const { state } = entry
+	const to = contacts.find((c) => c.id === entry.contact)
+	const here = (at: RouteStop['at'], note: string, warning = false) => ({
+		key: 'here',
+		name: t('contacts.thisDevice'),
+		face: {
+			name: t('contacts.thisDevice'),
+			icon: IS_MOBILE ? ('phone' as const) : ('computer' as const),
+			seed: 'here',
+		},
+		at,
+		note,
+		warning,
+	})
+	const them: RouteStop = {
+		key: 'to',
+		name: to?.name ?? t('sender.unfinished.noDevice'),
+		face: to ? toFace(to) : { name: t('sender.unfinished.noDevice') },
+		at: 'ahead',
+		note: t('route.notYet'),
+	}
+	if (state.kind === 'copying' || state.kind === 'held') {
+		const holder = contacts.find((c) => c.id === state.holder)
+		const stop = {
+			key: 'holder',
+			name: state.holderName,
+			face: holder
+				? toFace(holder)
+				: { name: state.holderName, icon: 'computer' as const },
+		}
+		if (state.kind === 'copying') {
+			const progress = percent(state.done, state.total)
+			return [
+				here('now', t('route.copying')),
+				{ ...stop, at: 'ahead', note: `${progress}%`, progress },
+				them,
+			]
+		}
+		const other = state.copies?.[0]?.holderName
+		const note = other ? t('route.holdingWith', { other }) : t('route.holding')
+		return [
+			here('passed', t('devices.route.sent')),
+			{ ...stop, at: 'now', note },
+			them,
+		]
+	}
+	if (state.kind === 'delivering')
+		return [here('now', t('outboxScreen.sendingSoon')), them]
+	if (state.kind === 'stale')
+		return [here('now', t('route.stopped'), true), them]
+	return [here('now', t('route.waiting')), them]
 }
 
 /**

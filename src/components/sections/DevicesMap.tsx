@@ -22,6 +22,7 @@ import {
 	type OrbitNode,
 } from './devicesMap.logic'
 import { namesOf } from './HandToHolder'
+import { type RouteStop, SendRoute } from './SendRoute'
 
 /** Line styles that read without colour: solid, dashed, dotted. */
 const dash: Record<LinkState, string | undefined> = {
@@ -620,23 +621,24 @@ function RouteCard({
 	const { t } = useTranslation()
 	const size = send.items.reduce((sum, i) => sum + i.size, 0)
 	const other = send.state.copies?.[0]
-	const steps = [
+	const steps: RouteStop[] = [
 		{
 			key: 'sent',
-			done: true,
-			title: t('devices.route.sent'),
-			sub: t('devices.route.here'),
+			at: 'passed',
+			name: t('devices.route.sent'),
+			note: t('devices.route.here'),
 		},
 		{
 			key: 'kept',
-			now: true,
-			title: t('devices.route.kept'),
-			sub: t('devices.route.on', { holder: send.state.holderName }),
+			at: 'now',
+			name: t('devices.route.kept'),
+			note: t('devices.route.on', { holder: send.state.holderName }),
 		},
 		{
 			key: 'target',
-			title: name,
-			sub:
+			at: 'ahead',
+			name,
+			note:
 				target?.link === 'offline'
 					? target.contact.lastSeenMs
 						? timeAgo(target.contact.lastSeenMs)
@@ -668,34 +670,7 @@ function RouteCard({
 					<XIcon />
 				</Button>
 			</div>
-			<ol className="grid grid-cols-3 text-center text-[11px] text-muted-foreground">
-				{steps.map((s, i) => (
-					<li key={s.key} className="relative flex flex-col items-center gap-1">
-						{i < steps.length - 1 && (
-							<span
-								aria-hidden
-								className={cn(
-									'absolute top-2 left-[calc(50%+12px)] h-px w-[calc(100%-24px)]',
-									s.done ? 'bg-primary' : 'bg-border'
-								)}
-							/>
-						)}
-						<span
-							aria-hidden
-							className={cn(
-								'grid size-4 place-items-center rounded-full',
-								s.done && 'bg-primary text-primary-foreground',
-								s.now && 'border-2 border-primary',
-								!s.done && !s.now && 'bg-muted'
-							)}
-						>
-							{s.done && '✓'}
-						</span>
-						<span className="font-medium text-foreground">{s.title}</span>
-						<span>{s.sub}</span>
-					</li>
-				))}
-			</ol>
+			<SendRoute stops={steps} />
 			{other && (
 				<p className="text-muted-foreground text-xs">
 					{t('devices.route.alsoOn', { holder: other.holderName })}
