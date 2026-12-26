@@ -73,6 +73,7 @@ export const browserShell = {
 		return browserPermissions()
 	},
 	// Only an Android phone can host the offline network.
+	currentHotspot: async () => null,
 	startHotspot: () => unavailable('hosting an offline network'),
 	stopHotspot: async () => null,
 	// The page is always the latest version.

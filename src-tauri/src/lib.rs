@@ -661,6 +661,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             permissions::permissions,
             permissions::ask_permission,
             panel::panel,
+            hotspot::current_hotspot,
             hotspot::start_hotspot,
             hotspot::stop_hotspot,
             updater::check_for_update,

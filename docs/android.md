@@ -124,9 +124,22 @@ With Wake by push on and Google Play services present, the service runs only dur
 
 ## Offline network
 
-Settings → Send without Wi-Fi, or "No Wi-Fi?" under Nearby, hosts a LocalOnlyHotspot (`WaftPlugin.startHotspot`, Android 8+) and shows a standard `WIFI:` QR code, so any phone camera, Android or iPhone, joins without Waft code (issue #165). Android 13+ asks for Nearby devices (`NEARBY_WIFI_DEVICES`, `neverForLocation`); 8 to 12 ask for location and need Location on. iroh's sockets listen on every interface, and swarm-discovery adds the `swlan0` interface when it appears, so nothing in the core changes.
+Settings → Send without Wi-Fi, or "No Wi-Fi?" under Nearby, starts a local-only hotspot on Android 8 or later. On Android 10 and later, if Android cannot start it, Waft tries a [Wi-Fi Direct group](https://developer.android.com/develop/connectivity/wifi/wifip2p) with a fresh random name and password. Either way, scan the standard Wi-Fi QR code with the other device’s camera, stay connected when warned there is no internet, then open Waft and send from Nearby. Stop network removes the hotspot or the group Waft created. A permission denial ends the request. Android 13 and later ask for Nearby devices. Earlier versions ask for location and need Location switched on. On [Android 17](https://developer.android.com/privacy-and-security/local-network-permission), Waft also requests local network access when starting a network. The phone joining by camera needs local network access in Waft too.
 
-Tested on the S25 (2026-12-06): the hotspot starts beside the phone's Wi-Fi without dropping it, the QR decodes to the live name and password, and Stop removes `swlan0`. **Not yet tested: a second device joining and sending.** Known risk: an Android phone that joins while it still has mobile data keeps mobile data as its default network, and its unbound sockets may then miss the hotspot subnet; with no data (the offline case) the hotspot becomes the default.
+A phone joining by QR may keep mobile data as its default route. On Android, Waft [binds its own process](https://developer.android.com/reference/android/net/ConnectivityManager#bindProcessToNetwork(android.net.Network)) to the local Wi-Fi before opening sockets. This applies when there is one Wi-Fi network with a private gateway, Android has not validated internet access and no VPN or captive portal is present. Waft releases the route when the network goes away, gains internet, the default changes or the window closes. Other apps keep their normal route. This also applies to other offline Wi-Fi networks that meet those conditions.
+
+To force Wi-Fi Direct on a phone that supports both modes, install Waft Dev and launch it with this debug-only extra. Then tap Start network. A normal launch restores automatic selection.
+
+```sh
+adb shell am start -S -W -n app.usewaft.android.dev/app.usewaft.android.MainActivity --ez waftForceWifiDirect true
+```
+
+**Test record**
+
+- 2026-12-06, Galaxy S25. The local-only hotspot started alongside Wi-Fi, the QR code decoded to the live name and password, and Stop removed `swlan0`. Hosting only.
+- 2026-12-26, two Android 15 emulators running Waft Dev. The emulator refused the local-only hotspot with error 2. A Wi-Fi Direct group worked. We decoded the QR image and joined with Android’s Wi-Fi command. With mobile data off, each side sent 64 MiB and the host also sent a folder with two files, one nested. With the fallback forced and the joining phone still using mobile data by default, the joiner sent 12 MiB and received 18 MiB. Waft reported local transfers and all received files matched their source SHA-256 hashes. Stop removed the group and its network interface. Switching Wi-Fi off outside Waft also closed the QR view.
+- 2026-12-26, Android 17 host and Android 15 receiver on emulators, mobile data off. We removed the host’s local network permission first. Start network requested it, the forced Wi-Fi Direct group started, and Android 15 joined from the decoded QR image. Each device shared a 66,706-byte JPEG through Android’s share sheet, selected the unpaired phone on Send and accepted the offer on the other phone. Both SHA-256 hashes matched. After the host sent, reopening Settings showed the same network. Stop removed the group.
+- **Still to test on hardware for #250.** Use the S25 as host and a second Android phone. Repeat with mobile data off and on, using the camera to join. Test both the normal hotspot and forced Wi-Fi Direct. Check transfers both ways, the nested folder, and cleanup after Stop.
 
 ## Release signing
 

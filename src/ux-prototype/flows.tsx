@@ -1252,7 +1252,15 @@ export const flows: Flow[] = [
 						{sel()}
 						<FaceRow
 							label="Send to"
-							contacts={everyone}
+							contacts={[
+								...everyone,
+								{
+									id: 'nearby-phone',
+									name: 'Pixel',
+									device: 'Unpaired',
+									presence: 'online',
+								},
+							]}
 							selected={['SaraiPhone', 'AyoubPixel 8']}
 							add="Add"
 						/>

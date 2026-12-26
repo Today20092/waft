@@ -33,23 +33,55 @@ export function OfflineNetworkSheet({
 	const { t } = useTranslation()
 	const client = useClient()
 	const [hotspot, setHotspot] = useState<Hotspot | null>(null)
-	const [starting, setStarting] = useState(false)
+	const [busy, setBusy] = useState(true)
 	const [error, setError] = useState<string | null>(null)
 
-	const start = () => {
-		setStarting(true)
+	// Both Settings and Add a contact can open this sheet. The Android
+	// network outlives either screen, including a trip to Send.
+	useEffect(() => {
+		if (!open) return
+		let reading = true
+		const stopped = client.onHotspotStopped(() => {
+			reading = false
+			setHotspot(null)
+			setBusy(false)
+		})
+		setBusy(true)
 		setError(null)
-		client
-			.startHotspot()
-			.then(setHotspot, (e) => setError(errorMessage(e)))
-			.finally(() => setStarting(false))
+		client.currentHotspot().then(
+			(network) => {
+				if (!reading) return
+				setHotspot(network)
+				setBusy(false)
+			},
+			(e) => {
+				if (!reading) return
+				setError(errorMessage(e))
+				setBusy(false)
+			}
+		)
+		return () => {
+			reading = false
+			stopped()
+		}
+	}, [client, open])
+
+	const change = async () => {
+		setBusy(true)
+		setError(null)
+		try {
+			if (hotspot) {
+				await client.stopHotspot()
+				setHotspot(null)
+			} else {
+				setHotspot(await client.startHotspot())
+			}
+		} catch (e) {
+			setError(errorMessage(e))
+		} finally {
+			setBusy(false)
+		}
 	}
-	const stop = () => {
-		setHotspot(null)
-		void client.stopHotspot().catch(() => {})
-	}
-	// Stopped outside the app (Wi-Fi settings, another hotspot): the QR code would lie.
-	useEffect(() => client.onHotspotStopped(() => setHotspot(null)), [client])
 
 	return (
 		<Drawer
@@ -101,16 +133,15 @@ export function OfflineNetworkSheet({
 					)}
 				</DrawerPanel>
 				<DrawerFooter className="*:rounded-full">
-					{hotspot ? (
-						<Button size="lg" variant="secondary" onClick={stop}>
-							{t('offline.stop')}
-						</Button>
-					) : (
-						<Button size="lg" onClick={start} disabled={starting}>
-							{starting && <Spinner />}
-							{t('offline.start')}
-						</Button>
-					)}
+					<Button
+						size="lg"
+						variant={hotspot ? 'secondary' : 'default'}
+						onClick={change}
+						disabled={busy}
+					>
+						{busy && <Spinner />}
+						{t(hotspot ? 'offline.stop' : 'offline.start')}
+					</Button>
 				</DrawerFooter>
 			</DrawerPopup>
 		</Drawer>

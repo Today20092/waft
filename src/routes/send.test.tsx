@@ -507,6 +507,38 @@ describe('the Sending screen', () => {
 		expect(text(/^2 of 2 · Sending$/)).not.toBeNull()
 	})
 
+	it('sends to the selected unpaired Waft phone even when two share a name', async () => {
+		const send = vi.fn(async () => ({
+			transfer: 't1',
+			queued: [],
+			missing: [],
+		}))
+		await openSend({
+			send,
+			listNearby: async () =>
+				['one', 'two'].map((id) => ({
+					id,
+					name: 'Pixel',
+					app: 'waft',
+					deviceKind: 'phone',
+					photo: null,
+					appName: null,
+				})),
+		})
+		fireEvent.click(screen.getByRole('button', { name: /Sam/, pressed: true }))
+		const phones = screen.getAllByRole('button', { name: /Pixel.*Unpaired/ })
+		fireEvent.click(phones[1] as HTMLElement)
+		expect(phones.map((p) => p.getAttribute('aria-pressed'))).toEqual([
+			'false',
+			'true',
+		])
+		fireEvent.click(screen.getByRole('button', { name: /^Send to / }))
+		await wait(0)
+		expect(send).toHaveBeenCalledWith(expect.anything(), [
+			{ kind: 'nearby', deviceId: 'two' },
+		])
+	})
+
 	it('names no file for LocalSend, which sends several at once', async () => {
 		const deviceId = 'localsend:pixel'
 		const send = await sending(

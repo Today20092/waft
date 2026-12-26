@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -119,6 +120,12 @@ class PermissionArgs {
     Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "localNetwork"),
     // Hosting the offline network: Android 13+ asks for nearby Wi-Fi devices, older ones for location.
     Permission(strings = ["android.permission.NEARBY_WIFI_DEVICES"], alias = "nearbyWifi"),
+    // Android 17 may approve the second permission without another dialog,
+    // but local sockets still fail until the app asks for it explicitly.
+    Permission(
+      strings = ["android.permission.NEARBY_WIFI_DEVICES", "android.permission.ACCESS_LOCAL_NETWORK"],
+      alias = "offlineWifi",
+    ),
     Permission(
       strings = ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"],
       alias = "location",
@@ -220,7 +227,7 @@ class WaftPlugin(first: Activity) : Plugin(first) {
   override fun load(webView: WebView) {
     WakeService.coreRunning = true
     PhoneNotifications.taps.attach(::nativeNotificationTap)
-    NetworkWatch.start(this, app)
+    NetworkWatch.start(this)
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
     holdMulticast(true)
@@ -235,6 +242,7 @@ class WaftPlugin(first: Activity) : Plugin(first) {
     // The network watch stays: the core outlives the Activity (swiped from
     // Recents) and must still hear of Wi-Fi and mobile data switches.
     if (hotspot.stop()) nativeHotspotStopped()
+    NetworkWatch.closed()
   }
 
   /**
@@ -577,7 +585,14 @@ class WaftPlugin(first: Activity) : Plugin(first) {
     activity.startActivity(intent)
   }
 
-  private val hotspotAlias get() = if (Build.VERSION.SDK_INT >= 33) "nearbyWifi" else "location"
+  private val hotspotAlias = offlineWifiPermission(Build.VERSION.SDK_INT)
+
+  /** Returning from Send must still show Stop, without starting a new group. */
+  @Command
+  fun currentHotspot(invoke: Invoke) {
+    val running = hotspot.running
+    if (running == null) invoke.resolve() else invoke.resolve(running)
+  }
 
   /** Starts the offline network ([OfflineHotspot]); resolves its name, password and security. */
   @Command
@@ -599,7 +614,11 @@ class WaftPlugin(first: Activity) : Plugin(first) {
     if (access(hotspotAlias) == "granted") openHotspot(invoke) else invoke.reject(HOTSPOT_PERMISSION)
   }
 
-  private fun openHotspot(invoke: Invoke) = hotspot.start({ invoke.resolve(it) }, { invoke.reject(it) })
+  private fun openHotspot(invoke: Invoke) = hotspot.start(
+    forceDirect = BuildConfig.DEBUG && activity.intent.getBooleanExtra("waftForceWifiDirect", false),
+    started = { invoke.resolve(it) },
+    failed = { invoke.reject(it) },
+  )
 
   @Command
   fun stopHotspot(invoke: Invoke) {
@@ -722,6 +741,20 @@ class WaftPlugin(first: Activity) : Plugin(first) {
   }
 }
 
+internal fun offlineWifiPermission(api: Int) = when {
+  api >= 37 -> "offlineWifi"
+  api >= 33 -> "nearbyWifi"
+  else -> "location"
+}
+
+/** A VPN or an administrator can forbid selecting another network. */
+internal fun ConnectivityManager.bindForWaft(network: Network?): Boolean =
+  try {
+    bindProcessToNetwork(network)
+  } catch (_: SecurityException) {
+    false
+  }
+
 /**
  * Network changes for the life of the process, not of the Activity: the core
  * outlives the Activity once Waft is swiped from Recents, and still needs to
@@ -733,10 +766,60 @@ internal object NetworkWatch {
   private val handler = Handler(Looper.getMainLooper())
   @Volatile private var plugin: WaftPlugin? = null
   private var registered = false
-  private val notify = Runnable { plugin?.notifyNetworkNow() }
+  private lateinit var cm: ConnectivityManager
+  private var open = false
+  private var local: Network? = null
+  private val notify = Runnable {
+    if (open) selectWifi()
+    plugin?.notifyNetworkNow()
+  }
+
+  /** The camera may have joined the network before Waft opens. A process
+   * binding only affects sockets opened afterwards. */
+  fun beforeSockets(context: android.content.Context) {
+    cm = context.getSystemService(ConnectivityManager::class.java)
+    open = true
+    selectWifi()
+  }
+
+  fun closed() {
+    open = false
+    if (unbind()) changed()
+  }
+
+  private fun unbind(): Boolean {
+    val ours = local ?: return false
+    local = null
+    return cm.boundNetworkForProcess == ours && cm.bindForWaft(null)
+  }
+
+  /** After a Wi-Fi QR join, Android can leave mobile data as the default.
+   * Use the local Wi-Fi only inside Waft, until it goes away, gets internet
+   * or Android picks a different route. Leave VPNs and other bindings alone. */
+  private fun selectWifi() {
+    val bound = cm.boundNetworkForProcess
+    if (bound != null && bound != local) return
+    val active = cm.getNetworkCapabilities(cm.activeNetwork)
+    val networks = cm.allNetworks.mapNotNull { n -> cm.getNetworkCapabilities(n)?.let { n to it } }
+    val cellular = active?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+    val vpn = networks.any { it.second.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }
+    val wifi = if (!cellular || vpn) null else networks.singleOrNull { (network, caps) ->
+      // A user-joined Wi-Fi requests internet even when it cannot provide it.
+      caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) &&
+        cm.getLinkProperties(network)?.routes.orEmpty().any {
+          it.isDefaultRoute && it.gateway?.isSiteLocalAddress == true
+        }
+    }?.first
+    if (wifi == bound) return
+    unbind()
+    if (wifi != null && cm.bindForWaft(wifi)) local = wifi
+  }
 
   @Synchronized
-  fun start(latest: WaftPlugin, context: android.content.Context) {
+  fun start(latest: WaftPlugin) {
     plugin = latest
     if (registered) return
     val callback = object : ConnectivityManager.NetworkCallback() {
@@ -744,7 +827,29 @@ internal object NetworkWatch {
       override fun onLost(network: Network) = changed()
       override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = changed()
     }
-    context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)
+    cm.registerDefaultNetworkCallback(callback)
+    // The default network need not change when Wi-Fi comes or goes. Ignore
+    // signal-strength updates: restarting discovery on every one loses peers.
+    val wifi = NetworkRequest.Builder()
+      .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+      .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+      .build()
+    cm.registerNetworkCallback(wifi, object : ConnectivityManager.NetworkCallback() {
+      override fun onLost(network: Network) = changed()
+      override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+        // Set the route before iroh observes the new interface.
+        handler.post {
+          if (open) selectWifi()
+          changed()
+        }
+      }
+      override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+          caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) {
+          handler.post { if (network == local) changed() }
+        }
+      }
+    })
     registered = true
   }
 
