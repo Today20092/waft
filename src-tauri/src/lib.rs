@@ -5,6 +5,8 @@
 mod android;
 mod autostart;
 mod background;
+#[cfg(target_os = "android")]
+mod bluetooth;
 #[cfg(target_os = "macos")]
 mod cli;
 #[cfg(target_os = "macos")]

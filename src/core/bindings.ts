@@ -178,7 +178,9 @@ export type Access = "granted" |
 /**  The system dialog can still ask. */
 "ask" |
 /**  Only the system's settings can turn it on. */
-"blocked";
+"blocked" |
+/**  This device can't do it at all. */
+"unsupported";
 
 /**  What a token lets its app do. */
 export type AppAccess = AppAccess_Serialize | AppAccess_Deserialize;
@@ -1230,10 +1232,10 @@ export type NearbyApp = "waft" | "localSend" |
 /**  Any app that speaks PeerDrop (ADR 0019). */
 "peerDrop";
 
-/**  An unpaired device seen on the local network. */
+/**  An unpaired device seen on the local network or over Bluetooth. */
 export type NearbyDevice = NearbyDevice_Serialize | NearbyDevice_Deserialize;
 
-/**  An unpaired device seen on the local network. */
+/**  An unpaired device seen on the local network or over Bluetooth. */
 export type NearbyDevice_Deserialize = {
 	id: string,
 	name: string,
@@ -1242,9 +1244,11 @@ export type NearbyDevice_Deserialize = {
 	app: NearbyApp,
 	/**  What a PeerDrop app calls itself. */
 	appName?: string | null,
+	/**  Only Bluetooth reaches it (ADR 0025): it isn't on this network. */
+	overBluetooth?: boolean,
 };
 
-/**  An unpaired device seen on the local network. */
+/**  An unpaired device seen on the local network or over Bluetooth. */
 export type NearbyDevice_Serialize = {
 	id: string,
 	name: string,
@@ -1253,6 +1257,8 @@ export type NearbyDevice_Serialize = {
 	app: NearbyApp,
 	/**  What a PeerDrop app calls itself. */
 	appName: string | null,
+	/**  Only Bluetooth reaches it (ADR 0025): it isn't on this network. */
+	overBluetooth: boolean,
 };
 
 /**  Why Nearby can't run here (multicast blocked, no network). */
@@ -1703,7 +1709,7 @@ export type PendingDropFile = {
 	name: string,
 };
 
-export type Permission = "notifications" | "localNetwork";
+export type Permission = "notifications" | "localNetwork" | "bluetooth";
 
 export type Permissions = Permissions_Serialize | Permissions_Deserialize;
 
@@ -1714,6 +1720,11 @@ export type Permissions_Deserialize = {
 	 *  desktop) or can't report it (iOS, which asks on first use).
 	 */
 	localNetwork?: Access | null,
+	/**
+	 *  Finding phones over Bluetooth (ADR 0025); `None` where Waft has no such
+	 *  thing. Asked for only once the user turns it on.
+	 */
+	bluetooth?: Access | null,
 	/**
 	 *  Whether a push can wake Waft here (ADR 0016): Android with Google Play
 	 *  Services. Without it Wake by push can't work, so the UI hides it.
@@ -1728,6 +1739,11 @@ export type Permissions_Serialize = {
 	 *  desktop) or can't report it (iOS, which asks on first use).
 	 */
 	localNetwork: Access | null,
+	/**
+	 *  Finding phones over Bluetooth (ADR 0025); `None` where Waft has no such
+	 *  thing. Asked for only once the user turns it on.
+	 */
+	bluetooth: Access | null,
 	/**
 	 *  Whether a push can wake Waft here (ADR 0016): Android with Google Play
 	 *  Services. Without it Wake by push can't work, so the UI hides it.
@@ -2087,6 +2103,7 @@ export type SettingsPatch_Deserialize = {
 	holdKeepDays?: number | null,
 	installUpdatesAutomatically?: boolean | null,
 	wakeByPush?: boolean | null,
+	bluetoothNearby?: boolean | null,
 	appsMaySend?: boolean | null,
 };
 
@@ -2119,6 +2136,7 @@ export type SettingsPatch_Serialize = {
 	holdKeepDays: number | null,
 	installUpdatesAutomatically: boolean | null,
 	wakeByPush: boolean | null,
+	bluetoothNearby: boolean | null,
 	appsMaySend: boolean | null,
 };
 
@@ -2199,6 +2217,11 @@ export type Settings_Deserialize = {
 	 *  to them through the command-line tool (ADR 0023).
 	 */
 	appsMaySend?: boolean,
+	/**
+	 *  Show this device over Bluetooth, and look for others, while Waft is on
+	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
+	 */
+	bluetoothNearby?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -2278,6 +2301,11 @@ export type Settings_Serialize = {
 	 *  to them through the command-line tool (ADR 0023).
 	 */
 	appsMaySend: boolean,
+	/**
+	 *  Show this device over Bluetooth, and look for others, while Waft is on
+	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
+	 */
+	bluetoothNearby: boolean,
 };
 
 /**  One device in a contact's My devices, as they shared it. */

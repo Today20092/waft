@@ -62,6 +62,10 @@ impl Radio {
         lock(&self.me.hint).is_some()
     }
 
+    pub(crate) fn hint(&self) -> Option<[u8; 8]> {
+        *lock(&self.me.hint)
+    }
+
     pub(crate) fn hosts(&self) -> bool {
         lock(&self.me.hosted).is_some()
     }

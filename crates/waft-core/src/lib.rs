@@ -567,6 +567,8 @@ impl Core {
     /// screens say it all, so there are no notifications.
     pub fn set_in_view(&self, in_view: bool) {
         self.inner.events.in_view(in_view);
+        #[cfg(not(target_family = "wasm"))]
+        self.inner.bluetooth_view(in_view);
     }
 
     /// Native lifecycle notification. Permission prompts only change focus.
@@ -1125,6 +1127,16 @@ impl Core {
         } else if profile_changed {
             #[cfg(not(target_family = "wasm"))]
             self.inner.announce_profile();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if settings.bluetooth_nearby != before.bluetooth_nearby
+            || settings.discoverability != before.discoverability
+            || profile_changed
+        {
+            if !settings.bluetooth_nearby {
+                self.inner.nearby.stop_bluetooth();
+            }
+            self.inner.show_over_bluetooth();
         }
         Ok(settings)
     }
