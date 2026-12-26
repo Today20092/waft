@@ -618,7 +618,7 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
   /** Allowed, but Bluetooth itself may be off: Android offers to turn it on. */
   @PermissionCallback
   private fun bluetoothAnswered(invoke: Invoke) {
-    if (access(bluetoothAlias) == "granted") BluetoothLink.askToTurnOn(activity)
+    if (access(bluetoothAlias) == "granted") BluetoothLink.permissionGranted(activity)
     invoke.resolve(permissionStates())
   }
 
