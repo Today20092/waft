@@ -424,8 +424,14 @@ impl Inner {
             let ((result, withdrawn), paused) = self
                 .with_route(&link.conn, report, canceller, cancel, true, racing)
                 .await;
-            // Gone, as opposed to answering: read before this side ends it.
-            let gone = link.conn.close_reason().is_some();
+            // PeerDrop can see the stream end before QUIC reports the
+            // connection closed. Check both before we close our own link.
+            let failure = match &result {
+                Ok(report) => report.error.as_ref(),
+                Err(error) => Some(error),
+            };
+            let gone = link.conn.close_reason().is_some()
+                || (to_contact && matches!(failure, Some(peerdrop::Error::Connection(_))));
             link.done();
             if withdrawn {
                 return Err(End::Cancelled);
