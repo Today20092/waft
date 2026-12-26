@@ -285,6 +285,7 @@ describe('History rows', () => {
 					missed: [sam],
 					results: { 'contact:sam': { delivery: 'unconfirmed', items: null } },
 					next: { 'contact:sam': 'check' },
+					needsAttention: true,
 					sources: [
 						{
 							name: 'lost.txt',
@@ -323,6 +324,7 @@ describe('History rows', () => {
 			missed: [ana],
 			sendAgainTo: [ana],
 			next: { 'contact:ana': 'sendAgain' },
+			needsAttention: true,
 			sources: [
 				{ name: 'two.txt', size: 1, source: { kind: 'path', path: 'two.txt' } },
 			] as HistoryEntry['sources'],
@@ -359,6 +361,7 @@ describe('History rows', () => {
 			sources: [
 				{ name: 'mix.txt', size: 1, source: { kind: 'path', path: 'mix.txt' } },
 			] as HistoryEntry['sources'],
+			needsAttention: true,
 			...more,
 		})
 	const named = {
@@ -392,7 +395,7 @@ describe('History rows', () => {
 		await act(async () => {})
 		expect(retryFailed).toHaveBeenCalledExactlyOnceWith('mix', [ana, people[2]])
 
-		fireEvent.click(screen.getByRole('button', { name: /mix\.txt/ }))
+		fireEvent.click(screen.getByRole('button', { name: 'mix.txt' }))
 		const sheet = within(await screen.findByRole('dialog'))
 		const offered = sheet
 			.getAllByRole('listitem')
@@ -497,6 +500,7 @@ describe('History rows', () => {
 			null,
 			{
 				sendAgainTo: [ana],
+				needsAttention: true,
 				sources: [
 					{
 						name: 'two.txt',
@@ -535,6 +539,7 @@ describe('History rows', () => {
 			null,
 			{
 				sendAgainTo: [ana],
+				needsAttention: true,
 				sources: [
 					{
 						name: 'two.txt',
@@ -589,6 +594,7 @@ describe('History rows', () => {
 			null,
 			{
 				sendAgainTo: [sam, ana],
+				needsAttention: true,
 				sources: [
 					{
 						name: 'two.txt',
@@ -751,6 +757,35 @@ describe('History’s places (#592)', () => {
 		await vi.waitFor(() =>
 			expect(document.activeElement?.textContent).toBe('Needs attention')
 		)
+	})
+
+	it('sets a failed send aside from its row, and asks nothing of it under Completed (#833)', async () => {
+		const { onEvent, emit } = liveCore()
+		const bad = row('bad', { kind: 'failed' } as never, null, {
+			needsAttention: true,
+			retries: { to: [sam], running: [], rows: [] },
+			next: { 'contact:sam': 'retryFailed' },
+			sources: [
+				{ name: 'bad.txt', size: 1, source: { kind: 'path', path: 'bad.txt' } },
+			] as HistoryEntry['sources'],
+		})
+		const dismissAttention = vi.fn(async () => {})
+		await showing([bad], { onEvent, dismissAttention } as Partial<WaftClient>)
+		const retry = { name: 'Retry failed for Sam' }
+		expect(place('Needs attention').getByRole('button', retry)).toBeTruthy()
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Move bad.txt to Completed' })
+		)
+		expect(dismissAttention).toHaveBeenCalledExactlyOnceWith('bad')
+		emit('history', [{ ...bad, needsAttention: false }])
+		const done = place('Completed')
+		expect(done.getByText('bad.txt')).toBeTruthy()
+		expect(done.queryByRole('button', retry)).toBeNull()
+		expect(done.queryByRole('button', { name: /to Completed/ })).toBeNull()
+		// Its sheet still offers it.
+		fireEvent.click(done.getByRole('button', { name: 'bad.txt' }))
+		const sheet = within(await screen.findByRole('dialog'))
+		expect(sheet.getByRole('button', { name: 'Retry failed' })).toBeTruthy()
 	})
 
 	it('opens the right one of two transfers, and follows it to its end', async () => {

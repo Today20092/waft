@@ -1,4 +1,8 @@
-import { ArrowDownLeftIcon, ArrowUpRightIcon } from '@phosphor-icons/react'
+import {
+	ArrowDownLeftIcon,
+	ArrowUpRightIcon,
+	XIcon,
+} from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
@@ -19,6 +23,8 @@ export interface HistoryEntry {
 	onClick?: () => void
 	/** Next steps on the row itself, such as Send again. */
 	actions?: { label: string; ariaLabel: string; onClick: () => void }[]
+	/** Sets the row aside without doing any of them: a ✕ after its actions. */
+	dismiss?: { ariaLabel: string; onClick: () => void }
 }
 
 export const toneText = {
@@ -51,8 +57,8 @@ export function HistoryList({
 							{g.entries.map((e, i) => {
 								// Under the title when there's an action, or several results
 								// (`outcomeText`), so the row fits a phone.
-								const below =
-									e.below || !!e.actions?.length || e.status.includes(' · ')
+								const acts = !!e.actions?.length || !!e.dismiss
+								const below = e.below || acts || e.status.includes(' · ')
 								const Arrow =
 									e.direction === 'in' ? ArrowDownLeftIcon : ArrowUpRightIcon
 								return (
@@ -129,10 +135,10 @@ export function HistoryList({
 												{e.status}
 											</span>
 										)}
-										{!!e.actions?.length && (
+										{acts && (
 											// Above the row's overlay, so each is its own tap target.
 											<span className="relative z-20 ms-auto flex shrink-0 flex-wrap justify-end gap-2">
-												{e.actions.map((a, n) => (
+												{e.actions?.map((a, n) => (
 													<Button
 														key={a.label}
 														size="sm"
@@ -143,6 +149,17 @@ export function HistoryList({
 														{a.label}
 													</Button>
 												))}
+												{e.dismiss && (
+													<Button
+														size="icon-sm"
+														variant="ghost"
+														className="text-muted-foreground"
+														aria-label={e.dismiss.ariaLabel}
+														onClick={e.dismiss.onClick}
+													>
+														<XIcon aria-hidden />
+													</Button>
+												)}
 											</span>
 										)}
 									</motion.li>

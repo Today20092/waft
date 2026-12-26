@@ -363,6 +363,7 @@ export const en = {
 	'history.cancelItem': 'Cancel {title}',
 	'history.sentAgain': 'Sent again',
 	'history.handled': 'Move to Completed',
+	'history.handledItem': 'Move {title} to Completed',
 	'history.showOlder': 'Show older',
 	'history.status.heldExpired': 'Expired: not delivered',
 	'history.holderSays':

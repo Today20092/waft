@@ -455,6 +455,11 @@ export function HistoryPage() {
 			tone: toneOf(rec),
 			onClick: () => setOpenId(rec.id),
 		}
+		if (rec.needsAttention)
+			entry.dismiss = {
+				ariaLabel: t('history.handledItem', { title: entry.title }),
+				onClick: () => handled(rec),
+			}
 		const nameOf = (recipients: Recipient[]) =>
 			peerOf({ recipients }, devices, t).name
 		const again = resent[rec.id]
@@ -486,6 +491,8 @@ export function HistoryPage() {
 				}),
 				onClick: () => sendAgain(rec, left),
 			})
+		// Completed only records: its rows ask nothing, and the sheet has it all (#833).
+		if (!rec.needsAttention) actions.length = 0
 		if (again?.filesGone) {
 			const to = again.to ?? rec.sendAgainTo
 			entry.status = again.error ?? ''
