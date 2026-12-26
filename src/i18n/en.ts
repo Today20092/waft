@@ -1031,7 +1031,7 @@ export const en = {
 	'offline.step3': 'Open Waft on both and send as usual.',
 	'offline.start': 'Start network',
 	'offline.stop': 'Stop network',
-	'offline.failed': 'Couldn’t start the network',
+	'offline.failed': 'Couldn’t update the offline network',
 	'offline.scan': 'Scan with the other device’s camera to join.',
 	'offline.qrLabel': 'QR code to join the Wi-Fi network {name}',
 	'offline.name': 'Network',
