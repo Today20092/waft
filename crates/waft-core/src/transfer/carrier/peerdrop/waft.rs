@@ -584,6 +584,11 @@ impl Inner {
             {
                 log::warn!("couldn't pause a declined Drop folder: {e}");
             }
+            // An offer slot can be full during a burst after a restart.
+            // Nobody said no, so keep a contact's delivery in the Outbox.
+            if reason == R::Busy && matches!(recipient, Recipient::Contact { .. }) {
+                return Err(End::Unreachable(CoreError::Busy));
+            }
             // As over `waft/control/1`, where a refusal read as a no too.
             if matches!(reason, R::UserDeclined | R::Unauthorized | R::Busy) {
                 return Ok(End::Declined);
