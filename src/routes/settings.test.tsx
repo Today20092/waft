@@ -32,6 +32,8 @@ const platform = vi.hoisted(() => ({
 	desktop: true,
 	android: false,
 	playServices: true,
+	// Bluetooth's permission now, and after the system asked.
+	bluetooth: [null, null] as (string | null)[],
 }))
 vi.mock('@/lib/platform', async (original) => ({
 	...(await original<typeof import('@/lib/platform')>()),
@@ -101,6 +103,7 @@ async function openSettings(
 			accent: 'periwinkle',
 			installUpdatesAutomatically,
 			wakeByPush: true,
+			bluetoothNearby: false,
 			holdForMyDevices: holdOn,
 			holdForContacts: false,
 			holdRightAway: false,
@@ -109,13 +112,17 @@ async function openSettings(
 			heldDir: null,
 			...notify,
 		}),
-		askPermission: async () => client.permissions(),
+		askPermission: async () => {
+			platform.bluetooth = [platform.bluetooth[1], platform.bluetooth[1]]
+			return client.permissions()
+		},
 		permissions: async () => ({
 			notifications:
 				(globalThis.Notification?.permission as string) === 'denied'
 					? 'blocked'
 					: 'granted',
 			localNetwork: null,
+			bluetooth: platform.bluetooth[0],
 			pushWake: platform.android && platform.playServices,
 		}),
 		checkForUpdate,
@@ -153,6 +160,41 @@ describe('Settings → What’s new', () => {
 		fireEvent.click(screen.getByRole('button', { name: /What's new/ }))
 		await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
 		expect(screen.getByRole('dialog', { name: "What's new" })).not.toBeNull()
+	})
+})
+
+describe('Settings → Bluetooth', () => {
+	afterEach(() => {
+		cleanup()
+		platform.bluetooth = [null, null]
+	})
+	const name = /Find phones over Bluetooth/
+	const turnOn = async (now: string, asked: string) => {
+		platform.bluetooth = [now, asked]
+		const { patchSettings } = await openSettings(null)
+		fireEvent.click(screen.getByRole('switch', { name }))
+		await settle()
+		return patchSettings
+	}
+
+	it('turns on once the system allows it', async () => {
+		const patch = await turnOn('ask', 'granted')
+		expect(patch).toHaveBeenCalledWith({ bluetoothNearby: true })
+	})
+
+	it('stays off when the user refuses', async () => {
+		expect(await turnOn('ask', 'blocked')).not.toHaveBeenCalled()
+	})
+
+	it('is greyed out on an old phone, and absent elsewhere', async () => {
+		platform.bluetooth = ['unsupported', 'unsupported']
+		await openSettings(null)
+		const row = screen.getByRole('switch', { name })
+		expect(row.getAttribute('aria-disabled')).toBe('true')
+		cleanup()
+		platform.bluetooth = [null, null]
+		await openSettings(null)
+		expect(screen.queryByRole('switch', { name })).toBeNull()
 	})
 })
 

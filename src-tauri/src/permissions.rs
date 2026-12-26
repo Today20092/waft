@@ -15,6 +15,8 @@ pub enum Access {
     Ask,
     /// Only the system's settings can turn it on.
     Blocked,
+    /// This device can't do it at all.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -22,6 +24,7 @@ pub enum Access {
 pub enum Permission {
     Notifications,
     LocalNetwork,
+    Bluetooth,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -31,6 +34,10 @@ pub struct Permissions {
     /// `None` where the system has no such permission (before Android 16,
     /// desktop) or can't report it (iOS, which asks on first use).
     pub local_network: Option<Access>,
+    /// Finding phones over Bluetooth (ADR 0025); `None` where Waft has no such
+    /// thing. Asked for only once the user turns it on.
+    #[serde(default)]
+    pub bluetooth: Option<Access>,
     /// Whether a push can wake Waft here (ADR 0016): Android with Google Play
     /// Services. Without it Wake by push can't work, so the UI hides it.
     #[serde(default)]
@@ -57,6 +64,7 @@ pub async fn permissions() -> Result<Permissions> {
     Ok(Permissions {
         notifications,
         local_network: None,
+        bluetooth: None,
         push_wake: false,
     })
 }
@@ -164,7 +172,7 @@ pub(crate) mod macos {
     /// Settings once it has been answered.
     pub async fn ask_notifications() -> Result<()> {
         match notifications().await {
-            Access::Granted => Ok(()),
+            Access::Granted | Access::Unsupported => Ok(()),
             Access::Ask => {
                 let rx = {
                     let (send, rx) = answer();

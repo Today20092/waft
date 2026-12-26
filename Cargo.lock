@@ -7805,6 +7805,7 @@ dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
  "block2",
+ "data-encoding",
  "dirs 7.0.0",
  "fs4",
  "jni 0.21.1",

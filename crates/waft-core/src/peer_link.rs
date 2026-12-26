@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -39,7 +40,8 @@ pub trait PeerLink: Send + Sync {
     fn start(&self, events: mpsc::Sender<PeerLinkEvent>);
 
     /// `Some`: show this device over Bluetooth, carrying this hint, and look
-    /// for others. `None`: do neither, and answer nobody.
+    /// for others. `None`: do neither, and take no new calls; those under way
+    /// go on.
     fn set_visible(&self, hint: Option<[u8; 8]>);
 
     /// Sends `request` to a device a `Seen` named, and returns its one answer.
@@ -120,6 +122,7 @@ const IDLE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 /// This device's side of every Peer link.
 pub(crate) struct PeerLinks {
     link: Option<Arc<dyn PeerLink>>,
+    in_view: AtomicBool,
     /// Held by the one Wi-Fi link there can be at a time, hosted or joined.
     wifi: Arc<tokio::sync::Mutex<()>>,
     /// The device a hosted network is for.
@@ -153,6 +156,7 @@ impl PeerLinks {
     pub(crate) fn new(link: Option<Arc<dyn PeerLink>>) -> Self {
         Self {
             link,
+            in_view: AtomicBool::new(false),
             wifi: Arc::default(),
             guest: Mutex::default(),
             joined: Mutex::default(),
@@ -360,9 +364,23 @@ async fn call(
 }
 
 impl Inner {
-    /// Whether strangers may see this device.
+    /// Whether strangers may see this device over Bluetooth.
     fn open_to_all(&self) -> bool {
-        self.settings.get().discoverability == Discoverability::Everyone
+        let settings = self.settings.get();
+        settings.bluetooth_nearby && settings.discoverability == Discoverability::Everyone
+    }
+
+    pub(crate) fn bluetooth_view(&self, visible: bool) {
+        if self.peer_links.in_view.swap(visible, Ordering::Relaxed) != visible {
+            self.show_over_bluetooth();
+        }
+    }
+
+    /// Tells the radios whether to show this device, with a new hint: only
+    /// while strangers may see it and Waft is on screen.
+    pub(crate) fn show_over_bluetooth(&self) {
+        let in_view = self.peer_links.in_view.load(Ordering::Relaxed);
+        self.peer_links.set_visible(in_view && self.open_to_all());
     }
 
     /// Bluetooth heard a device: refreshes a listed one, asks any other.
@@ -416,6 +434,7 @@ impl Inner {
             device_kind: card.kind,
             app: NearbyApp::Waft,
             app_name: None,
+            over_bluetooth: true,
         };
         self.nearby.saw_bluetooth(device, seen, Instant::now());
     }
@@ -510,7 +529,10 @@ impl Inner {
         let refuse = |answer: oneshot::Sender<_>| {
             let _ = answer.send(handover::REFUSAL.to_vec());
         };
-        if !self.open_to_all() || request.len() > handover::MAX_MESSAGE {
+        if !self.peer_links.in_view.load(Ordering::Relaxed)
+            || !self.open_to_all()
+            || request.len() > handover::MAX_MESSAGE
+        {
             return refuse(answer);
         }
         let me = self.node.endpoint.secret_key();
