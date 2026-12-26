@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Contact } from '@/core'
-import { groupPeople, onePerPerson } from './people'
+import { groupPeople, inSendOrder, onePerPerson } from './people'
 
 const contact = (id: string, person = id, extra: Partial<Contact> = {}) =>
 	({ id, person, others: [], online: false, ...extra }) as Contact
@@ -19,6 +19,15 @@ describe('people', () => {
 			['laptop', ['laptop', 'phone']],
 		])
 		expect(people[1]?.others.map((d) => d.id)).toEqual(['watch'])
+	})
+
+	it('can reach a person over Bluetooth and prefers their online device', () => {
+		const offline = contact('watch', 'me')
+		const nearby = contact('phone', 'me', { overBluetooth: true })
+		const online = contact('computer', 'me', { online: true })
+		expect(inSendOrder([offline, nearby])).toEqual([nearby, offline])
+		expect(onePerPerson([offline, nearby])[0]?.to).toBe(nearby)
+		expect(onePerPerson([offline, nearby, online])[0]?.to).toBe(online)
 	})
 
 	it('lists a person once, addressed to a device that is online', () => {

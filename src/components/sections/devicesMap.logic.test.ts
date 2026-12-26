@@ -11,6 +11,7 @@ const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	pairedAtMs: 0,
 	acceptedDropFolders: [],
 	saveDir: null,
+	overBluetooth: false,
 	seals: true,
 	holds: false,
 	holdsForContacts: false,
