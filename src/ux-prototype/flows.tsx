@@ -50,6 +50,7 @@ import { SettingsList } from '@/components/sections/SettingsList'
 import { ShareLink } from '@/components/sections/ShareLink'
 import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { NotificationPreview } from '@/components/sections/settings/NotificationPreview'
 import { TransferProgress } from '@/components/sections/TransferSheet'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { VersionRow } from '@/components/sections/VersionRow'
@@ -87,6 +88,7 @@ import { HistoryPage } from '@/routes/history'
 import { HoldingPage } from '@/routes/holding'
 import { MePage } from '@/routes/me'
 import { ReceivePage } from '@/routes/receive'
+import { SettingsPage } from '@/routes/settings'
 
 export interface State {
 	id: string
@@ -581,6 +583,28 @@ const holdingClient = {
 	}),
 	patchSettings: async () => ({}),
 	dropHeld: async () => {},
+} as unknown as WaftClient
+const settingsClient = {
+	...holdingClient,
+	holding: async () => ({ ...holdingSample, available: false, items: [] }),
+	permissions: async () => ({
+		notifications: 'granted',
+		localNetwork: null,
+		bluetooth: null,
+		pushWake: false,
+	}),
+	getSettings: async () => ({
+		discoverability: 'everyone',
+		downloadDir: { kind: 'default' },
+		autoAcceptFromMyDevices: true,
+		notifications: true,
+		notifyAttentionOnly: false,
+		notifyPrivate: false,
+		sounds: true,
+		haptics: true,
+		theme: 'system',
+		accent: 'periwinkle',
+	}),
 } as unknown as WaftClient
 /** Programs the owner let in (ADR 0019). */
 const appsClient = {
@@ -3350,50 +3374,22 @@ export const flows: Flow[] = [
 				id: 'main',
 				label: 'Main',
 				screen: (
-					<ScreenShell title="Settings" nav="settings">
-						<SettingsList
-							label="Receiving"
-							rows={[
-								{
-									kind: 'value',
-									label: 'Save to',
-									value: 'Downloads/Waft',
-								},
-								{ kind: 'toggle', label: 'Show me on nearby Wi-Fi', on: true },
-							]}
-						/>
-						<SettingsList
-							label="App"
-							rows={[
-								{ kind: 'value', label: 'Theme', value: 'System' },
-								{
-									kind: 'toggle',
-									label: 'Start at login',
-									description: 'So contacts can reach you',
-									on: false,
-								},
-							]}
-						/>
-						<SettingsList
-							label="Help"
-							rows={[
-								{
-									kind: 'toggle',
-									label: 'Share whether sends work',
-									description:
-										'Once a day, Waft tells us how many sends finished and how many failed. No names, no files, nothing that points to you.',
-									on: true,
-								},
-								{ kind: 'value', label: "See exactly what's sent", value: '' },
-							]}
-						/>
-						<div className="flex items-center justify-between px-1 text-muted-foreground text-xs">
-							<span>Relay</span>
-							<Switch defaultChecked aria-label="Use relay" />
+					<CoreProvider client={withActivity(settingsClient)}>
+						<SettingsPage />
+					</CoreProvider>
+				),
+			},
+			...([false, true] as const).map((hideNames) => ({
+				id: hideNames ? 'private' : 'notification',
+				label: hideNames ? 'Hide names on' : 'Hide names off',
+				screen: (
+					<ScreenShell title="Notifications" nav="settings">
+						<div className="rounded-3xl bg-muted/60 py-3">
+							<NotificationPreview level="all" hideNames={hideNames} />
 						</div>
 					</ScreenShell>
 				),
-			},
+			})),
 			...shareLogStates,
 			{
 				id: 'usage-ask',
