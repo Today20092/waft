@@ -2,7 +2,7 @@ import { cn } from '@/lib/utils'
 import { AddFace, type Contact, ContactFace } from './ContactFace'
 
 const tile =
-	'grid h-full min-h-30.5 w-full place-items-center rounded-[1.25rem] bg-muted/60 py-2.5 outline-none transition-[scale] duration-500 ease-spring hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-primary/15 aria-pressed:ring-2 aria-pressed:ring-primary aria-pressed:ring-inset motion-safe:active:scale-95 motion-safe:active:duration-100 motion-safe:active:ease-out'
+	'grid h-full min-h-30.5 w-full place-items-center rounded-[1.25rem] bg-muted/60 py-2.5 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-primary/15 aria-pressed:ring-2 aria-pressed:ring-primary aria-pressed:ring-inset'
 export function FaceRow({
 	label,
 	contacts,
@@ -34,6 +34,7 @@ export function FaceRow({
 						<li key={key}>
 							<button
 								type="button"
+								data-press
 								aria-pressed={isSelected}
 								onClick={() => onSelect?.(i)}
 								className={tile}
@@ -61,7 +62,7 @@ export function FaceRow({
 				})}
 				{add && (
 					<li>
-						<button type="button" onClick={onAdd} className={tile}>
+						<button type="button" data-press onClick={onAdd} className={tile}>
 							<AddFace label={add} />
 						</button>
 					</li>

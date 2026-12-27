@@ -1,6 +1,7 @@
 import { CaretRightIcon } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { ReactNode } from 'react'
+import { cascade } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
 
@@ -96,7 +97,7 @@ export function ContactList({
 									animate={{
 										opacity: 1,
 										y: 0,
-										transition: { delay: Math.min(i, 8) * 0.03 },
+										transition: cascade(i),
 									}}
 									exit={{ opacity: 0, scale: 0.96 }}
 									className="flex items-center gap-2"

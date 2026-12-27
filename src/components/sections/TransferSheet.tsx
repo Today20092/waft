@@ -39,7 +39,7 @@ export function TransferProgress({ who, item, value, done, line }: Progress) {
 			>
 				<div
 					className={cn(
-						'h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none',
+						'h-full rounded-full transition-[width] duration-(--fade-slow) motion-reduce:transition-none',
 						done ? 'bg-success' : 'bg-primary'
 					)}
 					style={{ width: `${value}%` }}

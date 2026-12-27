@@ -6,6 +6,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
+import { cascade } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
 
@@ -69,7 +70,7 @@ export function HistoryList({
 										animate={{
 											opacity: 1,
 											y: 0,
-											transition: { delay: Math.min(i, 8) * 0.03 },
+											transition: cascade(i),
 										}}
 										exit={{ opacity: 0, scale: 0.96 }}
 										className="relative flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-2 has-[>button:hover]:bg-muted/60"

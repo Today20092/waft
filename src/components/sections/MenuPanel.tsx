@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useTranslation } from '@/i18n'
 import { itemsTitle, toFace } from '@/lib/format'
+import { fade } from '@/lib/motion'
 import { canStop, type PanelPerson } from '@/lib/panel'
 import { cn } from '@/lib/utils'
 import { ContactFace } from './ContactFace'
@@ -256,7 +257,7 @@ function PersonRow({
 					initial={{ opacity: 0, scale: 0.8 }}
 					animate={{ opacity: 1, scale: 1 }}
 					exit={{ opacity: 0, scale: 0.8 }}
-					transition={{ duration: 0.12 }}
+					transition={fade.fast}
 					className="absolute inset-y-0 right-2 flex items-center"
 				>
 					{stoppable ? (

@@ -8,6 +8,7 @@ import {
 	type Variants,
 } from 'motion/react'
 import { useId, useMemo } from 'react'
+import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 export type TextMorphProps = {
@@ -25,12 +26,7 @@ const defaultVariants: Variants = {
 	initial: { opacity: 0 },
 }
 
-const defaultTransition: Transition = {
-	damping: 18,
-	mass: 0.3,
-	stiffness: 280,
-	type: 'spring',
-}
+const defaultTransition: Transition = spring.tick
 
 export function TextMorph({
 	children,

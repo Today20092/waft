@@ -9,7 +9,7 @@ export function DropOverlay({ show }: { show: boolean }) {
 		<div
 			aria-hidden={!show}
 			className={cn(
-				'pointer-events-none fixed inset-0 z-70 flex items-end justify-center border-4 border-primary bg-primary/10 pb-24 transition-opacity duration-150',
+				'pointer-events-none fixed inset-0 z-70 flex items-end justify-center border-4 border-primary bg-primary/10 pb-24 transition-opacity duration-(--fade-fast)',
 				!show && 'opacity-0'
 			)}
 		>
