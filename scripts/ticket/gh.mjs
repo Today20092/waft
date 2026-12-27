@@ -3,15 +3,38 @@
 // about 0.4 s, so the board used to take 20 s as 25 serial REST calls.
 import { execFileSync } from 'node:child_process'
 import * as z from 'zod'
-import { CLAIMED_LABEL, PRIORITY_LABELS, READY_LABEL } from './ticket.mjs'
+import {
+	CLAIMED_LABEL,
+	PRIORITY_LABELS,
+	READY_LABEL,
+	TicketError,
+} from './ticket.mjs'
+
+/** A failed `gh` call, told by what gh printed: Node's own message repeats the whole GraphQL query. */
+export function ghError(args, error) {
+	const said =
+		String(error.stderr ?? '').trim() ||
+		(error.code === 'ENOENT' ? 'gh is not installed.' : String(error.code))
+	const auth = /auth|HTTP 401/i.test(said)
+	return new TicketError(
+		`gh ${args.slice(0, 2).join(' ')} failed: ${said.split('\n').slice(0, 3).join(' ').slice(0, 300)}`,
+		'github_failed',
+		auth ? [{ run: 'gh auth status', ready: true }] : []
+	)
+}
 
 // execFileSync passes arguments without a shell, so bodies need no quoting on Windows.
-const gh = (...args) =>
-	execFileSync('gh', args, {
-		encoding: 'utf8',
-		stdio: ['ignore', 'pipe', 'pipe'],
-		maxBuffer: 64 * 1024 * 1024, // the whole board comes back in one response
-	})
+const gh = (...args) => {
+	try {
+		return execFileSync('gh', args, {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			maxBuffer: 64 * 1024 * 1024, // the whole board comes back in one response
+		})
+	} catch (error) {
+		throw ghError(args, error)
+	}
+}
 const json = (schema, ...args) => schema.parse(JSON.parse(gh(...args)))
 
 /** Runs `fields` inside this repository's GraphQL `repository { }` and returns that object. */
@@ -34,7 +57,11 @@ const page = (after) =>
 	`first: 100${after === undefined ? '' : `, after: ${JSON.stringify(after)}`}`
 const connection = (name, args, nodes) => (after) =>
 	`${name}(${page(after)}${args}) { ${INFO} nodes { ${nodes} } }`
-const comments = connection('comments', '', 'fullDatabaseId body createdAt')
+const comments = connection(
+	'comments',
+	'',
+	'fullDatabaseId body createdAt authorAssociation'
+)
 const files = connection('files', '', 'path')
 const READY_FIELDS =
 	'number title state assignees { totalCount } labels(first: 100) { nodes { name } } issueDependenciesSummary { blockedBy }'
@@ -55,6 +82,12 @@ function all(first, next) {
 	}
 	return nodes
 }
+
+// Anyone can comment on a public issue. Only people who can push may claim, or their text would
+// reach every agent that reads the board, and one comment could block an issue.
+const TRUSTED = ['OWNER', 'MEMBER', 'COLLABORATOR']
+// Outside text goes to terminals and agents: no control, bidi or invisible characters.
+const clean = (text) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
 
 // REST `id` and GraphQL `fullDatabaseId` are the same number; `databaseId` is an Int that will overflow.
 const Comment = z
@@ -82,14 +115,14 @@ const ReadyIssue = z
 	})
 	.transform((i) => ({
 		number: i.number,
-		title: i.title,
+		title: clean(i.title),
 		assignees: i.assignees.totalCount,
 		openBlockers: i.issueDependenciesSummary?.blockedBy ?? 0,
 	}))
 const PullRequest = z.object({
 	number: z.number(),
 	url: z.string(),
-	title: z.string(),
+	title: z.string().transform(clean),
 	body: z.string(),
 })
 
@@ -133,9 +166,9 @@ export function readBoard(run, { issue, frontier = false, map } = {}) {
 	const list = (alias) =>
 		all(data[alias], (after) => run(`${alias}: ${lists[alias](after)}`)[alias])
 	const trail = (number, first) =>
-		all(first, one('issue', number, 'comments', comments)).map((c) =>
-			Comment.parse(c)
-		)
+		all(first, one('issue', number, 'comments', comments))
+			.filter((c) => TRUSTED.includes(c.authorAssociation))
+			.map((c) => Comment.parse(c))
 
 	const result = {
 		pullRequests: list('pullRequests').map((pr) => ({

@@ -42,6 +42,8 @@ pnpm ticket claim <n> --scope <paths you will touch>
 
 A claim lasts 4 hours: renew it with `pnpm ticket heartbeat <n>`. When your PR opens, `pnpm ticket pr <n> <url>` attaches it and the claim stops expiring. `AGENTS.md`, "Agent threads", lists every command.
 
+Only comments by people who can push count as claims. In the shared checkout, your claim carries the start of your thread's id, so two threads there don't take each other's.
+
 ## Move the board label
 
 User-facing features carry a board label that usewaft.app/ideas reads. It moves with the work:

@@ -4,6 +4,7 @@ import { readBoard } from './gh.mjs'
 import {
 	attachPr,
 	board,
+	capped,
 	claim,
 	heartbeat,
 	reap,
@@ -117,6 +118,72 @@ describe('pnpm ticket', () => {
 			kind: 'refused',
 			reason: 'open_pr',
 		})
+	})
+
+	it('tells a rerun by the owner to renew, and restores the label', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		claim(gh.deps('a'), 7, ['docs'])
+		gh.claimed.delete(7) // a crash between the comment and the label
+		expect(claim(gh.deps('a'), 7, ['docs'])).toMatchObject({
+			reason: 'already_claimed',
+			next: [{ run: 'pnpm ticket heartbeat 7', ready: true }],
+		})
+		expect(gh.claimed.has(7)).toBe(true)
+		expect(claim(gh.deps('b'), 7, ['docs']).next).toEqual([
+			{ run: 'pnpm ticket next', ready: true },
+		])
+	})
+
+	it('leaves the same state when release or pr runs twice', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		claim(gh.deps('a'), 7, ['docs'])
+		expect(attachPr(gh.deps('a'), 7, 'u51')).toEqual({ changed: true })
+		expect(attachPr(gh.deps('a'), 7, 'u51')).toEqual({ changed: false })
+		expect(release(gh.deps('a'), 7, 'done')).toEqual({ changed: true })
+		gh.claimed.add(7) // the first run was cut short before the label went
+		expect(release(gh.deps('a'), 7, 'done')).toEqual({ changed: false })
+		expect(gh.claimed.has(7)).toBe(false)
+		expect(gh.comments.get(7)).toHaveLength(3)
+	})
+
+	it('tells threads in the shared checkout apart, and knows their older claims', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		claim(gh.deps('d/waft@one'), 7, ['docs'])
+		expect(() => heartbeat(gh.deps('d/waft@two'), 7)).toThrow('is claimed by')
+		claim(gh.deps('d/waft'), 8, ['docs'])
+		expect(heartbeat(gh.deps('d/waft@two'), 8).issue).toBe(8)
+	})
+
+	it('caps the board, says what it left out, and keeps its shape', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		for (const number of [3, 2, 1])
+			gh.ready.push({ number, title: '', assignees: 0, openBlockers: 0 })
+		const b = board(gh.deps('a'))
+		expect(capped(b, 2).frontier).toHaveLength(2)
+		expect(capped(b, 2).omitted).toEqual({ frontier: 1, pullRequests: 0 })
+		expect(capped(b, 0).frontier).toHaveLength(3)
+		// What --json prints: add to it, don't rename or remove.
+		expect(Object.keys(capped(b, 0)).sort()).toEqual([
+			'expired',
+			'frontier',
+			'live',
+			'notice',
+			'omitted',
+			'overlaps',
+			'pullRequests',
+		])
+		claim(gh.deps('a'), 1, ['docs'])
+		expect(Object.keys(board(gh.deps('a')).live[0]).sort()).toEqual([
+			'agent',
+			'branch',
+			'claimId',
+			'claimedAt',
+			'commentId',
+			'expiresAt',
+			'issue',
+			'pr',
+			'scope',
+		])
 	})
 
 	it('expires a lease after four hours unless renewed, and reaps it', () => {
@@ -242,6 +309,7 @@ describe('readBoard', () => {
 		fullDatabaseId: String(id),
 		body: `c${id}`,
 		createdAt: '2026-12-10T10:00:00Z',
+		authorAssociation: 'OWNER',
 	})
 	const readyIssue = (number, more = {}) => ({
 		number,
@@ -352,7 +420,13 @@ describe('readBoard', () => {
 			'pullRequests: ': {
 				pullRequests: pageOf([]),
 				claimed: pageOf([]),
-				issue: { comments: pageOf([comment(9)]) },
+				issue: {
+					// A stranger's comment is no claim.
+					comments: pageOf([
+						{ ...comment(8), authorAssociation: 'NONE' },
+						comment(9),
+					]),
+				},
 				map: {
 					subIssues: pageOf(
 						[

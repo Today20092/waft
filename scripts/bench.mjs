@@ -1,6 +1,6 @@
 // Measures Waft's size, connection counts and speed (#268, #269).
 //   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>]
-//     [--same-code]
+//     [--same-code] [--json]
 // Groups: web, wasm, desktop, android are sizes, shown against bench/budgets.json and never
 // failing; counts are held to it (over budget exits 1); net, wan and start are timings, shown as a
 // trend and never failing, though one with a ceiling in bench/budgets.json says `over` past it.
@@ -9,7 +9,8 @@
 // group must have its output. --compare measures web, counts, net and wan at <ref> too, in a
 // temporary worktree, and shows each change. For net and wan the two builds take turns, and a
 // change counts only when their runs separate (`verdict`). They are skipped when the core is the
-// same at <ref>, unless --same-code asks for them, to see the noise. Writes bench/results.json.
+// same at <ref>, unless --same-code asks for them, to see the noise. Writes bench/results.json, which
+// --json also prints, alone on stdout.
 import { execFileSync, execSync, spawn } from 'node:child_process'
 import {
 	copyFileSync,
@@ -25,6 +26,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliCompressSync, constants } from 'node:zlib'
+import { closest } from './closest.mjs'
 
 const BUDGETS = 'bench/budgets.json'
 // A budget sits this far above its baseline: growth since the last --accept stays small, and a new
@@ -507,7 +509,7 @@ function measureInTurns(dir, names) {
 	const found = {}
 	for (const name of names)
 		for (let round = 0; round < rounds; round++) {
-			console.log(`${name}: round ${round + 1} of ${rounds}`)
+			console.error(`${name}: round ${round + 1} of ${rounds}`)
 			const turn = [
 				['samples', here],
 				['base', there],
@@ -539,7 +541,8 @@ function measureInTurns(dir, names) {
 function measureAt(ref, names, paired) {
 	const dir = mkdtempSync(join(tmpdir(), 'waft-bench-'))
 	const out = join(dir, '..', `${dir.split(/[\\/]/).pop()}.json`)
-	const sh = (command) => execSync(command, { cwd: dir, stdio: 'inherit' })
+	const sh = (command) =>
+		execSync(command, { cwd: dir, stdio: ['ignore', 2, 2] })
 	execFileSync('git', ['worktree', 'add', '--detach', dir, ref], {
 		stdio: 'ignore',
 	})
@@ -552,7 +555,7 @@ function measureAt(ref, names, paired) {
 			execFileSync(
 				process.execPath,
 				[fileURLToPath(import.meta.url), ...names, '--json-out', out],
-				{ cwd: dir, stdio: 'inherit' }
+				{ cwd: dir, stdio: ['ignore', 2, 2] }
 			)
 		return {
 			values: names.length ? JSON.parse(readFileSync(out, 'utf8')) : {},
@@ -571,7 +574,35 @@ const flag = (argv, name) => {
 	return at < 0 ? undefined : (argv[at + 1] ?? '')
 }
 
+const USAGE = `Usage: pnpm bench [group...] [options]
+Groups: ${Object.keys(groups).join(', ')}. With none: every built group except ${SLOW.join(', ')}.
+  --compare <git ref>   measure that commit too, and show each change
+  --accept "<reason>"   make the measured values the new baselines in ${BUDGETS} (undo: git checkout -- ${BUDGETS})
+  --explain             show what a size is made of
+  --same-code           time net and wan even when the core did not change
+  --markdown <file>     write the table for a pull request
+  --json                print the results as one JSON document on stdout; the rest goes to stderr
+Example: pnpm bench net --compare origin/main
+Exit codes: 0 done, 1 a count over budget, a missing build or a wrong command.
+What each metric means: docs/performance.md`
+const FLAGS = [
+	'--accept',
+	'--compare',
+	'--explain',
+	'--help',
+	'--json',
+	'--json-out',
+	'--markdown',
+	'--same-code',
+]
+
 async function main(argv) {
+	if (argv.includes('--help') || argv.includes('-h')) {
+		console.log(USAGE)
+		return 0
+	}
+	const json = argv.includes('--json')
+	const say = json ? console.error : console.log
 	const reason = flag(argv, '--accept')
 	const ref = flag(argv, '--compare')
 	const markdown = flag(argv, '--markdown')
@@ -590,10 +621,21 @@ async function main(argv) {
 		}
 	const values = new Set([reason, ref, markdown, jsonOut])
 	const named = argv.filter((a) => !a.startsWith('--') && !values.has(a))
+	const wrong = argv.find(
+		(a) => a.startsWith('--') && !values.has(a) && !FLAGS.includes(a)
+	)
+	if (wrong) {
+		const near = closest(wrong, FLAGS)
+		console.error(
+			`Unknown option ${wrong}.${near ? ` Did you mean ${near}?` : ''} See: pnpm bench --help`
+		)
+		return 1
+	}
 	const unknown = named.filter((g) => !groups[g])
 	if (unknown.length) {
+		const near = closest(unknown[0], Object.keys(groups))
 		console.error(
-			`Unknown group ${unknown.join(', ')}. Groups: ${Object.keys(groups).join(', ')}.`
+			`Unknown group ${unknown.join(', ')}.${near ? ` Did you mean ${near}?` : ''} Groups: ${Object.keys(groups).join(', ')}.`
 		)
 		return 1
 	}
@@ -612,7 +654,7 @@ async function main(argv) {
 	const sameCode =
 		timed.length > 0 && !argv.includes('--same-code') && sameCore(ref)
 	if (sameCode)
-		console.log(
+		say(
 			`skip  ${timed.join(', ')}: the core is the same as at ${ref}, so a timing could only show noise. --same-code times it anyway.`
 		)
 	let failed = false
@@ -626,7 +668,7 @@ async function main(argv) {
 			if (named.length && !jsonOut) {
 				console.error(message)
 				failed = true
-			} else console.log(`skip  ${message}`)
+			} else say(`skip  ${message}`)
 			continue
 		}
 		try {
@@ -637,10 +679,9 @@ async function main(argv) {
 		} catch (e) {
 			// The other commit may predate this group's test: it simply has no numbers.
 			if (!jsonOut) throw e
-			console.log(`skip  ${g}: ${e.message.split('\n')[0]}`)
+			say(`skip  ${g}: ${e.message.split('\n')[0]}`)
 		}
-		if (argv.includes('--explain') && group.details)
-			console.log(group.details())
+		if (argv.includes('--explain') && group.details) say(group.details())
 	}
 	if (jsonOut) {
 		const numbers = Object.fromEntries(
@@ -659,9 +700,7 @@ async function main(argv) {
 			BUDGETS,
 			`${JSON.stringify(accept(budgets, measured, reason), null, '\t')}\n`
 		)
-		console.log(
-			`Accepted the baselines into ${BUDGETS}. Commit it with the change.`
-		)
+		say(`Accepted the baselines into ${BUDGETS}. Commit it with the change.`)
 	}
 	const base = ref
 		? measureAt(
@@ -703,6 +742,7 @@ async function main(argv) {
 		`${JSON.stringify(results, null, '\t')}\n`
 	)
 
+	if (json) console.log(JSON.stringify(results, null, 2))
 	for (const r of results) {
 		const delta =
 			r.delta_pct === null
@@ -712,13 +752,13 @@ async function main(argv) {
 		const vs = ref
 			? `, ${ref}: ${show(r.base, r.unit)}${r.vs_base_pct === null ? '' : ` (${change(r)})`}`
 			: ''
-		console.log(
+		say(
 			`${r.status.padEnd(8)} ${r.metric.padEnd(36)} ${show(r.value, r.unit).padStart(12)}${delta}${budget}${vs}`
 		)
 		// A shared CARGO_TARGET_DIR can hold another branch's old build: show which file was measured.
 		const file = measured[r.metric].file
 		if (file)
-			console.log(
+			say(
 				`${''.padEnd(9)}${file}, built ${statSync(file).mtime.toISOString().slice(0, 16)}`
 			)
 	}
@@ -737,14 +777,14 @@ async function main(argv) {
 	}
 	if (process.env.GITHUB_REF === 'refs/heads/main')
 		for (const r of nearBudget(results))
-			console.log(
+			say(
 				`::warning title=Near its size budget::${r.metric} is ${show(r.value, r.unit)}, ${Math.round((r.value / r.budget) * 100)}% of its budget of ${show(r.budget, r.unit)}. Shrink it, or accept a new baseline (docs/performance.md).`
 			)
 	const fresh = results.filter(
 		(r) => r.status === 'new' || r.status === 'improved'
 	)
 	if (fresh.length && !reason)
-		console.log(
+		say(
 			`\n${fresh.map((r) => r.metric).join(', ')}: new or smaller than the baseline. Lock it in: pnpm bench <group> --accept "<reason>"`
 		)
 	return failed ? 1 : 0

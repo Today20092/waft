@@ -2,6 +2,8 @@
 
 [PeerDrop](https://github.com/Today20092/peerdrop) is the open protocol Waft runs on. Waft speaks PeerDrop v2 (`/peerdrop/2`) directly to other Waft devices and other PeerDrop apps, and still answers PeerDrop v1 (`/peerdrop/1`) for older PeerDrop programs. Programs reach Waft under **Settings > App access** (first added in 0.15.0 on v1). With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
 
+To send _as_ the person, from their own Mac to their devices and contacts, use Waft's [command](../command-line.md) instead: `waft devices --json`, then `waft send --to <id> --json <file>`. `waft skill` prints its instructions for AI agents.
+
 ## Send files to Waft
 
 1. Install the [`peerdrop` command](https://github.com/Today20092/peerdrop/blob/main/crates/peerdrop-cli/README.md).

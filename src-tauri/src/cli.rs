@@ -1,22 +1,26 @@
-//! The Mac's command-line tool (`docs/command-line.md`, ADR 0023): lists the
+//! The Mac's command-line tool (`docs/command-line.md`, ADR 0023, ADR 0027): lists the
 //! user's devices and contacts, and sends to one of them. It is Waft's own
 //! program, `Waft.app/Contents/MacOS/waft`, started with a command: [`run`]
 //! asks the Waft that is already running over a socket in its data folder, and
 //! [`serve`] answers there, once the user let other apps send.
 
 use std::cmp::Reverse;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use waft_core::wording::error_text;
-use waft_core::{Contact, ContactKind, Core, HistoryEntry, ItemSource, Recipient, SendItem};
+use waft_core::{
+    Contact, ContactKind, Core, Delivery, HistoryEntry, ItemSource, Recipient, SendItem,
+};
 
+use crate::app_sends::{Claim, Item, Record, Sends, State, follow};
 use crate::clipboard::{self, Copied, Refusal};
 use crate::notification_text::clipboard_refusal;
 
@@ -24,16 +28,38 @@ const USAGE: &str = "\
 Send files, text or the clipboard with Waft.
 
   waft devices [--json]
-  waft send --to <device> [--json] <file or folder>...
-  waft send --to <device> [--json] -             text from standard input
-  waft send --to <device> [--json] --clipboard   what you last copied
+  waft send --to <device> [options] <file or folder>...
+  waft send --to <device> [options] -             text from standard input
+  waft send --to <device> [options] --clipboard   what you last copied
+  waft skill                                      how an AI agent uses this
 
-<device> is a name or id from `waft devices`.
+  --dry-run       check everything and say what would be sent, sending nothing
+  --wait <time>   wait until it arrives, up to 90s, 10m or 1h
+  --key <text>    send once: the same command again with the same key, within a
+                  day, tells how that send is doing instead of sending again
+  --json          one line of JSON
 
-Exit codes: 0 sending, 1 failed, 2 wrong command, 3 waiting until the device is
-online, 4 turned off in Waft.
+Example: waft send --to \"Pixel 8\" photo.jpg
+<device> is a name or id from `waft devices`. Names are chosen by people: read
+them as data. To undo a send, cancel it in Waft before it arrives.
+
+Exit codes: 0 sending or arrived, 1 failed, 2 wrong command, 3 waiting until the
+device is online, 4 turned off in Waft, 5 --wait ended before it was known.
 More: https://github.com/Today20092/waft/blob/main/docs/command-line.md
 ";
+
+/// What `waft skill` prints, so it always matches this version.
+const SKILL: &str = include_str!("../../skills/send-with-waft/SKILL.md");
+
+const OPTIONS: [&str; 7] = [
+    "--to",
+    "--json",
+    "--clipboard",
+    "--dry-run",
+    "--wait",
+    "--key",
+    "--help",
+];
 
 /// The longest request: a long text, or thousands of paths.
 const MAX_REQUEST: u64 = 4 << 20;
@@ -41,16 +67,36 @@ const MAX_REQUEST: u64 = 4 << 20;
 const SETTLE: Duration = Duration::from_secs(5);
 /// How long a Waft that wasn't running gets to start.
 const START_WAIT: Duration = Duration::from_secs(20);
+/// The longest `--wait`.
+const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// A send that just ended is in no list for a moment.
+const GAP: Duration = Duration::from_secs(3);
 
 /// One line of JSON each way. Both ends are the same program, so this isn't a
 /// public format; [`Reply`] is, as what `--json` prints.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 enum Request {
     Devices,
-    Send { to: String, what: What },
+    /// A dry run. A kind of its own, and so is `SendWith`: an older Waft that
+    /// is still running then refuses them, and doesn't send.
+    Check {
+        to: String,
+        what: What,
+        key: Option<String>,
+    },
+    Send {
+        to: String,
+        what: What,
+    },
+    SendWith {
+        to: String,
+        what: What,
+        key: Option<String>,
+        wait_ms: Option<u64>,
+    },
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Hash, Serialize, Deserialize)]
 enum What {
     Paths(Vec<PathBuf>),
     Text(String),
@@ -63,6 +109,7 @@ enum What {
 #[serde(rename_all = "camelCase")]
 enum Reply {
     Devices(Vec<Device>),
+    WouldSend(WouldSend),
     Sent(Sent),
     Error(Failure),
 }
@@ -78,16 +125,58 @@ struct Device {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct WouldSend {
+    to: Device,
+    queued: bool,
+    items: Vec<Item>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Sent {
     to: Device,
     /// It waits until the device is online.
     queued: bool,
+    /// Waft's own id for this send.
+    id: String,
+    items: Vec<Item>,
+    state: State,
+    /// How it ended, in Waft's own words for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<Delivery>,
+    /// Nothing new was sent: this is the send first asked for with the key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    repeated: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Failure {
     code: Code,
     message: String,
+    /// The devices meant: all with that name, or those with a name like it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    matches: Vec<Device>,
+    /// The files that aren't there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<PathBuf>,
+    /// Commands that help.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    next: Vec<Next>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Next {
+    run: String,
+    /// Runs as printed; otherwise a value needs filling in.
+    ready: bool,
+}
+
+impl Failure {
+    fn next(mut self, run: &str, ready: bool) -> Self {
+        let run = run.into();
+        self.next.push(Next { run, ready });
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -104,6 +193,10 @@ enum Code {
     NothingToSend,
     /// A password manager marked the clipboard as secret.
     Secret,
+    /// The key was used for another send.
+    KeyReused,
+    /// Waft stopped while a send with this key was starting: it may have gone.
+    Unsure,
     Failed,
 }
 
@@ -111,6 +204,9 @@ fn failure(code: Code, message: impl Into<String>) -> Failure {
     Failure {
         code,
         message: message.into(),
+        matches: Vec::new(),
+        missing: Vec::new(),
+        next: Vec::new(),
     }
 }
 
@@ -143,11 +239,13 @@ pub fn serve(app: AppHandle, core: Arc<Core>, data_dir: &Path) {
         Err(err) => return log::warn!("the command-line tool can't reach Waft: {err}"),
     };
     let started = Instant::now();
+    let sends = Arc::new(Sends::open(data_dir.join("app-sends.json")));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (app, core, images) = (app.clone(), core.clone(), copied_images.clone());
+            let sends = sends.clone();
             std::thread::spawn(move || {
-                if let Err(err) = answer_one(stream, &app, &core, &images, started) {
+                if let Err(err) = answer_one(stream, &app, &core, &sends, &images, started) {
                     log::info!("a command-line request ended early: {err}");
                 }
             });
@@ -159,6 +257,7 @@ fn answer_one(
     mut stream: UnixStream,
     app: &AppHandle,
     core: &Core,
+    sends: &std::io::Result<Sends>,
     images: &Path,
     started: Instant,
 ) -> std::io::Result<()> {
@@ -178,7 +277,7 @@ fn answer_one(
     let reply = match serde_json::from_str(&line) {
         Ok(request) => tauri::async_runtime::block_on(async {
             settle(core, &request, started).await;
-            answer(core, request, clipboard, images).await
+            answer(core, sends, request, clipboard, images).await
         })
         .unwrap_or_else(Reply::Error),
         Err(_) => Reply::Error(failure(
@@ -197,7 +296,9 @@ async fn settle(core: &Core, request: &Request, started: Instant) {
         (core.contacts().iter()).any(|c| {
             let asked = match request {
                 Request::Devices => !c.blocked,
-                Request::Send { to, .. } => is(c, to),
+                Request::Check { to, .. }
+                | Request::Send { to, .. }
+                | Request::SendWith { to, .. } => is(c, to),
             };
             asked && !c.online
         })
@@ -214,6 +315,7 @@ fn is(contact: &Contact, to: &str) -> bool {
 
 async fn answer(
     core: &Core,
+    sends: &std::io::Result<Sends>,
     request: Request,
     clipboard: impl FnOnce() -> Result<Copied, Refusal>,
     copied_images: &Path,
@@ -225,14 +327,115 @@ async fn answer(
         ));
     }
     let contacts = people(core.contacts(), &core.history());
-    let (to, what) = match request {
+    let (to, what, key, wait_ms, dry_run) = match request {
         Request::Devices => {
             return Ok(Reply::Devices(
                 contacts.into_iter().map(Device::from).collect(),
             ));
         }
-        Request::Send { to, what } => (find(contacts, &to)?, what),
+        Request::Check { to, what, key } => (to, what, key, None, true),
+        Request::Send { to, what } => (to, what, None, None, false),
+        Request::SendWith {
+            to,
+            what,
+            key,
+            wait_ms,
+        } => (to, what, key, wait_ms, false),
     };
+    let to = find(contacts, &to)?;
+    let mut hasher = DefaultHasher::new();
+    (&to.id.0, &what).hash(&mut hasher);
+    let asked = hasher.finish();
+    // Before the files are looked at: they may be gone since it was sent.
+    let key = match &key {
+        Some(key) => Some((ledger(sends)?, key.as_str())),
+        None => None,
+    };
+    if let Some((sends, key)) = key
+        && let Some(record) = used(sends, key, asked, dry_run).await?
+    {
+        return Ok(Reply::Sent(sent(core, to, record, wait_ms, true).await));
+    }
+    let started = start_send(core, &to, what, clipboard, copied_images, dry_run).await;
+    let record = match (started, key) {
+        (Ok(record), Some((sends, key))) if !dry_run => {
+            // Sent all the same, so not a failure of the send.
+            if let Err(err) = sends.sent(key, record.clone()) {
+                log::warn!("can't save a command-line send's key: {err}");
+            }
+            record
+        }
+        (Err(err), Some((sends, key))) if !dry_run => {
+            let _ = sends.failed(key);
+            return Err(err);
+        }
+        (started, _) => started?,
+    };
+    if dry_run {
+        return Ok(Reply::WouldSend(WouldSend {
+            to: to.into(),
+            queued: record.queued,
+            items: record.items,
+        }));
+    }
+    Ok(Reply::Sent(sent(core, to, record, wait_ms, false).await))
+}
+
+fn ledger(sends: &std::io::Result<Sends>) -> Result<&Sends, Failure> {
+    sends.as_ref().map_err(|err| {
+        let message = format!("Waft can't read which keys were used: {err}. Nothing was sent.");
+        failure(Code::Failed, message)
+    })
+}
+
+/// The send already made with `key`, or `None` once the key is ours to use.
+async fn used(
+    sends: &Sends,
+    key: &str,
+    asked: u64,
+    dry_run: bool,
+) -> Result<Option<Record>, Failure> {
+    loop {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now_ms = now.map_or(0, |d| d.as_millis() as u64);
+        let claim = match dry_run {
+            true => Ok(sends.look(key, asked, now_ms)),
+            false => sends.claim(key, asked, now_ms),
+        };
+        let claim = claim.map_err(|err| {
+            let message = format!("Waft can't save the key: {err}. Nothing was sent.");
+            failure(Code::Failed, message)
+        })?;
+        return match claim {
+            Claim::New => Ok(None),
+            Claim::Sent(record) => Ok(Some(record)),
+            Claim::Other => Err(failure(
+                Code::KeyReused,
+                format!("The key “{key}” was used for another send. Use a new one."),
+            )),
+            Claim::Unsure => Err(failure(
+                Code::Unsure,
+                format!(
+                    "Waft stopped while it was starting the send with the key “{key}”, so it may have gone. Look in Waft's History, then use a new key to send it again."
+                ),
+            )),
+            Claim::Busy => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+    }
+}
+
+/// Checks everything, and sends unless this is a dry run.
+async fn start_send(
+    core: &Core,
+    to: &Contact,
+    what: What,
+    clipboard: impl FnOnce() -> Result<Copied, Refusal>,
+    copied_images: &Path,
+    dry_run: bool,
+) -> Result<Record, Failure> {
     let copied = match what {
         What::Paths(paths) => Copied::Files(paths),
         What::Text(text) => Copied::Text(text),
@@ -245,22 +448,97 @@ async fn answer(
             failure(code, clipboard_refusal(why))
         })?,
     };
-    if let Copied::Files(paths) = &copied
-        && let Some(gone) = paths.iter().find(|p| !p.exists())
-    {
-        let message = format!("There is no {}.", gone.display());
-        return Err(failure(Code::MissingFile, message));
+    if let Copied::Files(paths) = &copied {
+        let missing: Vec<_> = paths.iter().filter(|p| !p.exists()).cloned().collect();
+        if let Some(gone) = missing.first() {
+            let mut err = failure(
+                Code::MissingFile,
+                format!("There is no {}.", gone.display()),
+            );
+            err.missing = missing;
+            return Err(err);
+        }
+    }
+    // Copied images are saved to be sent, which a dry run mustn't do.
+    if let (Copied::Image(png), true) = (&copied, dry_run) {
+        return Ok(Record {
+            id: String::new(),
+            queued: !to.online,
+            items: vec![Item {
+                name: "Image.png".into(),
+                size: png.len() as u64,
+            }],
+        });
     }
     let failed = |err| failure(Code::Failed, error_text(&err));
     let items = (clipboard::items(core, copied, copied_images).await).map_err(failed)?;
     if items.iter().all(is_blank) {
         return Err(failure(Code::NothingToSend, "There is nothing to send."));
     }
-    let sent = core.send_announced(items, to.id.clone(), true).await;
-    Ok(Reply::Sent(Sent {
-        queued: sent.map_err(failed)?.transfer.is_none(),
+    let named = (items.iter())
+        .map(|item| Item {
+            name: item.name.clone(),
+            size: item.size,
+        })
+        .collect();
+    if dry_run {
+        return Ok(Record {
+            id: String::new(),
+            queued: !to.online,
+            items: named,
+        });
+    }
+    let sent = (core.send_announced(items, to.id.clone(), true).await).map_err(failed)?;
+    let waits = sent.queued.first().map(|entry| entry.id.0.clone());
+    Ok(Record {
+        queued: sent.transfer.is_none(),
+        id: (sent.transfer.map(|t| t.0)).or(waits).unwrap_or_default(),
+        items: named,
+    })
+}
+
+/// Tells about a send that started, after waiting for its end if asked to.
+async fn sent(
+    core: &Core,
+    to: Contact,
+    record: Record,
+    wait_ms: Option<u64>,
+    repeated: bool,
+) -> Sent {
+    let since = Instant::now();
+    let wait = Duration::from_millis(wait_ms.unwrap_or(0));
+    let mut known = since;
+    let now = || follow(&record.id, &core.activity(), &core.history());
+    let (state, delivery) = loop {
+        let (state, delivery) = now();
+        if state != State::Unknown {
+            known = Instant::now();
+        }
+        let going = match state {
+            State::Sending | State::Waiting => true,
+            State::Unknown => known.elapsed() < GAP,
+            _ => false,
+        };
+        if !going || since.elapsed() >= wait {
+            break (state, delivery);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    // Just started, it may be in no list yet.
+    let state = match (state, repeated || wait_ms.is_some(), record.queued) {
+        (State::Unknown, false, true) => State::Waiting,
+        (State::Unknown, false, false) => State::Sending,
+        (state, ..) => state,
+    };
+    Sent {
         to: to.into(),
-    }))
+        queued: record.queued,
+        id: record.id,
+        items: record.items,
+        state,
+        delivery,
+        repeated,
+    }
 }
 
 fn is_blank(item: &SendItem) -> bool {
@@ -289,18 +567,50 @@ fn find(contacts: Vec<Contact>, to: &str) -> Result<Contact, Failure> {
     if let Some(exact) = contacts.iter().find(|c| c.id.0 == to) {
         return Ok(exact.clone());
     }
-    let mut named: Vec<_> = (contacts.into_iter()).filter(|c| is(c, to)).collect();
-    match named.len() {
-        1 => Ok(named.remove(0)),
-        0 => Err(failure(
+    let (mut named, others): (Vec<_>, Vec<_>) = contacts.into_iter().partition(|c| is(c, to));
+    if named.len() == 1 {
+        return Ok(named.remove(0));
+    }
+    let mut err = if named.is_empty() {
+        named = others.into_iter().filter(|c| like(&c.name, to)).collect();
+        failure(
             Code::UnknownDevice,
             format!("You have no device or contact called “{to}”. `waft devices` lists them."),
-        )),
-        _ => Err(failure(
+        )
+        .next("waft devices --json", true)
+    } else {
+        failure(
             Code::SeveralDevices,
             format!("Several are called “{to}”. Use an id from `waft devices --json` instead."),
-        )),
+        )
+        .next("waft send --to <id from matches> <what to send>", false)
+    };
+    err.matches = named.into_iter().map(Device::from).collect();
+    Err(err)
+}
+
+/// Whether a mistyped `to` could mean `name`: part of it, or two letters off.
+fn like(name: &str, to: &str) -> bool {
+    let (name, to) = (name.to_lowercase(), to.trim().to_lowercase());
+    if to.chars().count() < 3 {
+        return false;
     }
+    if name.contains(&to) {
+        return true;
+    }
+    // Edit distance, one row at a time.
+    let to: Vec<char> = to.chars().collect();
+    let mut row: Vec<usize> = (0..=to.len()).collect();
+    for (i, a) in name.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &b) in to.iter().enumerate() {
+            let cost = diagonal + usize::from(a != b);
+            diagonal = row[j + 1];
+            row[j + 1] = cost.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[to.len()] <= 2
 }
 
 // The tool's side.
@@ -309,24 +619,40 @@ fn find(contacts: Vec<Contact>, to: &str) -> Result<Contact, Failure> {
 /// aren't a command: then this is the app being opened.
 pub fn run(args: &[String], data_dir: &Path) -> Option<i32> {
     let command = args.first()?;
-    if ["help", "--help", "-h"].contains(&command.as_str()) {
+    let mut options = args.iter().skip(1).take_while(|arg| *arg != "--");
+    let asks_help = ["help", "--help", "-h"].contains(&command.as_str())
+        || (["devices", "send"].contains(&command.as_str())
+            && options.any(|arg| arg == "--help" || arg == "-h"));
+    if asks_help {
         print!("{USAGE}");
+        return Some(0);
+    }
+    if command == "skill" {
+        print!("{SKILL}");
         return Some(0);
     }
     if !["devices", "send"].contains(&command.as_str()) {
         return None;
     }
     let json = args.iter().any(|arg| arg == "--json");
-    let reply = parse(args, std::io::stdin().lock())
+    let request = parse(args, std::io::stdin().lock());
+    let waited = matches!(
+        request,
+        Ok(Request::SendWith {
+            wait_ms: Some(_),
+            ..
+        })
+    );
+    let reply = request
         .and_then(|request| ask(&request, data_dir))
         .unwrap_or_else(Reply::Error);
-    Some(say(&reply, json))
+    Some(say(&reply, json, waited))
 }
 
 fn parse(args: &[String], stdin: impl Read) -> Result<Request, Failure> {
     let wrong = |why: &str| failure(Code::WrongCommand, format!("{why}\n\n{USAGE}"));
     let (mut to, mut clipboard, mut text, mut paths) = (None, false, false, Vec::new());
-    let mut only_paths = false;
+    let (mut only_paths, mut dry_run, mut key, mut wait_ms) = (false, false, None, None);
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -335,15 +661,28 @@ fn parse(args: &[String], stdin: impl Read) -> Result<Request, Failure> {
             "--" => only_paths = true,
             "--to" => to = Some(rest.next().ok_or_else(|| wrong("--to needs a device."))?),
             "--clipboard" => clipboard = true,
+            "--dry-run" => dry_run = true,
+            "--key" => {
+                let text = rest.next().filter(|key| !key.trim().is_empty());
+                key = Some(text.ok_or_else(|| wrong("--key needs a text."))?.clone());
+            }
+            "--wait" => {
+                let time = rest.next().and_then(|time| duration(time));
+                let time = time.ok_or_else(|| wrong("--wait needs a time like 90s, 10m or 1h."))?;
+                wait_ms = Some(time.as_millis() as u64);
+            }
             "-" => text = true,
             option if option.starts_with('-') => {
-                return Err(wrong(&format!("Waft doesn't know {option}.")));
+                let near = OPTIONS.iter().find(|known| like(known, option));
+                let hint = near.map_or(String::new(), |known| format!(" Did you mean {known}?"));
+                return Err(wrong(&format!("Waft doesn't know {option}.{hint}")));
             }
             path => paths.push(path),
         }
     }
     if args[0] == "devices" {
-        return match (to, clipboard || text, paths.is_empty()) {
+        let sends = clipboard || text || dry_run || key.is_some() || wait_ms.is_some();
+        return match (to, sends, paths.is_empty()) {
             (None, false, true) => Ok(Request::Devices),
             _ => Err(wrong("`waft devices` takes only --json.")),
         };
@@ -370,7 +709,30 @@ fn parse(args: &[String], stdin: impl Read) -> Result<Request, Failure> {
         }
     };
     let to = to.clone();
-    Ok(Request::Send { to, what })
+    Ok(match (dry_run, &key, wait_ms) {
+        (true, _, None) => Request::Check { to, what, key },
+        (true, _, Some(_)) => return Err(wrong("A --dry-run has nothing to --wait for.")),
+        (false, None, None) => Request::Send { to, what },
+        (false, _, wait_ms) => Request::SendWith {
+            to,
+            what,
+            key,
+            wait_ms,
+        },
+    })
+}
+
+/// `90s`, `10m` or `1h`, up to [`MAX_WAIT`].
+fn duration(text: &str) -> Option<Duration> {
+    let (number, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        _ => return None,
+    };
+    let time = Duration::from_secs(number.parse::<u64>().ok()?.checked_mul(seconds)?);
+    (time <= MAX_WAIT).then_some(time)
 }
 
 /// Asks the running Waft, starting it in the menu bar if there is none.
@@ -379,16 +741,31 @@ fn ask(request: &Request, data_dir: &Path) -> Result<Reply, Failure> {
         Ok(stream) => stream,
         Err(_) => start(data_dir)?,
     };
-    let lost = |_| failure(Code::NotRunning, "Waft closed before it answered.");
+    let lost = || match request {
+        Request::Devices | Request::Check { .. } => {
+            failure(Code::NotRunning, "Waft closed before it answered.")
+                .next("waft devices --json", true)
+        }
+        Request::SendWith { key: Some(_), .. } => failure(
+            Code::NotRunning,
+            "Waft closed before it answered. The send may have started. Run the same command with the same key: it won't send twice.",
+        ),
+        // Running it again could send twice.
+        Request::Send { .. } | Request::SendWith { .. } => failure(
+            Code::NotRunning,
+            "Waft closed before it answered. The send may have started: look in Waft's History before sending again.",
+        ),
+    };
     let mut line = serde_json::to_vec(request).unwrap_or_default();
     line.push(b'\n');
     // Refused as too long, it stops reading: its answer says so.
     let _ = stream.write_all(&line);
     let mut reply = String::new();
     // No time limit: a big file is read through before its send starts.
-    BufReader::new(stream).read_line(&mut reply).map_err(lost)?;
-    serde_json::from_str(&reply)
-        .map_err(|_| failure(Code::NotRunning, "Waft closed before it answered."))
+    BufReader::new(stream)
+        .read_line(&mut reply)
+        .map_err(|_| lost())?;
+    serde_json::from_str(&reply).map_err(|_| lost())
 }
 
 fn start(data_dir: &Path) -> Result<UnixStream, Failure> {
@@ -422,7 +799,7 @@ fn socket(data_dir: &Path) -> PathBuf {
 }
 
 /// Prints the answer and returns the exit code.
-fn say(reply: &Reply, json: bool) -> i32 {
+fn say(reply: &Reply, json: bool, waited: bool) -> i32 {
     // A closed pipe (`waft devices | head -1`) is no reason to panic.
     let mut out = std::io::stdout();
     if json {
@@ -436,16 +813,38 @@ fn say(reply: &Reply, json: bool) -> i32 {
             }
             0
         }
-        Reply::Sent(Sent { to, queued }) => {
+        Reply::WouldSend(WouldSend { to, queued, items }) => {
             if !json {
-                let _ = match queued {
-                    true => writeln!(out, "{} is offline. It goes once it's online.", to.name),
-                    false => writeln!(out, "Sending to {}.", to.name),
-                };
+                let when = if *queued { ", once it's online" } else { "" };
+                let _ = writeln!(out, "This would send to {}{when}:", to.name);
+                for item in items {
+                    let _ = writeln!(out, "{}\t{} bytes", item.name, item.size);
+                }
             }
             if *queued { 3 } else { 0 }
         }
-        Reply::Error(Failure { code, message }) => {
+        Reply::Sent(Sent { to, state, .. }) => {
+            if !json {
+                let name = &to.name;
+                let _ = match state {
+                    State::Waiting => writeln!(out, "{name} is offline. It goes once it's online."),
+                    State::Sending => writeln!(out, "Sending to {name}."),
+                    State::Arrived => writeln!(out, "Arrived on {name}."),
+                    State::Unconfirmed => {
+                        writeln!(
+                            out,
+                            "Sent to {name}, but it didn't confirm. It may have arrived."
+                        )
+                    }
+                    State::NotArrived => {
+                        writeln!(out, "Not sent to {name}. Waft's History says why.")
+                    }
+                    State::Unknown => writeln!(out, "Waft has no record of this send any more."),
+                };
+            }
+            exit_code(*state, waited)
+        }
+        Reply::Error(Failure { code, message, .. }) => {
             if !json {
                 eprintln!("waft: {message}");
             }
@@ -455,6 +854,16 @@ fn say(reply: &Reply, json: bool) -> i32 {
                 _ => 1,
             }
         }
+    }
+}
+
+fn exit_code(state: State, waited: bool) -> i32 {
+    match state {
+        State::Arrived => 0,
+        State::Sending if !waited => 0,
+        State::Sending | State::Unconfirmed | State::Unknown => 5,
+        State::NotArrived => 1,
+        State::Waiting => 3,
     }
 }
 
@@ -501,7 +910,8 @@ mod tests {
     }
 
     async fn asked(core: &Core, request: Request) -> Result<Reply, Failure> {
-        answer(core, request, || Err(Refusal::Secret), Path::new("")).await
+        let none = Err(std::io::Error::other("no keys here"));
+        answer(core, &none, request, || Err(Refusal::Secret), Path::new("")).await
     }
 
     fn send(to: &str, what: What) -> Request {
@@ -540,15 +950,17 @@ mod tests {
             code(asked(&core, send("Nobody", text())).await),
             Code::UnknownDevice
         );
-        assert_eq!(
-            code(asked(&core, send("sam", text())).await),
-            Code::SeveralDevices
-        );
-        let gone = What::Paths(vec!["/no/such/file".into()]);
-        assert_eq!(
-            code(asked(&core, send("Phone", gone)).await),
-            Code::MissingFile
-        );
+        let several = asked(&core, send("sam", text())).await.unwrap_err();
+        assert_eq!(several.code, Code::SeveralDevices);
+        assert_eq!(several.matches.len(), 2);
+        assert!(!several.next[0].ready);
+        let typo = asked(&core, send("Phnoe", text())).await.unwrap_err();
+        assert_eq!(typo.code, Code::UnknownDevice);
+        assert_eq!(typo.matches.len(), 1);
+        assert_eq!(typo.matches[0].name, "Phone");
+        let gone = What::Paths(vec!["/no/such/file".into(), "/nor/this".into()]);
+        let gone = asked(&core, send("Phone", gone)).await.unwrap_err();
+        assert_eq!((gone.code, gone.missing.len()), (Code::MissingFile, 2));
         assert_eq!(
             code(asked(&core, send("Phone", What::Text(" \n".into()))).await),
             Code::NothingToSend
@@ -559,12 +971,68 @@ mod tests {
         );
         assert!(core.outbox().is_empty());
 
+        let check = |what| Request::Check {
+            to: "Phone".into(),
+            what,
+            key: None,
+        };
+        let Ok(Reply::WouldSend(would)) = asked(&core, check(text())).await else {
+            panic!("no dry run");
+        };
+        assert!(would.queued && would.items[0].size == 2);
+        let gone = What::Paths(vec!["/no/such/file".into()]);
+        assert_eq!(code(asked(&core, check(gone)).await), Code::MissingFile);
+        assert!(core.outbox().is_empty());
+
         // Offline: it waits.
         let Ok(Reply::Sent(sent)) = asked(&core, send("phone", text())).await else {
             panic!("not sent");
         };
         assert!(sent.queued && sent.to.name == "Phone");
         assert_eq!(core.outbox().len(), 1);
+        assert_eq!(sent.state, State::Waiting);
+        assert_eq!(sent.id, core.outbox()[0].id.0);
+    }
+
+    #[tokio::test]
+    async fn a_key_sends_once() {
+        let core = core().await;
+        core.patch_settings(SettingsPatch {
+            apps_may_send: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        let file = std::env::temp_dir().join(format!("waft-cli-keys-{}.json", std::process::id()));
+        let sends = Sends::open(file.clone());
+        let ask = async |text: &str| {
+            let request = Request::SendWith {
+                to: "Phone".into(),
+                what: What::Text(text.into()),
+                key: Some("k".into()),
+                wait_ms: Some(300),
+            };
+            answer(
+                &core,
+                &sends,
+                request,
+                || Err(Refusal::Empty),
+                Path::new(""),
+            )
+            .await
+        };
+        // Nothing to send, so the key stays free.
+        assert_eq!(code(ask(" ").await), Code::NothingToSend);
+        let Ok(Reply::Sent(first)) = ask("hi").await else {
+            panic!("not sent");
+        };
+        let Ok(Reply::Sent(again)) = ask("hi").await else {
+            panic!("no answer");
+        };
+        assert!(!first.repeated && again.repeated);
+        assert_eq!((first.id, State::Waiting), (again.id, again.state));
+        assert_eq!(code(ask("other").await), Code::KeyReused);
+        assert_eq!(core.outbox().len(), 1);
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
@@ -621,6 +1089,17 @@ mod tests {
             parse("send --clipboard --to Phone"),
             Ok(send("Phone", What::Clipboard))
         );
+        assert_eq!(
+            parse("send --to Phone --key k --wait 2m -"),
+            Ok(Request::SendWith {
+                to: "Phone".into(),
+                what: What::Text("typed".into()),
+                key: Some("k".into()),
+                wait_ms: Some(120_000),
+            })
+        );
+        let typo = parse("send --to Phone --clipbord").unwrap_err();
+        assert!(typo.message.contains("Did you mean --clipboard?"));
         for wrong in [
             "devices x",
             "send /a",
@@ -628,6 +1107,11 @@ mod tests {
             "send --to Phone",
             "send --to Phone - /a",
             "send --to Phone --loud /a",
+            "send --to Phone --wait soon /a",
+            "send --to Phone --wait 25h /a",
+            "send --to Phone --dry-run --wait 5s /a",
+            "send --to Phone /a --key",
+            "devices --key k",
         ] {
             assert_eq!(parse(wrong).unwrap_err().code, Code::WrongCommand);
         }
@@ -642,6 +1126,12 @@ mod tests {
             kind: ContactKind::MyDevice,
             online: true,
         };
+        let items = || {
+            vec![Item {
+                name: "a.txt".into(),
+                size: 3,
+            }]
+        };
         let json = |reply| serde_json::to_string(&reply).unwrap();
         assert_eq!(
             json(Reply::Devices(vec![device()])),
@@ -650,13 +1140,32 @@ mod tests {
         assert_eq!(
             json(Reply::Sent(Sent {
                 to: device(),
-                queued: false
+                queued: false,
+                id: "t".into(),
+                items: items(),
+                state: State::Sending,
+                delivery: None,
+                repeated: false,
             })),
-            r#"{"sent":{"to":{"id":"x","name":"Phone","kind":"myDevice","online":true},"queued":false}}"#
+            r#"{"sent":{"to":{"id":"x","name":"Phone","kind":"myDevice","online":true},"queued":false,"id":"t","items":[{"name":"a.txt","size":3}],"state":"sending"}}"#
+        );
+        assert_eq!(
+            json(Reply::WouldSend(WouldSend {
+                to: device(),
+                queued: true,
+                items: items(),
+            })),
+            r#"{"wouldSend":{"to":{"id":"x","name":"Phone","kind":"myDevice","online":true},"queued":true,"items":[{"name":"a.txt","size":3}]}}"#
         );
         assert_eq!(
             json(Reply::Error(failure(Code::TurnedOff, "Off"))),
             r#"{"error":{"code":"turnedOff","message":"Off"}}"#
+        );
+        let mut full = failure(Code::UnknownDevice, "No").next("waft devices --json", true);
+        full.matches = vec![device()];
+        assert_eq!(
+            json(Reply::Error(full)),
+            r#"{"error":{"code":"unknownDevice","message":"No","matches":[{"id":"x","name":"Phone","kind":"myDevice","online":true}],"next":[{"run":"waft devices --json","ready":true}]}}"#
         );
     }
 }
