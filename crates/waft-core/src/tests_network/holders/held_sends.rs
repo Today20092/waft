@@ -482,10 +482,7 @@ async fn my_holder_that_takes_sends_right_away_skips_the_wake_wait() {
     let entry = send_held(&mut a, &r_id, "now.txt", b"held at once").await;
     assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
     assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
-    assert_eq!(
-        entry.note.as_deref(),
-        Some("Bravo keeps waking Romeo")
-    );
+    assert_eq!(entry.note.as_deref(), Some("Bravo keeps waking Romeo"));
     assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
     for d in [a, h, r] {
         d.core.shutdown().await;
