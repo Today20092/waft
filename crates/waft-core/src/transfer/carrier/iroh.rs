@@ -30,8 +30,9 @@ use crate::net;
 use crate::text::safe_relative_path;
 use crate::transfer::kept::StreamedReceive;
 use crate::transfer::{
-    Content, Fetch, ItemSummary, LINK_PREFIX, Landing, MAX_LISTING, MAX_META, PROGRESS_EVERY,
-    ReceiveSink, Recipient, Room, TransferId, UNWRITTEN, folder_names, top_level,
+    CONNECT_TIMEOUT, Consent, Content, Fetch, ItemSummary, LINK_PREFIX, Landing, MAX_LISTING,
+    MAX_META, OfferAnswer, PROGRESS_EVERY, ReceiveSink, Recipient, Room, TransferId, UNWRITTEN,
+    folder_names, top_level,
 };
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
 
@@ -57,6 +58,16 @@ async fn within<T>(next: impl Future<Output = T>) -> Result<T> {
     timeout(STALL, next)
         .await
         .map_err(|_| CoreError::network("the sender stopped sending"))
+}
+
+/// Links and bare tickets both require a collection with a verified listing.
+pub(in crate::transfer) fn collection_ticket(raw: &str) -> Result<BlobTicket> {
+    let invalid = || CoreError::invalid("this isn't a Waft link, a ticket or a Wormhole code");
+    let ticket: BlobTicket = raw.parse().map_err(|_| invalid())?;
+    if ticket.format() != BlobFormat::HashSeq {
+        return Err(invalid());
+    }
+    Ok(ticket)
 }
 
 impl Inner {
@@ -289,11 +300,58 @@ impl Inner {
         })
     }
 
+    pub(in crate::transfer) async fn receive_collection(
+        self: &std::sync::Arc<Self>,
+        ticket: BlobTicket,
+        sink: ReceiveSink,
+    ) -> Result<TransferId> {
+        let endpoint = net::ephemeral_endpoint().await?;
+        let conn = timeout(
+            CONNECT_TIMEOUT,
+            endpoint.connect(ticket.addr().clone(), iroh_blobs::ALPN),
+        )
+        .await
+        .map_err(|_| CoreError::network("the sender didn't answer"))?
+        .map_err(CoreError::network)?;
+        let (items, folders, total, listing) = self.fetch_listing(&conn, ticket.hash()).await?;
+        let receive = self.begin_receive(Recipient::Link, items, folders)?;
+        let id = receive.id.clone();
+        let (inner, task_id) = (self.clone(), id.clone());
+        n0_future::task::spawn(async move {
+            // The listing stays tagged until the receive is over.
+            let _listing = listing;
+            let (inner, id) = (&inner, &task_id);
+            let carry = |sink: OfferAnswer, cancel| async move {
+                let Ok(sink) = sink else {
+                    return End::Cancelled;
+                };
+                let fetch = Fetch {
+                    id,
+                    from: Recipient::Link,
+                    root: ticket.hash(),
+                    total,
+                    conn,
+                    sink,
+                };
+                let end = inner.receive_blobs(fetch, &cancel).await;
+                endpoint.close().await;
+                end
+            };
+            let given = Consent::Given(sink);
+            let gone = std::future::pending::<()>();
+            inner
+                .transfers
+                .run_receive(receive, given, gone, carry)
+                .await;
+        });
+        Ok(id)
+    }
+
     /// The items of a shared collection and their total size, read from what
     /// the sender proves (sizes are verified), fetching only the metadata.
     /// Items are the top-level names, so a sent folder is one item; the names
     /// that are folders come too.
-    pub(in crate::transfer) async fn fetch_listing(
+    async fn fetch_listing(
         &self,
         conn: &Connection,
         root: Hash,
