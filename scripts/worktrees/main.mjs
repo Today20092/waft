@@ -12,7 +12,8 @@ const USAGE = `Usage: pnpm worktrees [status|prune|maintain] [--apply]
   prune             preview removing clean worktrees and gone branches whose PR merged
   prune --apply     remove them
   maintain          preview fast-forwarding the shared checkout's main, then pruning what sat idle for a day
-  maintain --apply  do both; a nightly T3 Code workflow runs this`
+  maintain --apply  do both; a nightly T3 Code workflow runs this
+A removed branch is printed with its commit: \`git branch <name> <commit>\` brings it back.`
 
 const run = (cmd, args, cwd) =>
 	execFileSync(cmd, args, {
@@ -26,13 +27,28 @@ const samePath = (a, b) =>
 	a.replaceAll('\\', '/').toLowerCase() ===
 	b.replaceAll('\\', '/').toLowerCase()
 
-const { values, positionals } = parseArgs({
-	allowPositionals: true,
-	options: { apply: { type: 'boolean' } },
-})
+function readArgs() {
+	try {
+		return parseArgs({
+			allowPositionals: true,
+			options: {
+				apply: { type: 'boolean' },
+				help: { type: 'boolean', short: 'h' },
+			},
+		})
+	} catch (error) {
+		console.error(`${error.message}\n${USAGE}`)
+		process.exit(1)
+	}
+}
+const { values, positionals } = readArgs()
+if (values.help || positionals[0] === 'help') {
+	console.log(USAGE)
+	process.exit(0)
+}
 const command = positionals[0] ?? 'status'
 if (!['status', 'prune', 'maintain'].includes(command)) {
-	console.error(USAGE)
+	console.error(`Unknown command: ${command}\n${USAGE}`)
 	process.exit(1)
 }
 
@@ -80,20 +96,28 @@ run('git', ['fetch', '--prune', '--quiet', 'origin'])
 const list = worktrees()
 // First, so the checkout moves even when GitHub's API is out of reach.
 if (command === 'maintain') console.log(fastForward(list[0].path, apply))
-const prs = latestPrs(
-	JSON.parse(
-		run('gh', [
-			'pr',
-			'list',
-			'--state',
-			'all',
-			'--limit',
-			'500',
-			'--json',
-			'number,state,headRefName,headRefOid',
-		])
-	)
-)
+function pullRequests() {
+	try {
+		return JSON.parse(
+			run('gh', [
+				'pr',
+				'list',
+				'--state',
+				'all',
+				'--limit',
+				'500',
+				'--json',
+				'number,state,headRefName,headRefOid',
+			])
+		)
+	} catch (error) {
+		console.error(
+			`gh pr list failed: ${String(error.stderr ?? error.message).trim()}\nNothing was removed. Check the sign-in: gh auth status`
+		)
+		process.exit(1)
+	}
+}
+const prs = latestPrs(pullRequests())
 const current = run('git', ['rev-parse', '--show-toplevel']).trim()
 /** A removal that Windows cut short leaves only `.git`: no work in it, though git calls every file deleted. */
 const emptied = (path) => readdirSync(path).every((name) => name === '.git')
@@ -163,16 +187,26 @@ for (const w of facts) {
 		stale = true
 		continue
 	}
-	attempt(`remove worktree ${w.path} and branch ${w.branch ?? ''}`, () => {
-		run('git', ['worktree', 'remove', ...(w.empty ? ['--force'] : []), w.path])
-		if (w.branch) run('git', ['branch', '-D', w.branch])
-	})
+	const was = w.branch ? ` (was ${w.head.slice(0, 10)})` : ''
+	attempt(
+		`remove worktree ${w.path} and branch ${w.branch ?? ''}${was}`,
+		() => {
+			run('git', [
+				'worktree',
+				'remove',
+				...(w.empty ? ['--force'] : []),
+				w.path,
+			])
+			if (w.branch) run('git', ['branch', '-D', w.branch])
+		}
+	)
 }
 if (stale && apply) run('git', ['worktree', 'prune'])
 for (const { branch, verdict } of branchVerdicts(branches(), list, prs)) {
 	if (verdict.kind === 'remove')
-		attempt(`delete gone branch ${branch.name}`, () =>
-			run('git', ['branch', '-D', branch.name])
+		attempt(
+			`delete gone branch ${branch.name} (was ${branch.tip.slice(0, 10)})`,
+			() => run('git', ['branch', '-D', branch.name])
 		)
 	else console.log(`keep gone branch ${branch.name}: ${verdict.reason}`)
 }

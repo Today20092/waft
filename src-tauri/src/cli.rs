@@ -28,6 +28,7 @@ Send files, text or the clipboard with Waft.
   waft send --to <device> [--json] -             text from standard input
   waft send --to <device> [--json] --clipboard   what you last copied
 
+Example: waft send --to \"Pixel 8\" photo.jpg
 <device> is a name or id from `waft devices`.
 
 Exit codes: 0 sending, 1 failed, 2 wrong command, 3 waiting until the device is
@@ -88,6 +89,27 @@ struct Sent {
 struct Failure {
     code: Code,
     message: String,
+    /// The devices meant: all with that name, or those with a name like it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    matches: Vec<Device>,
+    /// Commands that help.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    next: Vec<Next>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Next {
+    run: String,
+    /// Runs as printed; otherwise a value needs filling in.
+    ready: bool,
+}
+
+impl Failure {
+    fn next(mut self, run: &str, ready: bool) -> Self {
+        let run = run.into();
+        self.next.push(Next { run, ready });
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -111,6 +133,8 @@ fn failure(code: Code, message: impl Into<String>) -> Failure {
     Failure {
         code,
         message: message.into(),
+        matches: Vec::new(),
+        next: Vec::new(),
     }
 }
 
@@ -289,18 +313,50 @@ fn find(contacts: Vec<Contact>, to: &str) -> Result<Contact, Failure> {
     if let Some(exact) = contacts.iter().find(|c| c.id.0 == to) {
         return Ok(exact.clone());
     }
-    let mut named: Vec<_> = (contacts.into_iter()).filter(|c| is(c, to)).collect();
-    match named.len() {
-        1 => Ok(named.remove(0)),
-        0 => Err(failure(
+    let (mut named, others): (Vec<_>, Vec<_>) = contacts.into_iter().partition(|c| is(c, to));
+    if named.len() == 1 {
+        return Ok(named.remove(0));
+    }
+    let mut err = if named.is_empty() {
+        named = others.into_iter().filter(|c| like(&c.name, to)).collect();
+        failure(
             Code::UnknownDevice,
             format!("You have no device or contact called “{to}”. `waft devices` lists them."),
-        )),
-        _ => Err(failure(
+        )
+        .next("waft devices --json", true)
+    } else {
+        failure(
             Code::SeveralDevices,
             format!("Several are called “{to}”. Use an id from `waft devices --json` instead."),
-        )),
+        )
+        .next("waft send --to <id from matches> <what to send>", false)
+    };
+    err.matches = named.into_iter().map(Device::from).collect();
+    Err(err)
+}
+
+/// Whether a mistyped `to` could mean `name`: part of it, or two letters off.
+fn like(name: &str, to: &str) -> bool {
+    let (name, to) = (name.to_lowercase(), to.trim().to_lowercase());
+    if to.chars().count() < 3 {
+        return false;
     }
+    if name.contains(&to) {
+        return true;
+    }
+    // Edit distance, one row at a time.
+    let to: Vec<char> = to.chars().collect();
+    let mut row: Vec<usize> = (0..=to.len()).collect();
+    for (i, a) in name.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &b) in to.iter().enumerate() {
+            let cost = diagonal + usize::from(a != b);
+            diagonal = row[j + 1];
+            row[j + 1] = cost.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[to.len()] <= 2
 }
 
 // The tool's side.
@@ -309,7 +365,11 @@ fn find(contacts: Vec<Contact>, to: &str) -> Result<Contact, Failure> {
 /// aren't a command: then this is the app being opened.
 pub fn run(args: &[String], data_dir: &Path) -> Option<i32> {
     let command = args.first()?;
-    if ["help", "--help", "-h"].contains(&command.as_str()) {
+    let mut options = args.iter().skip(1).take_while(|arg| *arg != "--");
+    let asks_help = ["help", "--help", "-h"].contains(&command.as_str())
+        || (["devices", "send"].contains(&command.as_str())
+            && options.any(|arg| arg == "--help" || arg == "-h"));
+    if asks_help {
         print!("{USAGE}");
         return Some(0);
     }
@@ -379,16 +439,25 @@ fn ask(request: &Request, data_dir: &Path) -> Result<Reply, Failure> {
         Ok(stream) => stream,
         Err(_) => start(data_dir)?,
     };
-    let lost = |_| failure(Code::NotRunning, "Waft closed before it answered.");
+    let lost = || match request {
+        Request::Devices => failure(Code::NotRunning, "Waft closed before it answered.")
+            .next("waft devices --json", true),
+        // Running it again could send twice.
+        Request::Send { .. } => failure(
+            Code::NotRunning,
+            "Waft closed before it answered. The send may have started: look in Waft's History before sending again.",
+        ),
+    };
     let mut line = serde_json::to_vec(request).unwrap_or_default();
     line.push(b'\n');
     // Refused as too long, it stops reading: its answer says so.
     let _ = stream.write_all(&line);
     let mut reply = String::new();
     // No time limit: a big file is read through before its send starts.
-    BufReader::new(stream).read_line(&mut reply).map_err(lost)?;
-    serde_json::from_str(&reply)
-        .map_err(|_| failure(Code::NotRunning, "Waft closed before it answered."))
+    BufReader::new(stream)
+        .read_line(&mut reply)
+        .map_err(|_| lost())?;
+    serde_json::from_str(&reply).map_err(|_| lost())
 }
 
 fn start(data_dir: &Path) -> Result<UnixStream, Failure> {
@@ -540,10 +609,14 @@ mod tests {
             code(asked(&core, send("Nobody", text())).await),
             Code::UnknownDevice
         );
-        assert_eq!(
-            code(asked(&core, send("sam", text())).await),
-            Code::SeveralDevices
-        );
+        let several = asked(&core, send("sam", text())).await.unwrap_err();
+        assert_eq!(several.code, Code::SeveralDevices);
+        assert_eq!(several.matches.len(), 2);
+        assert!(!several.next[0].ready);
+        let typo = asked(&core, send("Phnoe", text())).await.unwrap_err();
+        assert_eq!(typo.code, Code::UnknownDevice);
+        assert_eq!(typo.matches.len(), 1);
+        assert_eq!(typo.matches[0].name, "Phone");
         let gone = What::Paths(vec!["/no/such/file".into()]);
         assert_eq!(
             code(asked(&core, send("Phone", gone)).await),
@@ -657,6 +730,12 @@ mod tests {
         assert_eq!(
             json(Reply::Error(failure(Code::TurnedOff, "Off"))),
             r#"{"error":{"code":"turnedOff","message":"Off"}}"#
+        );
+        let mut full = failure(Code::UnknownDevice, "No").next("waft devices --json", true);
+        full.matches = vec![device()];
+        assert_eq!(
+            json(Reply::Error(full)),
+            r#"{"error":{"code":"unknownDevice","message":"No","matches":[{"id":"x","name":"Phone","kind":"myDevice","online":true}],"next":[{"run":"waft devices --json","ready":true}]}}"#
         );
     }
 }

@@ -308,6 +308,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The command-line tool is built only here, so only here can its JSON be checked.
+      - run: cargo test -p waft --lib cli
       - uses: ./.github/actions/peerdrop
         if: needs.changes.outputs.peerdrop == 'true'
 

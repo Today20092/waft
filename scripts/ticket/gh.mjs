@@ -3,15 +3,38 @@
 // about 0.4 s, so the board used to take 20 s as 25 serial REST calls.
 import { execFileSync } from 'node:child_process'
 import * as z from 'zod'
-import { CLAIMED_LABEL, PRIORITY_LABELS, READY_LABEL } from './ticket.mjs'
+import {
+	CLAIMED_LABEL,
+	PRIORITY_LABELS,
+	READY_LABEL,
+	TicketError,
+} from './ticket.mjs'
+
+/** A failed `gh` call, told by what gh printed: Node's own message repeats the whole GraphQL query. */
+export function ghError(args, error) {
+	const said =
+		String(error.stderr ?? '').trim() ||
+		(error.code === 'ENOENT' ? 'gh is not installed.' : String(error.code))
+	const auth = /auth|HTTP 401/i.test(said)
+	return new TicketError(
+		`gh ${args.slice(0, 2).join(' ')} failed: ${said.split('\n').slice(0, 3).join(' ').slice(0, 300)}`,
+		'github_failed',
+		auth ? [{ run: 'gh auth status', ready: true }] : []
+	)
+}
 
 // execFileSync passes arguments without a shell, so bodies need no quoting on Windows.
-const gh = (...args) =>
-	execFileSync('gh', args, {
-		encoding: 'utf8',
-		stdio: ['ignore', 'pipe', 'pipe'],
-		maxBuffer: 64 * 1024 * 1024, // the whole board comes back in one response
-	})
+const gh = (...args) => {
+	try {
+		return execFileSync('gh', args, {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			maxBuffer: 64 * 1024 * 1024, // the whole board comes back in one response
+		})
+	} catch (error) {
+		throw ghError(args, error)
+	}
+}
 const json = (schema, ...args) => schema.parse(JSON.parse(gh(...args)))
 
 /** Runs `fields` inside this repository's GraphQL `repository { }` and returns that object. */

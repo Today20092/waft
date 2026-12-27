@@ -83,4 +83,6 @@ One line on standard output, for errors too. It holds one of these three keys. N
 
 - `kind` is `myDevice` for your own device, or `person`.
 - `queued` is `true` when the send waits for the device to come online.
+- Errors about which device also carry `matches` (the devices with that name, or with a name like it) and `next`: commands that help, `ready` when they run as printed.
+- If Waft closes before it answers a `send`, the send may have started. Look in History before you run it again: a second run sends again.
 - `message` is for people. Programs should read `code`: `turnedOff`, `wrongCommand`, `notRunning`, `unknownDevice`, `severalDevices`, `missingFile`, `nothingToSend`, `secret` or `failed`.

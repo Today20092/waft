@@ -119,6 +119,20 @@ describe('pnpm ticket', () => {
 		})
 	})
 
+	it('tells a rerun by the owner to renew, and restores the label', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		claim(gh.deps('a'), 7, ['docs'])
+		gh.claimed.delete(7) // a crash between the comment and the label
+		expect(claim(gh.deps('a'), 7, ['docs'])).toMatchObject({
+			reason: 'already_claimed',
+			next: [{ run: 'pnpm ticket heartbeat 7', ready: true }],
+		})
+		expect(gh.claimed.has(7)).toBe(true)
+		expect(claim(gh.deps('b'), 7, ['docs']).next).toEqual([
+			{ run: 'pnpm ticket next', ready: true },
+		])
+	})
+
 	it('expires a lease after four hours unless renewed, and reaps it', () => {
 		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
 		claim(gh.deps('a'), 7, ['docs'])
