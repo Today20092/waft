@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { SlidingNumber } from '@/components/motion/sliding-number'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { spring } from '@/lib/motion'
+import { cascade, spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
 import { TypeTile } from './SelectionCard'
@@ -103,7 +103,7 @@ export function RecipientProgress({
 						// Rows arrive one after another, so the eye can follow them down.
 						initial={{ opacity: 0, y: 12 }}
 						animate={{ opacity: 1, y: 0 }}
-						transition={{ delay: i * 0.05 }}
+						transition={cascade(i)}
 						className="relative flex items-center gap-3"
 						style={source ? { paddingLeft: GUTTER } : undefined}
 					>
@@ -123,7 +123,7 @@ export function RecipientProgress({
 							<>
 								<span
 									className={cn(
-										'transition-[opacity,filter] duration-300',
+										'transition-[opacity,filter] duration-(--fade-slow)',
 										(r.stage === 'asking' || r.stage === 'held') &&
 											'opacity-60',
 										r.stage === 'declined' && 'opacity-40 grayscale'
@@ -359,7 +359,7 @@ function RouteLine({
 						initial={reduce ? false : { pathLength: 0 }}
 						animate={{ pathLength: 1 }}
 						transition={spring.smooth}
-						style={{ transition: 'stroke 0.35s' }}
+						style={{ transition: 'stroke var(--fade-slow)' }}
 					/>
 				)}
 				{stage === 'failed' && (

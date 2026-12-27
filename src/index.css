@@ -98,6 +98,13 @@
 	}
 }
 
+/* Fades, for opacity and colour: small swaps and large ones. The same numbers
+   are `fade` in src/lib/motion.ts, and motion.test.ts keeps them equal. */
+:root {
+	--fade-fast: 150ms;
+	--fade-slow: 250ms;
+}
+
 @layer base {
 	* {
 		@apply border-border outline-ring/50;
@@ -112,13 +119,14 @@
 	top: calc(var(--toast-inset) + env(safe-area-inset-top));
 }
 
-/* Press feedback: buttons dip quickly and spring back on release. Unlayered so
-   it adds to the registry button's own `transition-shadow`. */
+/* Press feedback: buttons, and anything marked `data-press`, dip quickly and
+   spring back on release. Unlayered so it adds to the registry button's own
+   `transition-shadow`. */
 @media (prefers-reduced-motion: no-preference) {
-	[data-slot="button"] {
+	:is([data-slot="button"], [data-press]) {
 		transition:
-			box-shadow 150ms,
-			background-color 150ms,
+			box-shadow var(--fade-fast),
+			background-color var(--fade-fast),
 			scale 500ms var(--ease-spring);
 	}
 	/* Switch thumbs and radio dots spring into place (registry components,
@@ -139,9 +147,9 @@
 		scale: 0;
 		opacity: 0;
 	}
-	[data-slot="button"]:not(:disabled):active {
+	:is([data-slot="button"], [data-press]):not(:disabled):active {
 		scale: 0.96;
-		transition-duration: 150ms, 150ms, 100ms;
+		transition-duration: var(--fade-fast), var(--fade-fast), 100ms;
 		transition-timing-function: ease, ease, ease-out;
 	}
 }

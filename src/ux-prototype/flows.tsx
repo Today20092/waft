@@ -23,7 +23,11 @@ import {
 } from '@/components/sections/AppAccess'
 import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { CodeCompare } from '@/components/sections/CodeCompare'
-import { type Contact, ContactFace } from '@/components/sections/ContactFace'
+import {
+	type Contact,
+	ContactFace,
+	LandedFace,
+} from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
 import { CoreFailed, CoreLoading } from '@/components/sections/CoreBoot'
 import { DevicesMap } from '@/components/sections/DevicesMap'
@@ -2313,7 +2317,7 @@ export const flows: Flow[] = [
 				screen: (
 					<SheetPreview title="Sara added" behind={sendIdle}>
 						<div className="flex flex-col items-center gap-2 py-2">
-							<ContactFace contact={sara} size={80} />
+							<LandedFace contact={sara} size={80} />
 						</div>
 						<SettingsList
 							rows={[

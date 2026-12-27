@@ -800,7 +800,8 @@ describe('History’s places (#592)', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'one.mov, Sam' }))
 		const sheet = () => screen.getByRole('dialog').textContent
 		expect(sheet()).toMatch(/Receiving from Sam.*one\.mov.*25%/)
-		// Its record comes first, then the transfers: never shown twice.
+		// Its record comes first, then the transfers: never shown twice. The
+		// running row may still be fading out, inert, as its record arrives.
 		const ended = row('one', { kind: 'completed' }, null, {
 			direction: 'receive',
 			items: [{ name: 'one.mov', size: 100 }],
@@ -811,7 +812,7 @@ describe('History’s places (#592)', () => {
 		const listed = () =>
 			screen
 				.getAllByText('one.mov')
-				.filter((el) => !el.closest('[role="dialog"]'))
+				.filter((el) => !el.closest('[role="dialog"], [inert]'))
 		expect(listed()).toHaveLength(1)
 		emit('transfers', [{ ...both[0], outcome: { kind: 'completed' } }, both[1]])
 		expect(listed()).toHaveLength(1)

@@ -9,13 +9,9 @@ import {
 	useTransform,
 } from 'motion/react'
 import { useEffect } from 'react'
+import { spring } from '@/lib/motion'
 
-const TRANSITION = {
-	damping: 18,
-	mass: 0.3,
-	stiffness: 280,
-	type: 'spring' as const,
-}
+const TRANSITION = spring.tick
 
 const DIGIT_HEIGHT_EM = 1.2
 
