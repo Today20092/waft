@@ -2,6 +2,8 @@
 
 Status: accepted (2026-12-16). Supersedes ADR 0019, and ADR 0004 once `waft/control/1` is removed.
 
+[ADR 0026](0026-peerdrop-first.md) supersedes the exception for LocalSend, Magic Wormhole and sendme below. Preserve the workflows while moving their implementations upstream.
+
 ## Context
 
 ADR 0019 put PeerDrop beside Waft's own protocol, `waft/control/1`: other apps reached Waft through PeerDrop, and Waft devices talked to each other in their own protocol. PeerDrop has since moved to its own repository, and its version 2 is built and tested against a second program written from the specification alone (`Today20092/peerdrop`).

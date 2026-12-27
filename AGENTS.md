@@ -2,6 +2,10 @@
 
 Peer-to-peer file sending: Tauri 2 shell, React UI, one Rust core on iroh. Terms are defined in `GLOSSARY.md`; decisions live in `docs/adr/`.
 
+## PeerDrop first
+
+Waft is PeerDrop’s reference application. Before claiming transfer work, apply [ADR 0026](docs/adr/0026-peerdrop-first.md). Build reusable capabilities and compatibility adapters in PeerDrop first, prove them with an independent consumer and adopt a released public interface here. Keep product policy and UI in Waft. Maintain the [remaining direct paths](docs/plans/peerdrop-first.md) only through parity. Never add a new direct Carrier.
+
 ## Licence
 
 Waft is MIT OR Apache-2.0 (ADR 0002). Copy code only from permissive projects, and credit the source in a comment. From copyleft projects (GPL, AGPL), learn the behaviour and write your own code. Prefer open-source dependencies; the allowed licences live in `deny.toml` and `.github/workflows/licences.yml`, which CI checks.
@@ -27,7 +31,7 @@ A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `
 ## Module map
 
 - `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. No Tauri.
-  - `transfer` is the state machine; `transfer/content` imports what a send offers, `transfer/offer_policy` decides who an incoming offer is from and whether it is refused, asked about or taken unasked (unit-tested without a network), `app_tokens` keeps what each PeerDrop program may do (ADR 0022), `transfer/carrier` holds one adapter per protocol (iroh, `peerdrop`, `localsend`, `wormhole`; ADR 0009), `transfer/target` decides where received files land, `transfer/kept` streams a receive into a host's folder and keeps cut-off parts to resume (ADR 0007), `transfer/held_receive` takes a held send once on the recipient (ADR 0013), and `transfer/retry` sends again only what failed, for only those it failed for, folded into the send's History row (ADR 0020).
+  - `transfer` is the state machine; `transfer/content` imports what a send offers, `transfer/offer_policy` decides who an incoming offer is from and whether it is refused, asked about or taken unasked (unit-tested without a network), `app_tokens` keeps what each PeerDrop program may do (ADR 0022), `transfer/carrier` currently holds the PeerDrop integration and legacy adapters (iroh, `peerdrop`, `localsend`, `wormhole`; ADR 0009), `transfer/target` decides where received files land, `transfer/kept` streams a receive into a host's folder and keeps cut-off parts to resume (ADR 0007), `transfer/held_receive` takes a held send once on the recipient (ADR 0013), and `transfer/retry` sends again only what failed, for only those it failed for, folded into the send's History row (ADR 0020).
   - `outbox` retries queued sends and `holding` delivers held ones (ADR 0013); each decides when in a pure, clock-injected planner (`outbox/plan`, `holding/schedule`) with unit tests, `outbox/hand_off` is the sender's side of a held send (which holder takes it, handed over or copied beside a direct offer, its cancel and release), and `outbox/settle` decides how a held send's end settles its entry. `holding/x_hold` carries what follows a hand-off (cancel, release, copies, end) as the open `x-hold` messages on a PeerDrop session (`docs/protocol/x-hold.md`).
   - `notify` decides which notifications a host shows; `notify/wording` words each one and says its tag and where a tap leads, once for the shell and the browser, from `src/i18n/notify.en.json`. Its cases are `src/i18n/notify.cases.json` and `src/i18n/notify.private.cases.json`.
   - `activity` joins Transfers, the Outbox and History into one row for each recipient of each send, saying where it is now (ADR 0024). `place` is pure; `EventBus::emit` feeds it every list the core publishes. Screens look rows up (`src/lib/activity.ts`) and never compare the three lists themselves.

@@ -22,6 +22,8 @@ Visitors arrive from a share link, a store listing or word of mouth and decide w
 
 Waft sends files directly between your own devices and to people near you: peer to peer, end-to-end encrypted, no account, no cloud copy. Someone without Waft can receive through a link or QR code in their browser. Success on the site: a visitor understands that in seconds and downloads the build for their device.
 
+Waft is the reference application for PeerDrop. Another developer should be able to build the same transfer experience with PeerDrop’s public interfaces. Waft owns the choices people make about devices, files and notifications.
+
 ## Positioning
 
 Your devices and nearby people, direct and with no account (BRAND.md). Privacy and speed come second; speed is discovered, never the headline. Never "AirDrop for …".

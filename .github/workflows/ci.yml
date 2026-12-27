@@ -39,7 +39,9 @@ jobs:
           base: ${{ github.event.before }}
           filters: |
             peerdrop:
-              - 'crates/waft-core/src/transfer/carrier/peerdrop{.rs,/**}'
+              - 'crates/waft-core/src/transfer/carrier{.rs,/**}'
+              - 'crates/waft-core/src/{localsend,wormhole}/**'
+              - 'Cargo.lock'
               - 'crates/waft-core/src/app_tokens.rs'
               - 'crates/waft-core/Cargo.toml'
               - 'e2e/peerdrop.spec.ts'
@@ -120,6 +122,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: python3 scripts/check-transfer-api.py
 
   ui:
     needs: changes

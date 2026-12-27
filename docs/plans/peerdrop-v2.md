@@ -2,6 +2,8 @@
 
 Waft stops using its own protocol, `waft/control/1`, and talks to every peer over PeerDrop v2, keeping every feature it has ([ADR 0022](../adr/0022-waft-runs-on-peerdrop-v2.md)). Tracking issue: #634.
 
+This plan records the v2 transition. For current adapter ownership and the next steps, follow [ADR 0026](../adr/0026-peerdrop-first.md) and the [migration inventory](peerdrop-first.md). Open extensions can start in Waft, as [x-hold](../protocol/x-hold.md) did. Inclusion in PeerDrop requires its own review.
+
 ## How the work lands
 
 Each step is one issue and one PR into the `peerdrop-v2` branch. That branch merges into `main` once, when every step is closed. Merge `main` into the branch as it moves. The Bluetooth work (#572) is paused until this lands, and resumes on top of PeerDrop v2 (#649).
