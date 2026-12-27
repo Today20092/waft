@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { branchVerdicts, latestPrs, worktreeVerdict } from './plan.mjs'
+import {
+	branchVerdicts,
+	latestPrs,
+	planId,
+	prunePlan,
+	worktreeVerdict,
+} from './plan.mjs'
 
 const pr = (number, state, branch, oid) => ({
 	number,
@@ -79,5 +85,49 @@ describe('worktree pruning', () => {
 			['feat/x', 'remove'],
 			['feat/y', 'keep'],
 		])
+	})
+})
+
+describe('the prune plan', () => {
+	const prs = latestPrs([
+		pr(8, 'MERGED', 'feat/x', 'aaa'),
+		pr(7, 'MERGED', 'feat/gone', 'bbb'),
+	])
+	const gone = [
+		{ name: 'feat/gone', tip: 'bbb', gone: true },
+		{ name: 'feat/alone', tip: 'ccc', gone: true },
+	]
+	const facts = [
+		tree({}),
+		tree({ path: 'C:/w/lost', branch: 'feat/lost', dirty: null }),
+		tree({ path: 'C:/w/busy', branch: 'feat/busy', dirty: 2 }),
+	]
+
+	it('lists every removal with its undo, and what it keeps', () => {
+		expect(prunePlan(facts, gone, prs)).toEqual({
+			actions: [
+				{
+					action: 'remove-worktree',
+					path: 'C:/w/x',
+					branch: 'feat/x',
+					commit: 'aaa',
+					undo: 'git worktree add -b feat/x "C:/w/x" aaa',
+				},
+				{ action: 'forget-worktree', path: 'C:/w/lost', undo: null },
+				{
+					action: 'delete-branch',
+					branch: 'feat/gone',
+					commit: 'bbb',
+					undo: 'git branch feat/gone bbb',
+				},
+			],
+			kept: [{ branch: 'feat/alone', reason: 'no pull request' }],
+		})
+	})
+
+	it('has the same id until something in it changes', () => {
+		const id = (branches) => planId(prunePlan(facts, branches, prs).actions)
+		expect(id(gone)).toBe(id([...gone]))
+		expect(id(gone)).not.toBe(id([]))
 	})
 })

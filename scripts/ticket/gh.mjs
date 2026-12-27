@@ -57,7 +57,11 @@ const page = (after) =>
 	`first: 100${after === undefined ? '' : `, after: ${JSON.stringify(after)}`}`
 const connection = (name, args, nodes) => (after) =>
 	`${name}(${page(after)}${args}) { ${INFO} nodes { ${nodes} } }`
-const comments = connection('comments', '', 'fullDatabaseId body createdAt')
+const comments = connection(
+	'comments',
+	'',
+	'fullDatabaseId body createdAt authorAssociation'
+)
 const files = connection('files', '', 'path')
 const READY_FIELDS =
 	'number title state assignees { totalCount } labels(first: 100) { nodes { name } } issueDependenciesSummary { blockedBy }'
@@ -78,6 +82,12 @@ function all(first, next) {
 	}
 	return nodes
 }
+
+// Anyone can comment on a public issue. Only people who can push may claim, or their text would
+// reach every agent that reads the board, and one comment could block an issue.
+const TRUSTED = ['OWNER', 'MEMBER', 'COLLABORATOR']
+// Outside text goes to terminals and agents: no control, bidi or invisible characters.
+const clean = (text) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
 
 // REST `id` and GraphQL `fullDatabaseId` are the same number; `databaseId` is an Int that will overflow.
 const Comment = z
@@ -105,14 +115,14 @@ const ReadyIssue = z
 	})
 	.transform((i) => ({
 		number: i.number,
-		title: i.title,
+		title: clean(i.title),
 		assignees: i.assignees.totalCount,
 		openBlockers: i.issueDependenciesSummary?.blockedBy ?? 0,
 	}))
 const PullRequest = z.object({
 	number: z.number(),
 	url: z.string(),
-	title: z.string(),
+	title: z.string().transform(clean),
 	body: z.string(),
 })
 
@@ -156,9 +166,9 @@ export function readBoard(run, { issue, frontier = false, map } = {}) {
 	const list = (alias) =>
 		all(data[alias], (after) => run(`${alias}: ${lists[alias](after)}`)[alias])
 	const trail = (number, first) =>
-		all(first, one('issue', number, 'comments', comments)).map((c) =>
-			Comment.parse(c)
-		)
+		all(first, one('issue', number, 'comments', comments))
+			.filter((c) => TRUSTED.includes(c.authorAssociation))
+			.map((c) => Comment.parse(c))
 
 	const result = {
 		pullRequests: list('pullRequests').map((pr) => ({

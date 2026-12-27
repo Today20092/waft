@@ -1,11 +1,13 @@
 // `pnpm ticket <command>`: see AGENTS.md, "Agent threads".
 import { execFileSync } from 'node:child_process'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { closest } from '../closest.mjs'
 import { github } from './gh.mjs'
 import {
 	attachPr,
 	board,
+	capped,
 	claim,
 	heartbeat,
 	LEASE_HOURS,
@@ -22,9 +24,22 @@ const USAGE = `Usage: pnpm ticket <command> [--json]
   pr <n> <url>                     attach your pull request to your claim
   release <n> [--reason "..."]     release your claim
   reap                             release claims that expired with no open PR
+next and status show at most 20 ready tickets and 20 pull requests; --limit <n> changes it, 0 shows all.
+A claim is a comment on the issue. Undo claim with release, and release or reap with claim.
 Example: pnpm ticket claim 12 --scope src/routes docs/android.md
 Exit codes: 0 done, 1 error, 2 already claimed, 3 lost a claim race.
 With --json, an error is one JSON object on stderr: reason, message, next.`
+
+const COMMANDS = [
+	'next',
+	'status',
+	'claim',
+	'heartbeat',
+	'pr',
+	'release',
+	'reap',
+	'help',
+]
 
 const out = (text) => process.stdout.write(`${text}\n`)
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
@@ -41,6 +56,7 @@ function readArgs() {
 			options: {
 				scope: { type: 'string', multiple: true },
 				map: { type: 'string' },
+				limit: { type: 'string' },
 				reason: { type: 'string' },
 				json: { type: 'boolean' },
 				help: { type: 'boolean', short: 'h' },
@@ -70,9 +86,16 @@ const deps = {
 	// One worktree per thread, so its folder names the agent. Only the last two parts are posted.
 	get agent() {
 		const top = git('rev-parse', '--show-toplevel')
+		const folder = `${basename(dirname(top))}/${basename(top)}`
+		// Several threads share the main checkout, so there the thread's id tells them apart.
+		const shared =
+			resolve(git('rev-parse', '--git-dir')) ===
+			resolve(git('rev-parse', '--git-common-dir'))
+		const thread =
+			process.env.T3CODE_THREAD_ID ?? process.env.CLAUDE_CODE_SESSION_ID
 		return (
-			process.env['TICKET_AGENT'] ??
-			`${basename(dirname(top))}/${basename(top)}`
+			process.env.TICKET_AGENT ??
+			(shared && thread ? `${folder}@${thread.slice(0, 8)}` : folder)
 		)
 	},
 	get branch() {
@@ -109,6 +132,10 @@ function printBoard(b, frontierFirst) {
 	)
 	section('Overlaps', b.overlaps.map(overlapLine))
 	if (!frontierFirst) frontier()
+	if (b.omitted)
+		out(
+			`Left out: ${b.omitted.frontier} ready tickets, ${b.omitted.pullRequests} pull requests. Show all: --limit 0`
+		)
 }
 
 const nextLines = (next) => {
@@ -129,7 +156,10 @@ function run() {
 			const map = values.map === undefined ? undefined : Number(values.map)
 			if (map !== undefined && !Number.isInteger(map))
 				throw usageError("--map takes the map issue's number.")
-			const b = board(deps, map)
+			const limit = Number(values.limit ?? 20)
+			if (!Number.isInteger(limit) || limit < 0)
+				throw usageError('--limit takes a number, or 0 for all.')
+			const b = capped(board(deps, map), limit)
 			emit(b, () => printBoard(b, command === 'next'))
 			return 0
 		}
@@ -176,10 +206,13 @@ function run() {
 			}
 			throw new TicketError(`Unknown claim result: ${result.kind}`)
 		}
-		case 'heartbeat':
-			heartbeat(deps, issueArg())
-			emit({ ok: true }, () => out(`Renewed for ${LEASE_HOURS} hours.`))
+		case 'heartbeat': {
+			const { issue, expiresAt } = heartbeat(deps, issueArg())
+			emit({ ok: true, issue, expiresAt }, () =>
+				out(`Renewed #${issue} until ${expiresAt}.`)
+			)
 			return 0
+		}
 		case 'pr': {
 			const url = rest[1]
 			const issue = issueArg()
@@ -196,14 +229,22 @@ function run() {
 					]
 				)
 			}
-			attachPr(deps, issue, url)
-			emit({ ok: true }, () => out('Attached.'))
+			const { changed } = attachPr(deps, issue, url)
+			emit({ ok: true, issue, pr: url, changed }, () =>
+				out(changed ? 'Attached.' : 'Already attached.')
+			)
 			return 0
 		}
-		case 'release':
-			release(deps, issueArg(), values.reason ?? 'released')
-			emit({ ok: true }, () => out('Released.'))
+		case 'release': {
+			const issue = issueArg()
+			const { changed } = release(deps, issue, values.reason ?? 'released')
+			emit({ ok: true, issue, changed }, () =>
+				out(
+					changed ? 'Released.' : `#${issue} had no claim: nothing to release.`
+				)
+			)
 			return 0
+		}
 		case 'reap': {
 			const reaped = reap(deps)
 			emit({ reaped }, () =>
@@ -219,8 +260,12 @@ function run() {
 		case 'help':
 			out(USAGE)
 			return 0
-		default:
-			throw usageError(`Unknown command: ${command}`)
+		default: {
+			const near = closest(command, COMMANDS)
+			throw usageError(
+				`Unknown command: ${command}.${near ? ` Did you mean ${near}?` : ''}`
+			)
+		}
 	}
 }
 

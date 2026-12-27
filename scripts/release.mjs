@@ -83,6 +83,8 @@ function set(version = '') {
 		tauri,
 		config.replace(/("versionCode": )\d+/, `$1${versionCode(version)}`)
 	)
+	const changed = [...Object.keys(patterns), tauri].join(' ')
+	console.log(`Set ${version} in ${changed}\nUndo: git checkout -- ${changed}`)
 }
 
 // Prepended to GitHub's generated notes.

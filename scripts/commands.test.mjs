@@ -2,7 +2,7 @@
 // The command line itself: help and argument errors, none of which reach GitHub.
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
-import { ghError } from './gh.mjs'
+import { ghError } from './ticket/gh.mjs'
 
 const node = (script, ...args) =>
 	spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
@@ -20,6 +20,7 @@ describe('pnpm ticket', () => {
 			[['pr', '7', '51', '--json'], 'invalid_url'],
 			[['claim', '7', '--json'], 'usage'],
 			[['nope', '--json'], 'usage'],
+			[['next', '--limit', 'x', '--json'], 'usage'],
 			[['next', '--loud', '--json'], 'usage'],
 		]) {
 			const run = ticket(...args)
@@ -43,9 +44,27 @@ describe('pnpm ticket', () => {
 })
 
 describe('pnpm worktrees', () => {
+	it('suggests the command that was meant', () => {
+		expect(ticket('hartbeat', '7').stderr).toContain('Did you mean heartbeat?')
+		const run = node('scripts/worktrees/main.mjs', 'prun', '--json')
+		expect(run.status).toBe(1)
+		expect(JSON.parse(run.stderr).message).toContain('Did you mean prune?')
+	})
+
 	it('answers --help before it touches git', () => {
 		const run = node('scripts/worktrees/main.mjs', '--help')
 		expect(run.status).toBe(0)
 		expect(run.stdout).toContain('Usage: pnpm worktrees')
+	})
+})
+
+describe('pnpm bench', () => {
+	const bench = (...args) => node('scripts/bench.mjs', ...args)
+
+	it('answers --help and refuses a mistyped option without measuring', () => {
+		expect(bench('--help').stdout).toContain('Usage: pnpm bench')
+		const run = bench('web', '--comapre', 'main')
+		expect(run.status).toBe(1)
+		expect(run.stderr).toContain('Did you mean --compare?')
 	})
 })

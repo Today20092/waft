@@ -130,6 +130,22 @@ export function leaseState(issue, comments, openPrs, at) {
 		: { kind: 'expired', lease }
 }
 
+/** At most `limit` ready tickets and pull requests, saying how many were left out. 0 shows all. */
+export function capped(b, limit) {
+	if (limit === 0) return { ...b, omitted: null }
+	const omitted = {
+		frontier: Math.max(0, b.frontier.length - limit),
+		pullRequests: Math.max(0, b.pullRequests.length - limit),
+	}
+	const cut = omitted.frontier + omitted.pullRequests > 0
+	return {
+		...b,
+		frontier: b.frontier.slice(0, limit),
+		pullRequests: b.pullRequests.slice(0, limit),
+		omitted: cut ? omitted : null,
+	}
+}
+
 /** Issue numbers a pull request body closes (`Closes #12`, `fixes #3`, ...). */
 export function linkedIssues(body) {
 	return [
@@ -248,7 +264,7 @@ export function claim(deps, issue, scope) {
 	const before = leaseState(issue, read.comments, openPrs, deps.now())
 	const another = [step('pnpm ticket next')]
 	if (before.kind === 'live') {
-		const mine = before.lease.agent === deps.agent
+		const mine = owns(deps, before.lease)
 		// A rerun after a crash: the claim comment landed, maybe not the label.
 		if (mine) github.setClaimed(issue, true)
 		return {
@@ -307,6 +323,10 @@ export class TicketError extends Error {
 	}
 }
 
+/** Claims made before agents in the shared checkout had a thread suffix lack it. */
+const owns = (deps, lease) =>
+	lease.agent === deps.agent || lease.agent === deps.agent.split('@')[0]
+
 /** The caller's own lease on `issue`, live or lapsed but not yet taken over. */
 function ownLease(deps, issue) {
 	const read = deps.github.read({ issue })
@@ -315,7 +335,7 @@ function ownLease(deps, issue) {
 		throw new TicketError(`#${issue} has no claim.`, 'no_claim', [
 			step(`pnpm ticket claim ${issue} --scope <paths...>`, false),
 		])
-	if (state.lease.agent !== deps.agent)
+	if (!owns(deps, state.lease))
 		throw new TicketError(
 			`#${issue} is claimed by ${state.lease.agent}, not ${deps.agent}.`,
 			'not_your_claim',
@@ -324,9 +344,10 @@ function ownLease(deps, issue) {
 	return state.lease
 }
 
+/** Renews the caller's lease and returns it. */
 export function heartbeat(deps, issue) {
 	const lease = ownLease(deps, issue)
-	deps.github.addComment(
+	const posted = deps.github.addComment(
 		issue,
 		eventComment({
 			kind: 'heartbeat',
@@ -334,10 +355,13 @@ export function heartbeat(deps, issue) {
 			at: deps.now().toISOString(),
 		})
 	)
+	return { ...lease, expiresAt: plus(posted.createdAt, LEASE_MS) }
 }
 
+/** Records the caller's pull request; `changed` is false when it already was. */
 export function attachPr(deps, issue, url) {
 	const lease = ownLease(deps, issue)
+	if (lease.pr === url) return { changed: false }
 	deps.github.addComment(
 		issue,
 		eventComment({
@@ -347,6 +371,7 @@ export function attachPr(deps, issue, url) {
 			at: deps.now().toISOString(),
 		})
 	)
+	return { changed: true }
 }
 
 function releaseLease(deps, lease, reason) {
@@ -361,9 +386,19 @@ function releaseLease(deps, lease, reason) {
 	)
 }
 
+/** Gives the caller's claim up; `changed` is false when there was none, so a rerun is no error. */
 export function release(deps, issue, reason) {
+	const read = deps.github.read({ issue })
+	const state = leaseState(issue, read.comments, openUrls(read), deps.now())
+	if (state.kind === 'none') {
+		// A run cut short between the comment and the label leaves the label.
+		if (read.claims.some((c) => c.number === issue))
+			deps.github.setClaimed(issue, false)
+		return { changed: false }
+	}
 	releaseLease(deps, ownLease(deps, issue), reason)
 	deps.github.setClaimed(issue, false)
+	return { changed: true }
 }
 
 /** Releases every claim whose lease ran out with no open PR. Returns the reaped issue numbers. */
