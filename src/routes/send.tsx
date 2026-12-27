@@ -50,6 +50,7 @@ import {
 	type Delivery,
 	describeError,
 	type HandOver,
+	type OutboxEntry,
 	type Recipient,
 	type RecipientResult,
 	type SendItem,
@@ -84,6 +85,7 @@ import { isRetrying, mayCopy } from '@/lib/recovery'
 import {
 	handOverStatus,
 	idleDesktop,
+	outboxRoute,
 	outboxRow,
 	waitingStatus,
 } from '@/lib/send-lifecycle'
@@ -492,6 +494,24 @@ export function SendPage() {
 		// None of mine holds yet, but this desktop could (#571).
 		const idle = holder ? undefined : idleDesktop(allContacts)
 		const handable: { send: HandOver; name: string }[] = []
+		// A holder takes it or has it: the row draws its route (#846), and the
+		// words under say only what that can't. `next` is what it waits for.
+		const onHolder = (entry: OutboxEntry | undefined, next: string) => {
+			const state = entry?.state.kind
+			if (!entry || (state !== 'copying' && state !== 'held')) return undefined
+			const held = state === 'held'
+			return {
+				value: 0,
+				route: outboxRoute(entry, allContacts ?? [], t),
+				hint: held ? t('route.canClose') : undefined,
+				status: held
+					? (entry.note ?? next)
+					: (handOverStatus(entry, allContacts, t) ?? ''),
+				// Held: settled, so the footer offers "Send more", not a Cancel
+				// that would end the offer and delete the held copy with it.
+				stage: held ? ('held' as const) : ('asking' as const),
+			}
+		}
 		const rows = attempts.map((attempt): Row => {
 			const recipient = attempt.recipient
 			const d =
@@ -536,21 +556,11 @@ export function SendPage() {
 				const id = attempt.outbox
 				const entry = outbox.find((e) => e.id === id)
 				const row = entry && outboxRow(entry, allContacts ?? [], t)
-				if (row?.progress !== undefined)
-					return {
-						contact,
-						value: row.progress,
-						status: row.status,
-						stage: 'asking',
-					}
-				if (row?.held)
-					return {
-						contact,
-						value: 0,
-						status: row.status,
-						hint: row.custody,
-						stage: 'held',
-					}
+				const kept = onHolder(
+					entry,
+					t('devices.route.arrives', { name: contact.name })
+				)
+				if (kept) return { contact, ...kept }
 				if (row?.handTo) handTo({ kind: 'queued', id })
 				if (row?.turnOn)
 					handable.push({ send: { kind: 'queued', id }, name: contact.name })
@@ -694,7 +704,8 @@ export function SendPage() {
 				}
 			// Waiting for their answer: a copy beside it, or the button to make one.
 			const beside = besideOf(attempt)
-			const handing = handOverStatus(beside, allContacts, t)
+			const kept = onHolder(beside, t('sendScreen.waitingAccept'))
+			if (kept) return { contact, ...kept }
 			const seals = recipient.kind === 'contact' && d?.contact?.seals
 			if (!beside && seals && recipient.kind === 'contact')
 				handTo({
@@ -704,14 +715,9 @@ export function SendPage() {
 				})
 			return {
 				contact,
-				value:
-					beside?.state.kind === 'copying'
-						? percent(beside.state.done, beside.state.total)
-						: 0,
-				status: handing ?? t('sendScreen.waitingAccept'),
-				// Held: settled, so the footer offers "Send more", not a Cancel
-				// that would end the offer and delete the held copy with it.
-				stage: beside?.state.kind === 'held' ? 'held' : 'asking',
+				value: 0,
+				status: t('sendScreen.waitingAccept'),
+				stage: 'asking',
 			}
 		})
 		// Counted over everyone, the ones in the Outbox too. A standby copy

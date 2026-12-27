@@ -774,6 +774,20 @@ const rowAction = (label: string, ariaLabel: string) => (
 		{label}
 	</Button>
 )
+/** Mum's row once Office PC takes the send or has it: its route (#846). */
+const keptRow = (state: OutboxEntry['state']) => ({
+	contact: mum,
+	value: 0,
+	route: outboxRoute(waitingSend('kept', 'Mum', state), heldDevices, t),
+	...(state.kind === 'held'
+		? {
+				status: 'Arrives when Mum is back online',
+				hint: 'You can close Waft.',
+				stage: 'held' as const,
+			}
+		: { status: 'Copying to Office PC… 42%', stage: 'asking' as const }),
+})
+const heldRow = keptRow(heldSend.state)
 // Before the hand-over: two still wait, one is copying, one is held.
 const handRows = [
 	{
@@ -789,12 +803,7 @@ const handRows = [
 		shimmer: true,
 		stage: 'offline' as const,
 	},
-	{
-		contact: mum,
-		value: 0,
-		status: 'Held on Office PC · you can close Waft',
-		stage: 'held' as const,
-	},
+	heldRow,
 ]
 const url = 'https://usewaft.app/r/k7f2-9qxa-hold'
 const sendIdle = (
@@ -1473,6 +1482,38 @@ export const flows: Flow[] = [
 				),
 			},
 			{
+				id: 'copying-to-holder',
+				label: 'A holder takes it: the row draws its route (#846)',
+				screen: (
+					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
+						<div data-steady="kept: copying">
+							<RecipientProgress
+								source={source}
+								recipients={[
+									keptRow({
+										kind: 'copying',
+										...officePc,
+										done: 42,
+										total: 100,
+									}),
+								]}
+							/>
+						</div>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'kept-by-holder',
+				label: 'Kept by a holder: where it is, as a route (#846)',
+				screen: (
+					<ScreenShell title="Kept by a holder" back action={P('Send more')}>
+						<div data-steady="kept: held">
+							<RecipientProgress source={source} recipients={[heldRow]} />
+						</div>
+					</ScreenShell>
+				),
+			},
+			{
 				id: 'mixed',
 				label: 'One offline, one stalled',
 				screen: (
@@ -1504,13 +1545,7 @@ export const flows: Flow[] = [
 									tone: 'error',
 									stage: 'failed',
 								},
-								{
-									contact: mum,
-									value: 0,
-									status: 'Held on Sam’s PC: delivers when Mum is online',
-									hint: 'You can close Waft. Sam’s PC has it.',
-									stage: 'held',
-								},
+								heldRow,
 								{
 									contact: { ...sara, device: 'Pixel 7', presence: 'offline' },
 									value: 0,

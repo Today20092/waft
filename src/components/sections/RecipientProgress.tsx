@@ -13,6 +13,7 @@ import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
 import { TypeTile } from './SelectionCard'
+import { type RouteStop, SendRoute } from './SendRoute'
 
 /** Where one recipient's send is, as its route draws it. */
 export type Stage =
@@ -48,6 +49,11 @@ export interface Recipient {
 	action?: ReactNode
 	/** The status is work in progress, like a wake (#399). */
 	shimmer?: boolean
+	/**
+	 * A holder takes it or has it: its stops, drawn in place of the face (#846).
+	 * Under them, `hint` says what they can't and `status` adds to it.
+	 */
+	route?: RouteStop[]
 }
 
 /** What a send carries; given, each row draws its route from it. */
@@ -104,98 +110,131 @@ export function RecipientProgress({
 						{source && (
 							<RouteLine
 								last={i === recipients.length - 1}
-								stage={r.stage ?? 'asking'}
+								// A route row's card draws its stops: the branch only leads there.
+								stage={r.route ? 'offline' : (r.stage ?? 'asking')}
 								relay={r.relay}
 								file={source.files[r.file ?? 0] ?? source.files[0]}
 								index={r.file ?? 0}
 							/>
 						)}
-						<span
-							className={cn(
-								'transition-[opacity,filter] duration-300',
-								(r.stage === 'asking' || r.stage === 'held') && 'opacity-60',
-								r.stage === 'declined' && 'opacity-40 grayscale'
-							)}
-						>
-							<ContactFace
-								contact={r.contact}
-								size={source ? FACE : 52}
-								progress={r.stage === 'held' ? undefined : r.value}
-								tone={r.tone}
-								showLabel={false}
-							/>
-						</span>
-						<div className="min-w-0 flex-1">
-							<div className="flex flex-wrap items-baseline gap-x-1.5 font-medium text-sm">
-								<span className="truncate">{r.contact.name}</span>
-								{r.contact.device && (
-									<span className="truncate font-normal text-muted-foreground text-xs">
-										{r.contact.device}
-									</span>
-								)}
-							</div>
-							{/* Each new status rises in, so the change is noticed. While moving, the
-							    text carries a live speed, so only a new file or route counts as new. */}
-							<motion.div
-								key={
-									r.stage === 'moving'
-										? `moving:${r.file ?? 0}:${!!r.relay}`
-										: r.status
-								}
-								initial={{ opacity: 0, y: 4 }}
-								animate={{ opacity: 1, y: 0 }}
-								className={cn(
-									// Room for both lines, so a speed that wraps moves nothing.
-									source ? 'line-clamp-2 min-h-8' : 'truncate',
-									// Fixed-width digits, so a ticking speed doesn't nudge the line.
-									'text-xs tabular-nums',
-									toneText[r.tone ?? 'default']
-								)}
-							>
-								{r.shimmer ? (
-									<TextShimmer as="span">{r.status}</TextShimmer>
-								) : (
-									r.status
-								)}
-							</motion.div>
-							{r.hint != null && (
-								<p
+						{r.route ? (
+							<RouteCard row={r} stops={r.route} />
+						) : (
+							<>
+								<span
 									className={cn(
-										'wrap-break-word text-muted-foreground text-xs tabular-nums',
-										// Without a source the hint is the live line.
-										!source && 'min-h-8 @3xl:min-h-4'
+										'transition-[opacity,filter] duration-300',
+										(r.stage === 'asking' || r.stage === 'held') &&
+											'opacity-60',
+										r.stage === 'declined' && 'opacity-40 grayscale'
 									)}
 								>
-									{r.hint}
-								</p>
-							)}
-							<Announce
-								// Without a stage (a link or code in use), each quarter of the way is news.
-								beat={r.stage ?? Math.floor(r.value / 25)}
-								text={`${r.contact.name}: ${r.stage ? [r.status, r.hint].filter(Boolean).join('. ') : `${r.value}%`}`}
-							/>
-							{/* Beside a hint, it would squeeze the words into a sliver. */}
-							{r.hint && r.action && <div className="mt-2">{r.action}</div>}
-						</div>
-						{r.action
-							? !r.hint && <span className="shrink-0">{r.action}</span>
-							: r.stage !== 'held' &&
-								r.stage !== 'offline' &&
-								r.stage !== 'declined' && (
-									<span
+									<ContactFace
+										contact={r.contact}
+										size={source ? FACE : 52}
+										progress={r.stage === 'held' ? undefined : r.value}
+										tone={r.tone}
+										showLabel={false}
+									/>
+								</span>
+								<div className="min-w-0 flex-1">
+									<div className="flex flex-wrap items-baseline gap-x-1.5 font-medium text-sm">
+										<span className="truncate">{r.contact.name}</span>
+										{r.contact.device && (
+											<span className="truncate font-normal text-muted-foreground text-xs">
+												{r.contact.device}
+											</span>
+										)}
+									</div>
+									{/* Each new status rises in, so the change is noticed. While moving, the
+							    text carries a live speed, so only a new file or route counts as new. */}
+									<motion.div
+										key={
+											r.stage === 'moving'
+												? `moving:${r.file ?? 0}:${!!r.relay}`
+												: r.status
+										}
+										initial={{ opacity: 0, y: 4 }}
+										animate={{ opacity: 1, y: 0 }}
 										className={cn(
-											// As wide as 100%, so the words beside it keep their width.
-											'flex min-w-12 shrink-0 items-baseline justify-end font-semibold text-lg tabular-nums',
-											r.stage === 'done' && 'text-muted-foreground'
+											// Room for both lines, so a speed that wraps moves nothing.
+											source ? 'line-clamp-2 min-h-8' : 'truncate',
+											// Fixed-width digits, so a ticking speed doesn't nudge the line.
+											'text-xs tabular-nums',
+											toneText[r.tone ?? 'default']
 										)}
 									>
-										<SlidingNumber value={r.value} />
-										<span className="text-muted-foreground text-xs">%</span>
-									</span>
-								)}
+										{r.shimmer ? (
+											<TextShimmer as="span">{r.status}</TextShimmer>
+										) : (
+											r.status
+										)}
+									</motion.div>
+									{r.hint != null && (
+										<p
+											className={cn(
+												'wrap-break-word text-muted-foreground text-xs tabular-nums',
+												// Without a source the hint is the live line.
+												!source && 'min-h-8 @3xl:min-h-4'
+											)}
+										>
+											{r.hint}
+										</p>
+									)}
+									<Announce
+										// Without a stage (a link or code in use), each quarter of the way is news.
+										beat={r.stage ?? Math.floor(r.value / 25)}
+										text={`${r.contact.name}: ${r.stage ? [r.status, r.hint].filter(Boolean).join('. ') : `${r.value}%`}`}
+									/>
+									{/* Beside a hint, it would squeeze the words into a sliver. */}
+									{r.hint && r.action && <div className="mt-2">{r.action}</div>}
+								</div>
+								{r.action
+									? !r.hint && <span className="shrink-0">{r.action}</span>
+									: r.stage !== 'held' &&
+										r.stage !== 'offline' &&
+										r.stage !== 'declined' && (
+											<span
+												className={cn(
+													// As wide as 100%, so the words beside it keep their width.
+													'flex min-w-12 shrink-0 items-baseline justify-end font-semibold text-lg tabular-nums',
+													r.stage === 'done' && 'text-muted-foreground'
+												)}
+											>
+												<SlidingNumber value={r.value} />
+												<span className="text-muted-foreground text-xs">%</span>
+											</span>
+										)}
+							</>
+						)}
 					</motion.li>
 				))}
 			</ul>
+		</div>
+	)
+}
+
+/**
+ * A send a holder takes or has: where it is as stops in a row, then the one
+ * or two lines the picture can't say.
+ */
+function RouteCard({ row, stops }: { row: Recipient; stops: RouteStop[] }) {
+	const now = stops.find((s) => s.at === 'now')
+	return (
+		<div className="min-w-0 flex-1 rounded-2xl border bg-card px-1 pt-4 pb-3 text-center">
+			<SendRoute stops={stops} label={row.contact.name} />
+			{/* Room for both lines, so the copy ending moves nothing. */}
+			<div className="mt-3 flex min-h-9 flex-col justify-center px-2 text-balance">
+				{row.hint && <p className="font-medium text-sm">{row.hint}</p>}
+				<p className="text-muted-foreground text-xs tabular-nums">
+					{row.status}
+				</p>
+			</div>
+			<Announce
+				beat={row.stage ?? 'asking'}
+				// "You can close Waft." ends in its own full stop.
+				text={`${row.contact.name}: ${[now && `${now.name}, ${now.note}`, row.hint?.replace(/\.$/, ''), row.status].filter(Boolean).join('. ')}`}
+			/>
 		</div>
 	)
 }

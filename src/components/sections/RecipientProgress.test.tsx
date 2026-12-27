@@ -56,3 +56,32 @@ it('brings in a new status line when the next file starts', () => {
 	)
 	expect(screen.getByText('File 2 of 2 · Direct · 1 MB/s')).not.toBe(before)
 })
+
+it('draws a held send as its route, and says where it is once (#846)', () => {
+	const { container } = render(
+		<RecipientProgress
+			recipients={[
+				row('Arrives when Sierra is back online', {
+					contact: { name: 'Sierra' },
+					stage: 'held',
+					hint: 'You can close Waft.',
+					route: [
+						{ key: 'here', name: 'This device', note: 'Sent', at: 'passed' },
+						{ key: 'pc', name: 'My Desktop', note: 'Holding it', at: 'now' },
+						{ key: 'to', name: 'Sierra', note: 'Not yet', at: 'ahead' },
+					],
+				}),
+			]}
+		/>
+	)
+	const stops = screen.getAllByRole('listitem').filter((li) => li.closest('ol'))
+	expect(stops.map((s) => s.getAttribute('aria-current'))).toEqual([
+		null,
+		'step',
+		null,
+	])
+	expect(screen.getByText('You can close Waft.')).toBeTruthy()
+	expect(container.querySelector('[aria-live]')?.textContent).toBe(
+		'Sierra: My Desktop, Holding it. You can close Waft. Arrives when Sierra is back online'
+	)
+})
