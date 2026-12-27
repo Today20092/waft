@@ -15,12 +15,13 @@ import { useTranslation } from '@/i18n'
 import { formatFileSize, olderVersion, timeAgo, toFace } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import {
-	ARC,
 	type LinkState,
+	labelBox,
 	layoutOrbit,
 	NODE,
 	type OrbitLayout,
 	type OrbitNode,
+	routePath,
 } from './devicesMap.logic'
 import { namesOf } from './HandToHolder'
 import { type RouteStop, SendRoute } from './SendRoute'
@@ -155,7 +156,11 @@ export function DevicesMap({
 						onClick={() => openRoute(s.id)}
 						className="flex items-center gap-3 rounded-2xl border border-primary/40 bg-card p-3 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						<PackageIcon aria-hidden className="size-5 shrink-0 text-primary" />
+						<PackageIcon
+							aria-hidden
+							weight="duotone"
+							className="size-5 shrink-0 text-primary"
+						/>
 						<span className="flex min-w-0 flex-1 flex-col">
 							<span className="truncate text-sm">
 								{t('devices.onTheWay', { name: nameOf(s.contact) })}
@@ -217,7 +222,14 @@ export function DevicesMap({
 									<li
 										key={n.key}
 										className="absolute -translate-x-1/2"
-										style={{ left: n.x, top: n.y - NODE / 2 }}
+										style={{
+											left: n.x,
+											top: n.y - NODE / 2,
+											transform:
+												n.y < layout.cy
+													? `translateY(calc(${NODE}px - 100%))`
+													: undefined,
+										}}
 									>
 										<button
 											type="button"
@@ -236,6 +248,7 @@ export function DevicesMap({
 											}}
 											className={cn(
 												'flex w-22 flex-col items-center gap-1 rounded-xl outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring',
+												n.y < layout.cy && 'flex-col-reverse',
 												lit && !lit.has(n.key) && 'opacity-35'
 											)}
 										>
@@ -255,11 +268,11 @@ export function DevicesMap({
 													showLabel={false}
 												/>
 												{n.holds && (
-													<span className="absolute -top-1 -right-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground ring-2 ring-background">
+													<span className="absolute -top-1 -right-1 grid size-4.5 place-items-center rounded-full bg-background text-primary ring-1 ring-primary/50">
 														<PackageIcon
 															aria-hidden
-															weight="bold"
-															className="size-2.5"
+															weight="fill"
+															className="size-3.5"
 														/>
 													</span>
 												)}
@@ -294,7 +307,7 @@ export function DevicesMap({
 			)}
 			{meHolds && (
 				<p className="flex items-center justify-center gap-1.5 text-muted-foreground text-xs">
-					<PackageIcon aria-hidden className="text-primary" />
+					<PackageIcon aria-hidden weight="duotone" className="text-primary" />
 					{t('devices.thisKeeps', { usage: meHolds })}
 				</p>
 			)}
@@ -377,7 +390,11 @@ export function DevicesMap({
 					</div>
 					{node.holds && (
 						<p className="flex items-center gap-2 text-sm">
-							<PackageIcon aria-hidden className="text-primary" />
+							<PackageIcon
+								aria-hidden
+								weight="duotone"
+								className="text-primary"
+							/>
 							{t('devices.holdsSends')}
 						</p>
 					)}
@@ -456,7 +473,7 @@ function Lines({
 	animate: boolean
 }) {
 	const { cx, cy, squash, rings, nodes, nodeOf } = layout
-	const outer = rings[rings.length - 1]?.r ?? 0
+	const spokes = new Map(nodes.map((n) => [n, routePath(layout, n)]))
 	const at = (id: string) => nodes.find((n) => n.key === nodeOf.get(id))
 	const holderKeys = new Set(
 		route ? holdersOf(route).map((h) => nodeOf.get(h)) : []
@@ -470,10 +487,11 @@ function Lines({
 				<marker
 					id={arrow}
 					viewBox="0 0 10 10"
-					refX="6"
+					refX="8"
+					markerUnits="userSpaceOnUse"
 					refY="5"
-					markerWidth="7"
-					markerHeight="7"
+					markerWidth="12"
+					markerHeight="12"
 					orient="auto"
 				>
 					<path
@@ -484,30 +502,47 @@ function Lines({
 						style={{ stroke: 'var(--primary)' }}
 					/>
 				</marker>
+				<mask id={`${arrow}-rings`}>
+					<rect width="100%" height="100%" fill="white" />
+					{nodes.map((n) => {
+						const { x, y, w, h } = labelBox(n, cy)
+						return (
+							<rect
+								key={n.key}
+								x={x - w}
+								y={y - h}
+								width={2 * w}
+								height={2 * h}
+								fill="black"
+							/>
+						)
+					})}
+				</mask>
 			</defs>
-			{rings.map((r) => (
-				<ellipse
-					key={r.state}
-					cx={cx}
-					cy={cy}
-					rx={r.r}
-					ry={r.r * squash}
-					fill="none"
-					stroke="currentColor"
-					strokeDasharray={dash[r.state]}
-					opacity={0.2}
-				/>
-			))}
+			<g mask={`url(#${arrow}-rings)`}>
+				{rings.map((r) => (
+					<ellipse
+						key={r.state}
+						cx={cx}
+						cy={cy}
+						rx={r.r}
+						ry={r.r * squash}
+						fill="none"
+						stroke="currentColor"
+						strokeDasharray={dash[r.state]}
+						opacity={0.2}
+					/>
+				))}
+			</g>
 			{nodes.map((n) => {
 				const holds = holderKeys.has(n.key)
 				const hot = n.key === selected || holds
 				return (
-					<line
+					<path
 						key={n.key}
-						x1={cx}
-						y1={cy}
-						x2={n.x}
-						y2={n.y}
+						d={spokes.get(n)}
+						fill="none"
+						strokeLinejoin="round"
 						stroke={hot ? 'var(--primary)' : 'currentColor'}
 						strokeWidth={hot ? 2.5 : 1.5}
 						strokeLinecap="round"
@@ -524,13 +559,13 @@ function Lines({
 					/>
 				)
 			})}
-			{/* One arc from each holder keeping it: two when it's kept twice. */}
+			{/* One arrow from each holder keeping it: two when it's kept twice. */}
 			{held.flatMap((s) =>
 				holdersOf(s).map((holder) => {
 					const from = at(holder)
 					const to = at(s.contact)
 					if (!from || !to || from === to) return null
-					const d = routePath([cx, cy], squash, outer, from, to)
+					const d = routePath(layout, to, from)
 					const mine = route?.id === s.id
 					const faded =
 						(route && !mine) ||
@@ -568,11 +603,7 @@ function Lines({
 					if (!h) return null
 					return (
 						<circle r={4} style={{ fill: 'var(--primary)' }} opacity={0}>
-							<animateMotion
-								dur="1.3s"
-								repeatCount="3"
-								path={`M${cx} ${cy} L${h.x} ${h.y}`}
-							/>
+							<animateMotion dur="1.3s" repeatCount="3" path={spokes.get(h)} />
 							<animate
 								attributeName="opacity"
 								values="0;1;1;0"
@@ -584,41 +615,6 @@ function Lines({
 				})()}
 		</svg>
 	)
-}
-
-/**
- * A held send's route from its holder to who it waits for: out past the outer
- * ring, around it the short way, then in. It never crosses another node.
- */
-export function routePath(
-	[cx, cy]: [number, number],
-	squash: number,
-	outer: number,
-	a: { x: number; y: number },
-	b: { x: number; y: number }
-): string {
-	const polar = (p: { x: number; y: number }) => {
-		const dx = p.x - cx
-		const dy = (p.y - cy) / squash
-		return { r: Math.hypot(dx, dy), t: Math.atan2(dy, dx) }
-	}
-	const pt = (r: number, t: number) =>
-		`${Math.round(cx + r * Math.cos(t))} ${Math.round(cy + r * squash * Math.sin(t))}`
-	const from = polar(a)
-	const to = polar(b)
-	const clear = NODE / 2 + 6
-	const ring = outer + ARC
-	let turn = to.t - from.t
-	while (turn > Math.PI) turn -= 2 * Math.PI
-	while (turn <= -Math.PI) turn += 2 * Math.PI
-	// Below a face its label hangs; the route leaves from under it.
-	const below = Math.sin(from.t) > 0.3 ? 30 : 0
-	return [
-		`M${pt(Math.min(ring - 6, from.r + clear + below), from.t)}`,
-		`L${pt(ring, from.t)}`,
-		`A${Math.round(ring)} ${Math.round(ring * squash)} 0 0 ${turn > 0 ? 1 : 0} ${pt(ring, to.t)}`,
-		`L${pt(Math.min(ring, to.r + clear), to.t)}`,
-	].join(' ')
 }
 
 /** A held send's steps: sent from here, kept on the holder, waiting for them. */
