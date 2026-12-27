@@ -9,7 +9,11 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
-import { type Contact, ContactFace } from '@/components/sections/ContactFace'
+import {
+	type Contact,
+	ContactFace,
+	LandedFace,
+} from '@/components/sections/ContactFace'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
@@ -512,13 +516,11 @@ export function ReceivePage() {
 			>
 				<div className="flex justify-center py-4">
 					{/* A full ring says it all arrived: only a finished receive gets one. */}
-					<ContactFace
-						contact={sender}
-						size={80}
-						progress={stopped ? undefined : 100}
-						tone={failed ? 'error' : stopped ? 'warning' : 'success'}
-						showLabel={false}
-					/>
+					{stopped ? (
+						<ContactFace contact={sender} size={80} showLabel={false} />
+					) : (
+						<LandedFace ring contact={sender} size={80} showLabel={false} />
+					)}
 				</div>
 				<p className="text-center text-sm">
 					{itemsTitle(transfer.items)} · {formatFileSize(transfer.total)}

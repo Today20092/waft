@@ -1,3 +1,4 @@
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import type { ReactNode } from 'react'
 import type { Contact } from '@/components/sections/ContactFace'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
@@ -34,13 +35,10 @@ export function RunningTransfers({
 }) {
 	const { t } = useTranslation()
 	const titleOf = useTitle()
-	return transfers.map((v) => {
+	const rows = transfers.map((v) => {
 		const { stage } = runningStage(v)
 		return (
-			<div
-				key={v.id}
-				className="relative flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-3 has-[>button:hover]:bg-muted"
-			>
+			<Row key={v.id}>
 				{/* Over the row, so it stays one tap target; Cancel sits above it. */}
 				<button
 					type="button"
@@ -74,9 +72,29 @@ export function RunningTransfers({
 				>
 					{t('sendScreen.cancel')}
 				</Button>
-			</div>
+			</Row>
 		)
 	})
+	return <AnimatePresence initial={false}>{rows}</AnimatePresence>
+}
+
+/**
+ * One running transfer. When it ends it fades out as its History row arrives,
+ * where it used to vanish. While it fades it is only a picture of what was:
+ * nothing presses it, and a screen reader doesn't hear the transfer twice.
+ */
+function Row({ children }: { children: ReactNode }) {
+	const leaving = !useIsPresent()
+	return (
+		<motion.div
+			exit={{ opacity: 0, scale: 0.96 }}
+			className="relative flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-3 has-[>button:hover]:bg-muted"
+			// React 18 has no `inert` prop; as a plain attribute it still reaches the element.
+			{...(leaving && { inert: '' })}
+		>
+			{children}
+		</motion.div>
+	)
 }
 
 /** The sheet of one running transfer: each recipient, and the link or code

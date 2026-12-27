@@ -8,7 +8,7 @@ import {
 	PlusIcon,
 } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
 import { useTranslation } from '@/i18n'
 import { hashOf } from '@/lib/faceSeed'
@@ -235,5 +235,33 @@ export function AddFace({
 			</span>
 			<span className="font-medium text-muted-foreground text-xs">{label}</span>
 		</span>
+	)
+}
+
+/**
+ * A face shown when its moment is already over (a file arrived, a device
+ * paired). It plays the moment once it is on screen, so the check lands with
+ * the sound, where a plain face would appear already finished.
+ */
+export function LandedFace({
+	ring,
+	...face
+}: {
+	contact: Contact
+	size?: number
+	showLabel?: boolean
+	/** Something arrived: a ring closes in green around the face as the check lands. */
+	ring?: boolean
+}) {
+	const [landed, setLanded] = useState(false)
+	useEffect(() => setLanded(true), [])
+	return ring ? (
+		<ContactFace
+			{...face}
+			progress={landed ? 100 : 0}
+			tone={landed ? 'success' : 'default'}
+		/>
+	) : (
+		<ContactFace {...face} selected={landed} />
 	)
 }

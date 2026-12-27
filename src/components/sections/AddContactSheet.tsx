@@ -28,7 +28,7 @@ import { deviceLabel, nearbyAppName, toFace } from '@/lib/format'
 import { inviteKind } from '@/lib/invite'
 import { IS_ANDROID, IS_NEARBY_CAPABLE } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { ContactFace } from './ContactFace'
+import { LandedFace } from './ContactFace'
 import { ContactList } from './ContactList'
 import { CopyButton } from './CopyButton'
 import { InviteField } from './InviteField'
@@ -151,7 +151,7 @@ export function AddContactSheet({
 				<DrawerPanel className="flex flex-col gap-4">
 					{addedDevice ? (
 						<div className="flex justify-center py-2">
-							<ContactFace contact={toFace(addedDevice)} size={80} />
+							<LandedFace contact={toFace(addedDevice)} size={80} />
 						</div>
 					) : (
 						<>
