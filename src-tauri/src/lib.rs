@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "macos", test))]
+mod app_sends;
 mod appearance;
 mod autostart;
 mod background;

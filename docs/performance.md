@@ -1,7 +1,7 @@
 # Performance
 
 How to measure Waft's size, connections and speed, and how to prove that a change makes them
-better. One command does it all: `pnpm bench` (`scripts/bench.mjs`; its header lists the flags).
+better. One command does it all: `pnpm bench` (`scripts/bench.mjs`; `pnpm bench --help` lists the flags).
 
 ## Jobs
 

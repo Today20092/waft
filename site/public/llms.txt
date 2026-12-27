@@ -17,6 +17,7 @@ Files go straight between devices, encrypted end to end, over the local network 
 - [Source code](https://github.com/Today20092/waft): the Rust core, the desktop and Android apps, and this website
 - [PeerDrop for developers](https://usewaft.app/peerdrop.md): how a script, program or AI agent sends files to Waft or to another program, and gets files back: the `peerdrop` command, its JSON, its skill, the Rust library, the open PeerDrop v2 spec, its extensions and version compatibility
 - [Connect an app, script or agent](https://github.com/Today20092/waft/blob/main/docs/protocol/README.md): the same from the source, and how to use Magic Wormhole or LocalSend with any version of Waft
+- [Send from a Mac's command line](https://github.com/Today20092/waft/blob/main/docs/command-line.md): for a script or AI agent that sends as the user, to their own devices and contacts, and `waft skill`, its instructions for agents
 - [Releases](https://github.com/Today20092/waft/releases): installers and release notes
 - [Ideas and fixes](https://usewaft.app/ideas): what people have asked for and where each one stands
 - [Feedback](https://usewaft.app/feedback): report a problem or ask for a feature

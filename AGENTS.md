@@ -22,11 +22,11 @@ Before you start, look for open PRs and remote branches in the same area and bui
 
 - `pnpm ticket next [--map <n>]`: `ready-for-agent` issues nobody has claimed, highest priority first (or the sub-issues of map `<n>` in order), active claims and open PRs.
 - `pnpm ticket claim <n> --scope <paths...>`: claims the issue for 4 hours and warns when the paths overlap another claim or an open PR. Exit 0 claimed, 2 already claimed or an open PR closes it, 3 lost the race to another thread: pick another issue.
-- `pnpm ticket heartbeat <n>` renews the claim on long work; `pnpm ticket pr <n> <url>` records the PR, and a claim with an open PR does not expire; `pnpm ticket release <n> --reason <text>` gives it up. `pnpm ticket status` and `pnpm ticket reap` show and clear expired claims. Every command takes `--json`.
+- `pnpm ticket heartbeat <n>` renews the claim on long work; `pnpm ticket pr <n> <url>` records the PR, and a claim with an open PR does not expire; `pnpm ticket release <n> --reason <text>` gives it up. `pnpm ticket status` and `pnpm ticket reap` show and clear expired claims. Every command takes `--json`; an error then is one JSON object with a `reason` and the `next` command.
 
 A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `agent:claimed` label and you as assignee. Every reader folds the comments in order, so all threads agree on one winner.
 
-`pnpm worktrees` lists each worktree with its branch, PR state, uncommitted files and `node_modules`. `pnpm worktrees prune` previews removing clean worktrees whose PR merged at the commit they have checked out, and gone branches whose PR merged at their tip; `--apply` does it. Run it when you finish a task. `pnpm worktrees maintain --apply` also fast-forwards the shared checkout's `main`, unless it has uncommitted changes, a git lock or another branch, and leaves worktrees used in the last day. The owner's T3 Code workflow `waft-maintain` runs it every night at 04:30.
+`pnpm worktrees` lists each worktree with its branch, PR state, uncommitted files and `node_modules`. `pnpm worktrees prune` previews removing clean worktrees whose PR merged at the commit they have checked out, and gone branches whose PR merged at their tip, and names its plan; `--apply --plan <id>` does what you reviewed and logs how to undo it. Run it when you finish a task. `pnpm worktrees maintain --apply` also fast-forwards the shared checkout's `main`, unless it has uncommitted changes, a git lock or another branch, and leaves worktrees used in the last day. The owner's T3 Code workflow `waft-maintain` runs it every night at 04:30.
 
 ## Module map
 
@@ -41,12 +41,13 @@ A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `
 - `crates/waft-holder`: `waft-holder`, the core with no screen on an always-on machine, holding for its owner's My devices (ADR 0013). Its `Platform` says `headless`, so the core accepts only pairings through its own invite link. `cargo test -p waft-holder`.
 - PeerDrop, the open protocol Waft speaks to other apps (ADR 0022), lives in its own repository, [`Today20092/peerdrop`](https://github.com/Today20092/peerdrop): the specification, its test vectors, the `peerdrop` library and the `peerdrop` command. `waft-core` takes the library from there at a release tag (`crates/waft-core/Cargo.toml`), and Dependabot opens a PR here for each new release. Change the protocol there and release it; here, finish that PR, and keep the iroh version and `vendor/swarm-discovery` the same in both (`docs/updating-iroh.md`).
 - `crates/waft-web`: wasm-bindgen wrapper of the core for the browser, plus the browser adapters.
-- `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters. On the Mac, `panel` is the menu bar panel's window (its screen is `src/components/sections/MenuPanel.tsx`), `clipboard` reads what was copied, `finder` serves "Send with Waft", `notifications/mac` posts notifications, and `cli` is the command other apps send with (ADR 0023, `docs/command-line.md`).
+- `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters. On the Mac, `panel` is the menu bar panel's window (its screen is `src/components/sections/MenuPanel.tsx`), `clipboard` reads what was copied, `finder` serves "Send with Waft", `notifications/mac` posts notifications, and `cli` is the command other apps send with (ADR 0023, ADR 0027, `docs/command-line.md`), with `app_sends` keeping each `--key` to one send.
 - `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`, never `@tauri-apps/*` (`pnpm lint` enforces it in `src/routes` and `src/components`).
 - `src/routes`, `src/components/sections`: screens and their sections (the owner's UI). `src/ux-prototype` is a dev-only gallery at `/__ux`; it ships in no build.
 - `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor. Waft's own changes to them are marked `// Waft:`; carry them over when you re-pull.
 - `src/styles/tokens.css`: the only place colours, radius and the font family change; the app and the site both import it, and `pnpm test` fails on colour literals anywhere else.
 - `services/api`: api.usewaft.app, a Cloudflare Worker with D1, for feedback, crash reports and the anonymous daily count (ADR 0008). Its own package: `pnpm check && pnpm test` there.
+- `skills/send-with-waft`: the skill for agents that send with the `waft` command, which prints it (`waft skill`). Change it with the command.
 - `packaging/raycast`: the Raycast extension, an npm package of its own (Raycast's store requires npm) that runs the `cli` command. Its tests run with `pnpm test`; `npm run build` and `npm run lint` there.
 - `vendor/`: patched forks of `iroh-blobs` and `swarm-discovery` (see the root `Cargo.toml`). Change them only to carry an upstream fix.
 - `site`: usewaft.app, its own Astro package. Adding or moving its components: read `docs/site-structure.md`. `pnpm deploy` there builds the web app (`pnpm build:web`, so set `WASM_BINDGEN` as under Build and test), adds it at `/receive` and `/pair`, and deploys to Cloudflare. Deploy only from an up-to-date `main` (`git fetch` and a worktree at `origin/main`), with Wrangler logged in (`pnpm -C site exec wrangler whoami`).
@@ -61,6 +62,7 @@ Before you open a PR, and when you review one, read `CODING_STANDARDS.md`: modul
 
 - What Waft is for and what it won't do: `PRODUCT.md`. Colours, type, spacing and components: `DESIGN.md`.
 - What works between which devices, and the rows only a person can test: `docs/testing/transfer-matrix.md`.
+- Changing a command agents call (`waft`, `waft-holder`, `pnpm ticket`, `pnpm worktrees`, `pnpm bench`): `docs/agents/agent-tools.md` has their jobs, handles and shape tests.
 - The Play listing, its forms and testers: `docs/play/README.md`.
 
 ## Typed bridge
