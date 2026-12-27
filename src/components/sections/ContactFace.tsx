@@ -100,7 +100,11 @@ export function ContactFace({
 		success: 'var(--success)',
 	}[tone]
 	const face = (
-		<span
+		<motion.span
+			// Its file landed: one small squash, as the check pops in.
+			initial={false}
+			animate={{ scale: delivered ? [0.88, 1] : 1 }}
+			transition={spring.bouncy}
 			className={cn(
 				'relative grid shrink-0 place-items-center rounded-full font-semibold',
 				!contain && 'overflow-hidden',
@@ -132,7 +136,7 @@ export function ContactFace({
 					<Placeholder seed={contact.seed ?? contact.id ?? contact.name} />
 				</Suspense>
 			)}
-		</span>
+		</motion.span>
 	)
 	return (
 		<span className="flex w-max flex-col items-center gap-1.5">

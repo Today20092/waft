@@ -10,11 +10,13 @@ import {
 	CaretRightIcon as ChevronRightIcon,
 	XIcon,
 } from '@phosphor-icons/react'
+import { useReducedMotion } from 'motion/react'
 import type React from 'react'
-import { createContext, useContext, useRef } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useBackToClose } from '@/hooks/useBackToClose'
+import { fade } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 type DrawerPosition = 'right' | 'left' | 'top' | 'bottom'
@@ -149,6 +151,56 @@ export function DrawerViewport({
 	)
 }
 
+/**
+ * Waft: a sheet whose content changes step grows or shrinks to its new height
+ * instead of jumping (#853). Only a change to what the sheet holds starts it,
+ * so the keyboard, a rotation and the sheet's own slide stay as they were.
+ */
+function useSmoothHeight(popup: HTMLElement | null): void {
+	const reduce = useReducedMotion()
+	useEffect(() => {
+		if (!popup || reduce || typeof ResizeObserver !== 'function') return
+		let rest = popup.offsetHeight
+		let running: Animation | undefined
+		// Keeps the resting height right when it changes with no new content.
+		const resized = new ResizeObserver(() => {
+			if (!running) rest = popup.offsetHeight
+		})
+		const changed = new MutationObserver(() => {
+			const from = running ? popup.offsetHeight : rest
+			running?.cancel()
+			const to = popup.offsetHeight
+			rest = to
+			if (from === to) {
+				running = undefined
+				return
+			}
+			// An animation, not a set height: when it ends or fails the sheet is
+			// back at the height its content gives it. Clipped, so a footer that
+			// has not fitted yet stays inside the card.
+			const grow = popup.animate(
+				{ height: [`${from}px`, `${to}px`], overflow: ['clip', 'clip'] },
+				{ duration: fade.slow.duration * 1000, easing: 'ease-out' }
+			)
+			grow.onfinish = () => {
+				if (running === grow) running = undefined
+			}
+			running = grow
+		})
+		resized.observe(popup)
+		changed.observe(popup, {
+			characterData: true,
+			childList: true,
+			subtree: true,
+		})
+		return () => {
+			resized.disconnect()
+			changed.disconnect()
+			running?.cancel()
+		}
+	}, [popup, reduce])
+}
+
 export function DrawerPopup({
 	className,
 	children,
@@ -167,6 +219,8 @@ export function DrawerPopup({
 }): React.ReactElement {
 	const { position: contextPosition } = useContext(DrawerContext)
 	const position = positionProp ?? contextPosition
+	const [popupElement, setPopupElement] = useState<HTMLElement | null>(null)
+	useSmoothHeight(popupElement)
 
 	const popup = (
 		<DrawerPortal {...portalProps}>
@@ -224,6 +278,7 @@ export function DrawerPopup({
 						className
 					)}
 					data-slot="drawer-popup"
+					ref={setPopupElement}
 					{...props}
 				>
 					{children}

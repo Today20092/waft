@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { TextMorph } from '@/components/motion/text-morph'
 import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import {
@@ -481,7 +482,7 @@ export function ReceivePage() {
 				action={
 					<>
 						<Button size="lg" variant="secondary" onClick={reset}>
-							{t('receiveScreen.done')}
+							<TextMorph as="span">{t('receiveScreen.done')}</TextMorph>
 						</Button>
 						{failed && ticket.trim() && (
 							<Button size="lg" disabled={starting} onClick={retry}>
@@ -591,7 +592,7 @@ export function ReceivePage() {
 						else cancel()
 					}}
 				>
-					{t('cancel')}
+					<TextMorph as="span">{t('cancel')}</TextMorph>
 				</Button>
 			}
 		>
