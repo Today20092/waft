@@ -1,12 +1,12 @@
 import {
 	CheckIcon,
-	DownloadSimpleIcon,
 	EyeSlashIcon,
 	UserCheckIcon,
 	UsersThreeIcon,
 } from '@phosphor-icons/react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useId } from 'react'
 import type { Discoverability } from '@/core'
+import { Folder, SoftLight } from '../TransferArt'
 
 const ink = 'var(--brand-ink)'
 const mint = 'var(--brand-mint)'
@@ -57,6 +57,7 @@ const Portrait = lazy(async () => {
 })
 
 export function AudienceArt({ value }: { value: Discoverability }) {
+	const id = useId()
 	const Icon = {
 		everyone: UsersThreeIcon,
 		contactsOnly: UserCheckIcon,
@@ -95,13 +96,14 @@ export function AudienceArt({ value }: { value: Discoverability }) {
 				</g>
 			))}
 			<g transform="rotate(7 160 58)">
+				<SoftLight id={id} color={violet} />
 				<rect
 					x="133"
 					y="11"
 					width="54"
 					height="94"
 					rx="12"
-					fill={tint(violet, 80)}
+					fill={`url(#${id})`}
 					stroke={tint(violet, 34)}
 					strokeWidth="2"
 				/>
@@ -145,42 +147,15 @@ export function FolderArt() {
 			className={tileArt}
 			viewBox="0 0 100 68"
 		>
-			<g transform="rotate(-7 46 35)">
-				<path
-					d="M12 18Q12 12 18 12H38L45 19H76Q82 19 82 25V56H12Z"
-					fill={tint(shade(violet, 80), 82)}
-				/>
-				<rect
-					x="29"
-					y="10"
-					width="43"
-					height="39"
-					rx="4"
-					fill={tint(violet, 56)}
-					transform="rotate(13 50 30)"
-				/>
-				<rect
-					x="23"
-					y="16"
-					width="45"
-					height="36"
-					rx="4"
-					fill={tint(violet, 17)}
-				/>
-				<path
-					d="M31 22h20"
-					stroke={tint(violet, 86)}
-					strokeWidth="2.5"
-					strokeLinecap="round"
-				/>
-				<path fill={mint} d="M10 28H86L82 56Q81 61 75 61H20Q14 61 13 56Z" />
-				<DownloadSimpleIcon x={35} y={32} size={24} color={ink} />
+			<g transform="translate(47 34) rotate(-7) scale(.72)">
+				<Folder save />
 			</g>
 		</svg>
 	)
 }
 
 export function BellArt({ off }: { off: boolean }) {
+	const id = useId()
 	return (
 		<svg
 			aria-hidden="true"
@@ -189,31 +164,39 @@ export function BellArt({ off }: { off: boolean }) {
 			viewBox="0 0 100 68"
 		>
 			<g transform="rotate(12 45 32)">
-				<circle cx="45" cy="52" r="9" fill={peach} />
-				<path
-					d="M42 13V9Q43 3 49 7V15"
-					stroke={tint(gold, 46)}
+				<SoftLight id={id} color={gold} />
+				<SoftLight id={`${id}-clapper`} color={peach} />
+				<circle
+					cx="45"
+					cy="11"
+					r="5"
+					stroke={gold}
 					strokeWidth="4"
 					fill="none"
 				/>
+				<ellipse cx="45" cy="50" rx="25" ry="5" fill={shade(peach, 65)} />
+				<circle cx="45" cy="53" r="8" fill={`url(#${id}-clapper)`} />
 				<path
-					d="M26 29C26 5 64 5 64 29Q64 39 71 45Q76 53 66 53H24Q14 53 19 45Q26 39 26 29"
-					fill={tint(gold, 81)}
+					d="M26 30C26 4 64 4 64 30Q64 39 71 45Q76 53 66 53Q45 50 24 53Q14 53 19 45Q26 39 26 30"
+					fill={`url(#${id})`}
 				/>
 				<path
-					d="M33 32Q33 22 41 20"
+					d="M33 30Q34 21 41 20M24 46Q41 43 66 46"
 					fill="none"
-					stroke={tint(gold, 35)}
-					strokeWidth="4"
-					strokeLinecap="round"
-				/>
-				<path
-					d="M18 17Q12 23 13 31M72 17Q78 23 77 31"
-					stroke={tint(gold, 81)}
+					stroke={tint(gold, 15)}
+					opacity=".65"
 					strokeWidth="3"
-					fill="none"
 					strokeLinecap="round"
 				/>
+				{!off && (
+					<path
+						d="M18 17Q12 23 13 31M72 17Q78 23 77 31"
+						stroke={tint(gold, 81)}
+						strokeWidth="3"
+						fill="none"
+						strokeLinecap="round"
+					/>
+				)}
 			</g>
 			{off && (
 				<path d="M20 9L72 62" stroke="var(--destructive)" strokeWidth="6" />
