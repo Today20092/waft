@@ -1,3 +1,4 @@
+import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { AddFace, type Contact, ContactFace } from './ContactFace'
 
@@ -27,46 +28,56 @@ export function FaceRow({
 					contacts.length + (add ? 1 : 0) >= 4 && '@min-[22rem]:grid-cols-4'
 				)}
 			>
-				{contacts.map((c, i) => {
-					const key = c.id ?? c.name + (c.device ?? '')
-					const isSelected = selected.includes(key)
-					return (
-						<li key={key}>
-							<button
-								type="button"
-								data-press
-								aria-pressed={isSelected}
-								onClick={() => onSelect?.(i)}
-								className={tile}
+				{/* Still when the row first shows: only a face that comes, goes or
+				    moves later is news. */}
+				<AnimatePresence mode="popLayout" initial={false}>
+					{contacts.map((c, i) => {
+						const key = c.id ?? c.name + (c.device ?? '')
+						const isSelected = selected.includes(key)
+						return (
+							<motion.li
+								key={key}
+								layout
+								initial={{ opacity: 0, scale: 0.9 }}
+								animate={{ opacity: 1, scale: 1 }}
+								exit={{ opacity: 0, scale: 0.9 }}
 							>
-								<span className="flex w-full min-w-0 flex-col items-center gap-1.5">
-									<ContactFace
-										contact={c}
-										selected={isSelected}
-										showLabel={false}
-									/>
-									<span className="w-full px-1 leading-tight">
-										<span className="block truncate font-semibold text-sm">
-											{c.name}
-										</span>
-										{c.device && (
-											<span className="block truncate text-muted-foreground text-xs">
-												{c.device}
+								<button
+									type="button"
+									data-press
+									aria-pressed={isSelected}
+									onClick={() => onSelect?.(i)}
+									className={tile}
+								>
+									<span className="flex w-full min-w-0 flex-col items-center gap-1.5">
+										<ContactFace
+											contact={c}
+											selected={isSelected}
+											showLabel={false}
+										/>
+										<span className="w-full px-1 leading-tight">
+											<span className="block truncate font-semibold text-sm">
+												{c.name}
 											</span>
-										)}
+											{c.device && (
+												<span className="block truncate text-muted-foreground text-xs">
+													{c.device}
+												</span>
+											)}
+										</span>
 									</span>
-								</span>
+								</button>
+							</motion.li>
+						)
+					})}
+					{add && (
+						<motion.li key="add" layout>
+							<button type="button" data-press onClick={onAdd} className={tile}>
+								<AddFace label={add} />
 							</button>
-						</li>
-					)
-				})}
-				{add && (
-					<li>
-						<button type="button" data-press onClick={onAdd} className={tile}>
-							<AddFace label={add} />
-						</button>
-					</li>
-				)}
+						</motion.li>
+					)}
+				</AnimatePresence>
 			</ul>
 		</section>
 	)

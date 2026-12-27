@@ -4,7 +4,9 @@ import {
 	LaptopIcon,
 	LockKeyIcon,
 } from '@phosphor-icons/react'
+import { AnimatePresence, motion } from 'motion/react'
 import type { CSSProperties } from 'react'
+import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
 
@@ -72,14 +74,26 @@ export function SendRoute({
 						>
 							{holderView && (
 								<span className="absolute left-1/2 top-0 grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-card text-primary">
-									{s.at === 'passed' ? (
-										<CheckIcon
-											weight="bold"
-											className="size-5 rounded-full bg-success-foreground p-1 text-background"
-										/>
-									) : (
-										<ArrowRightIcon weight="bold" />
-									)}
+									{/* The arrow turns into the check, as the copy button's icon does. */}
+									<AnimatePresence mode="popLayout" initial={false}>
+										<motion.span
+											key={s.at === 'passed' ? 'passed' : 'ahead'}
+											initial={{ scale: 0.5, opacity: 0 }}
+											animate={{ scale: 1, opacity: 1 }}
+											exit={{ scale: 0.5, opacity: 0 }}
+											transition={spring.bouncy}
+											className="grid"
+										>
+											{s.at === 'passed' ? (
+												<CheckIcon
+													weight="bold"
+													className="size-5 rounded-full bg-success-foreground p-1 text-background"
+												/>
+											) : (
+												<ArrowRightIcon weight="bold" />
+											)}
+										</motion.span>
+									</AnimatePresence>
 								</span>
 							)}
 						</span>

@@ -1,6 +1,7 @@
 import { ShareNetworkIcon } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import QRCode from 'react-qr-code'
+import { Swap } from '@/components/motion/swap'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -141,11 +142,13 @@ export function AddContactSheet({
 			<DrawerPopup showBar>
 				<DrawerHeader>
 					<DrawerTitle>
-						{addedDevice
-							? t(mine ? 'contacts.add.deviceAdded' : 'contacts.add.added', {
-									name: addedDevice.name,
-								})
-							: t(mine ? 'contacts.addDevice' : 'contacts.add.title')}
+						<Swap on={!!addedDevice}>
+							{addedDevice
+								? t(mine ? 'contacts.add.deviceAdded' : 'contacts.add.added', {
+										name: addedDevice.name,
+									})
+								: t(mine ? 'contacts.addDevice' : 'contacts.add.title')}
+						</Swap>
 					</DrawerTitle>
 				</DrawerHeader>
 				<DrawerPanel className="flex flex-col gap-4">

@@ -895,7 +895,7 @@ export function SendPage() {
 								else sender.cancel()
 							}}
 						>
-							{t('sendScreen.cancel')}
+							<TextMorph as="span">{t('sendScreen.cancel')}</TextMorph>
 						</Button>
 					)
 					if (!hand) return next
@@ -1023,7 +1023,9 @@ export function SendPage() {
 								: void (live ? sender.endLink() : sender.stopLink())
 						}
 					>
-						{t(done ? 'sendScreen.sendMore' : 'sendScreen.stopSharing')}
+						<TextMorph as="span">
+							{t(done ? 'sendScreen.sendMore' : 'sendScreen.stopSharing')}
+						</TextMorph>
 					</Button>
 				}
 			>

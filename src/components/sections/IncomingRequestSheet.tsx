@@ -1,3 +1,4 @@
+import { Swap } from '@/components/motion/swap'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -191,7 +192,9 @@ export function IncomingRequestSheet({
 		>
 			<DrawerPopup showBar>
 				<DrawerHeader>
-					<DrawerTitle>{title}</DrawerTitle>
+					<DrawerTitle>
+						<Swap on={!!invite?.declined}>{title}</Swap>
+					</DrawerTitle>
 				</DrawerHeader>
 				<DrawerPanel>
 					{invite?.declined ? (

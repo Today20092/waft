@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Swap } from '@/components/motion/swap'
 import {
 	DrawerFooter,
 	DrawerHeader,
@@ -46,7 +47,8 @@ export function TransferProgress({ who, item, value, done, line }: Progress) {
 				/>
 			</div>
 			<p className="m-0 min-h-10 text-muted-foreground text-sm tabular-nums">
-				{line}
+				{/* By its end: the line carries a live speed. */}
+				<Swap on={!!done}>{line}</Swap>
 			</p>
 		</>
 	)

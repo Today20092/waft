@@ -10,6 +10,7 @@ import { createContext, useContext } from 'react'
 import { Link } from 'react-router-dom'
 import lockupInk from '@/assets/brand/lockup-ink.svg'
 import lockupWhite from '@/assets/brand/lockup-white.svg'
+import { Swap } from '@/components/motion/swap'
 import { Button } from '@/components/ui/button'
 import { type ActivityCounts, activityText } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
@@ -59,7 +60,7 @@ export function ActivityLink({ className }: { className?: string }) {
 			}
 		>
 			<ClockCounterClockwiseIcon aria-hidden />
-			{total(counts)}
+			<Swap on={total(counts)}>{total(counts)}</Swap>
 		</Button>
 	)
 }
@@ -113,7 +114,7 @@ export function AppNav({
 									: 'ms-auto'
 							)}
 						>
-							{count}
+							<Swap on={count}>{count}</Swap>
 						</span>
 					)
 					// Links, so the browser's open-in-new-tab and history work.

@@ -8,6 +8,7 @@ import {
 	useState,
 } from 'react'
 import { SlidingNumber } from '@/components/motion/sliding-number'
+import { Swap } from '@/components/motion/swap'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { cascade, spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
@@ -225,9 +226,14 @@ function RouteCard({ row, stops }: { row: Recipient; stops: RouteStop[] }) {
 			<SendRoute stops={stops} label={row.contact.name} />
 			{/* Room for both lines, so the copy ending moves nothing. */}
 			<div className="mt-3 flex min-h-9 flex-col justify-center px-2 text-balance">
-				{row.hint && <p className="font-medium text-sm">{row.hint}</p>}
+				{row.hint && (
+					<p className="font-medium text-sm">
+						<Swap on={row.hint}>{row.hint}</Swap>
+					</p>
+				)}
 				<p className="text-muted-foreground text-xs tabular-nums">
-					{row.status}
+					{/* By stage: the words carry a live percentage. */}
+					<Swap on={row.stage ?? 'asking'}>{row.status}</Swap>
 				</p>
 			</div>
 			<Announce
