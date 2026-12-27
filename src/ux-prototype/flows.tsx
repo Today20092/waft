@@ -50,6 +50,7 @@ import { SettingsList } from '@/components/sections/SettingsList'
 import { ShareLink } from '@/components/sections/ShareLink'
 import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { Appearance } from '@/components/sections/settings/Appearance'
 import { NotificationPreview } from '@/components/sections/settings/NotificationPreview'
 import { TransferProgress } from '@/components/sections/TransferSheet'
 import { UndoSend } from '@/components/sections/UndoSend'
@@ -617,6 +618,7 @@ const settingsClient = {
 		haptics: true,
 		theme: 'system',
 		accent: 'periwinkle',
+		deviceColors: false,
 	}),
 } as unknown as WaftClient
 /** Programs the owner let in (ADR 0019). */
@@ -3431,6 +3433,27 @@ export const flows: Flow[] = [
 					<CoreProvider client={withActivity(settingsClient)}>
 						<SettingsPage />
 					</CoreProvider>
+				),
+			},
+			{
+				id: 'appearance',
+				label: 'Colour theme',
+				screen: (
+					<div data-palette="teal" className="h-full">
+						<ScreenShell title="Appearance" nav="settings">
+							<div className="mx-auto w-full max-w-sm rounded-3xl bg-muted/60 pt-3 wrap-anywhere">
+								<Appearance
+									settings={{
+										theme: 'system',
+										accent: 'teal',
+										deviceColors: false,
+									}}
+									deviceHue={null}
+									patch={() => {}}
+								/>
+							</div>
+						</ScreenShell>
+					</div>
 				),
 			},
 			...([false, true] as const).map((hideNames) => ({

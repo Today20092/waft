@@ -8,6 +8,7 @@ import {
 } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ThemeSync } from '@/components/layouts/RootLayout'
 import { WhatsNewProvider } from '@/components/sections/WhatsNewSheet'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
@@ -85,8 +86,10 @@ async function openSettings(
 		return update
 	})
 	const patchSettings = vi.fn(async () => ({}))
+	const deviceAccent = vi.fn<WaftClient['deviceAccent']>(async () => null)
 	const moveHeldDir = vi.fn(async () => {})
 	const client = {
+		deviceAccent,
 		pickFolder: async () => 'D:/Held',
 		moveHeldDir,
 		listContacts: async () => [],
@@ -110,6 +113,7 @@ async function openSettings(
 			haptics: true,
 			theme: 'system',
 			accent: 'periwinkle',
+			deviceColors: false,
 			installUpdatesAutomatically,
 			wakeByPush: true,
 			bluetoothNearby: false,
@@ -145,11 +149,13 @@ async function openSettings(
 		<CoreProvider client={client}>
 			<ToastProvider>
 				<WhatsNewProvider>
-					<MemoryRouter>
-						<Routes>
-							<Route path="/settings/holding" element={<HoldingPage />} />
-							<Route path="*" element={<SettingsPage />} />
-						</Routes>
+					<MemoryRouter initialEntries={['/settings']}>
+						<ThemeSync>
+							<Routes>
+								<Route path="/settings/holding" element={<HoldingPage />} />
+								<Route path="*" element={<SettingsPage />} />
+							</Routes>
+						</ThemeSync>
 					</MemoryRouter>
 				</WhatsNewProvider>
 			</ToastProvider>
@@ -157,6 +163,7 @@ async function openSettings(
 	)
 	await settle()
 	return {
+		deviceAccent,
 		checkForUpdate,
 		installUpdate,
 		setOpenAtLogin,
@@ -173,6 +180,67 @@ async function openAbout(...args: Parameters<typeof openSettings>) {
 	fireEvent.click(screen.getByText('About Waft'))
 	return actions
 }
+
+describe('Appearance', () => {
+	afterEach(cleanup)
+
+	it('keeps colour and brightness independent and hides unavailable device colours', async () => {
+		const { patchSettings } = await openSettings(null)
+		fireEvent.click(screen.getByText('Appearance'))
+		expect(screen.queryByRole('radio', { name: 'Device colours' })).toBeNull()
+		expect(
+			screen.getByRole('radio', { name: 'Periwinkle', checked: true })
+		).toBeTruthy()
+		fireEvent.click(screen.getByRole('radio', { name: 'Teal' }))
+		expect(patchSettings).toHaveBeenLastCalledWith({
+			accent: 'teal',
+			deviceColors: false,
+		})
+		fireEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+		expect(patchSettings).toHaveBeenLastCalledWith({ theme: 'dark' })
+	})
+
+	it('follows device changes and falls back to the saved colour on failure', async () => {
+		const { deviceAccent, patchSettings } = await openSettings(
+			null,
+			undefined,
+			undefined,
+			undefined,
+			{
+				accent: 'rose',
+				theme: 'light',
+				deviceColors: true,
+			}
+		)
+		fireEvent.click(screen.getByText('Appearance'))
+		const root = document.documentElement
+		expect(root.dataset.palette).toBe('rose')
+		expect(screen.getByText(/Device colour unavailable/)).toBeTruthy()
+		deviceAccent.mockResolvedValueOnce([0, 255, 0])
+		fireEvent.focus(window)
+		await settle()
+		expect(root.dataset.palette).toBe('device')
+		expect(root.dataset.theme).toBe('light')
+		expect(Number(root.style.getPropertyValue('--device-hue'))).toBeCloseTo(
+			142.5,
+			2
+		)
+		expect(
+			screen.getByRole('radio', { name: 'Device colours', checked: true })
+		).toBeTruthy()
+		deviceAccent.mockRejectedValueOnce(new Error('No device colour'))
+		fireEvent.focus(window)
+		await settle()
+		expect(root.dataset.palette).toBe('rose')
+		expect(root.style.getPropertyValue('--device-hue')).toBe('')
+		expect(patchSettings).not.toHaveBeenCalled()
+		fireEvent.click(screen.getByRole('radio', { name: 'Rose' }))
+		expect(patchSettings).toHaveBeenCalledWith({
+			accent: 'rose',
+			deviceColors: false,
+		})
+	})
+})
 
 describe('Settings overview', () => {
 	afterEach(cleanup)

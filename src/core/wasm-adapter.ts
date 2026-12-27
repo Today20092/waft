@@ -46,6 +46,8 @@ const unavailable = (feature: string) =>
  * browser. Every other command goes to the wasm core.
  */
 export const browserShell = {
+	// A browser doesn't reliably expose the person's system accent.
+	deviceAccent: async () => null,
 	pickFiles: (media: boolean) => pickBrowserFiles(false, media),
 	// The browser sends folders through pickBrowserFiles and saves through
 	// File System Access, so there's no folder path to return.

@@ -73,10 +73,9 @@
 	   (WCAG 1.4.11); tokens.test.ts checks it. */
 	--border: oklch(0.919 0.025 278.4);
 	--input: oklch(0.62 0.05 278);
-	/* --user-accent: the Accent setting (src/lib/accent.ts); unset is the brand periwinkle. */
-	--ring: var(--user-accent, oklch(0.637 0.182 275.4));
+	--ring: oklch(0.637 0.182 275.4);
 	/* Periwinkle darkened so white text passes AA. */
-	--primary: var(--user-accent, oklch(0.563 0.2 273.8));
+	--primary: oklch(0.563 0.2 273.8);
 	--primary-foreground: oklch(1 0 0);
 	--destructive: oklch(0.566 0.179 14.7);
 	--destructive-foreground: oklch(0.566 0.179 14.7);
@@ -105,8 +104,8 @@
 		--accent-foreground: oklch(0.958 0.02 279.9);
 		--border: oklch(0.332 0.084 277.2);
 		--input: oklch(0.54 0.07 277);
-		--ring: var(--user-accent-dark, oklch(0.708 0.154 277.6));
-		--primary: var(--user-accent-dark, oklch(0.708 0.154 277.6));
+		--ring: oklch(0.708 0.154 277.6);
+		--primary: oklch(0.708 0.154 277.6);
 		--primary-foreground: oklch(0.202 0.044 277.8);
 		--destructive: oklch(0.739 0.162 12.1);
 		--destructive-foreground: oklch(0.739 0.162 12.1);
@@ -134,8 +133,8 @@
 	--accent-foreground: oklch(0.958 0.02 279.9);
 	--border: oklch(0.332 0.084 277.2);
 	--input: oklch(0.54 0.07 277);
-	--ring: var(--user-accent-dark, oklch(0.708 0.154 277.6));
-	--primary: var(--user-accent-dark, oklch(0.708 0.154 277.6));
+	--ring: oklch(0.708 0.154 277.6);
+	--primary: oklch(0.708 0.154 277.6);
 	--primary-foreground: oklch(0.202 0.044 277.8);
 	--destructive: oklch(0.739 0.162 12.1);
 	--destructive-foreground: oklch(0.739 0.162 12.1);
@@ -145,6 +144,91 @@
 	--info-foreground: oklch(0.708 0.154 277.6);
 	--warning: oklch(0.8186 0.1495 80.77);
 	--warning-foreground: oklch(0.852 0.123 83.3);
+}
+
+/* Only the app and its miniature previews choose a palette. The site, logo and
+   illustrations keep the brand colours. Chroma varies with each hue's sRGB gamut. */
+[data-palette="periwinkle"] {
+	--hue: 276;
+	--day-chroma: 0.202;
+	--night-chroma: 0.134;
+}
+[data-palette="teal"] {
+	--hue: 184;
+	--day-chroma: 0.086;
+	--night-chroma: 0.13;
+}
+[data-palette="green"] {
+	--hue: 150;
+	--day-chroma: 0.131;
+	--night-chroma: 0.171;
+}
+[data-palette="orange"] {
+	--hue: 43;
+	--day-chroma: 0.145;
+	--night-chroma: 0.145;
+}
+[data-palette="rose"] {
+	--hue: 13;
+	--day-chroma: 0.194;
+	--night-chroma: 0.14;
+}
+[data-palette="violet"] {
+	--hue: 298;
+	--day-chroma: 0.217;
+	--night-chroma: 0.135;
+}
+[data-palette="device"] {
+	--hue: var(--device-hue);
+	--day-chroma: 0.105;
+	--night-chroma: 0.115;
+}
+
+/* Same contrast targets for every hue, even when the system supplies a very
+   pale or dark accent. The dark variant handles both System and explicit Dark. */
+[data-palette],
+:root[data-palette] {
+	--background: oklch(0.974 0.014 var(--hue));
+	--foreground: oklch(0.243 0.037 var(--hue));
+	--card: oklch(0.996 0.002 var(--hue));
+	--muted: oklch(0.928 0.029 var(--hue));
+	--muted-foreground: oklch(0.46 0.042 var(--hue));
+	--secondary: oklch(0.893 0.041 var(--hue));
+	--border: oklch(0.858 0.042 var(--hue));
+	--input: oklch(0.574 0.046 var(--hue));
+	--primary: oklch(0.469 var(--day-chroma) var(--hue));
+	--primary-foreground: var(--brand-paper);
+	--destructive: oklch(0.489 0.175 14.7);
+	--destructive-foreground: var(--destructive);
+	--success-foreground: oklch(0.46 0.084 175.29);
+	--warning-foreground: oklch(0.47 0.1 73.3);
+
+	@variant dark {
+		--background: oklch(0.202 0.032 var(--hue));
+		--foreground: oklch(0.96 0.015 var(--hue));
+		--card: oklch(0.256 0.037 var(--hue));
+		--muted: oklch(0.303 0.046 var(--hue));
+		--muted-foreground: oklch(0.773 0.033 var(--hue));
+		--secondary: oklch(0.361 0.055 var(--hue));
+		--border: oklch(0.388 0.053 var(--hue));
+		--input: oklch(0.647 0.052 var(--hue));
+		--primary: oklch(0.765 var(--night-chroma) var(--hue));
+		--primary-foreground: var(--background);
+		--destructive: oklch(0.778 0.137 12.1);
+		--success-foreground: var(--success);
+		--warning-foreground: oklch(0.852 0.123 83.3);
+	}
+
+	--popover: var(--card);
+	--card-foreground: var(--foreground);
+	--popover-foreground: var(--foreground);
+	--secondary-foreground: var(--foreground);
+	--accent: var(--muted);
+	--accent-foreground: var(--foreground);
+	--ring: var(--primary);
+	--info: var(--primary);
+	--info-foreground: var(--primary);
+	accent-color: var(--primary);
 }
 
 @theme inline {
@@ -204,6 +288,14 @@
    checked radio, checkbox and switch. Paint their state with system colours instead.
    Unlayered so it beats the components' Tailwind utilities. */
 @media (forced-colors: active) {
+	:root[data-palette] {
+		--primary: Highlight;
+		--primary-foreground: HighlightText;
+		--muted-foreground: CanvasText;
+	}
+	[data-palette] [role="radio"][aria-checked="true"] {
+		border: 2px solid Highlight;
+	}
 	[data-slot="radio-indicator"][data-checked],
 	[data-slot="checkbox-indicator"][data-checked],
 	[data-slot="switch"] {

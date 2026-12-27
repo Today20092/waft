@@ -40,7 +40,7 @@ const levels = {
 } as const
 type Level = keyof typeof levels
 
-function Choices<T extends string>({
+export function SettingsChoices<T extends string>({
 	label,
 	options,
 	value,
@@ -152,7 +152,7 @@ export function SettingsHighlights({
 					<section className="rounded-3xl bg-muted/60 p-3 text-center @sm/settings:p-4">
 						<h2 className="font-bold text-base">{audience}</h2>
 						<AudienceArt value={settings.discoverability} />
-						<Choices
+						<SettingsChoices
 							label={audience}
 							options={[
 								[
@@ -220,7 +220,7 @@ export function SettingsHighlights({
 							]}
 						/>
 						<div className="px-3 pt-1 pb-3">
-							<Choices
+							<SettingsChoices
 								label={notifications}
 								options={(['all', 'attention', 'off'] as const).map(
 									(id) => [id, t(levels[id][0]), levels[id][2]] as const

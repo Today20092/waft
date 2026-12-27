@@ -10,6 +10,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	patchSettings: (patch: SettingsPatch_Deserialize, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("patch_settings", { patch }, options)),
+	deviceAccent: (options?: InvokeOptions) => __TAURI_INVOKE<[number, number, number] | null>("device_accent", undefined, options),
 	myDevice: (options?: InvokeOptions) => __TAURI_INVOKE<MyDevice_Serialize>("my_device", undefined, options),
 	listContacts: (options?: InvokeOptions) => __TAURI_INVOKE<Contact_Serialize[]>("list_contacts", undefined, options),
 	pairByCode: (code: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_code", { code }, options)),
@@ -165,7 +166,7 @@ export const events = {
 };
 
 /* Types */
-/**  The app's accent colour: buttons, highlights, progress. The UI holds the colours. */
+/**  The app's colour palette. The UI holds its light and dark shades. */
 export type Accent = "periwinkle" | "teal" | "green" | "orange" | "rose" | "violet";
 
 /**  A contact's Drop folder this device said yes to; its sends save into `save_to`. */
@@ -2087,6 +2088,7 @@ export type SettingsPatch_Deserialize = {
 	downloadDir?: DownloadDir | null,
 	theme?: Theme | null,
 	accent?: Accent | null,
+	deviceColors?: boolean | null,
 	notifications?: boolean | null,
 	notifyAttentionOnly?: boolean | null,
 	notifyPrivate?: boolean | null,
@@ -2120,6 +2122,7 @@ export type SettingsPatch_Serialize = {
 	downloadDir: DownloadDir | null,
 	theme: Theme | null,
 	accent: Accent | null,
+	deviceColors: boolean | null,
 	notifications: boolean | null,
 	notifyAttentionOnly: boolean | null,
 	notifyPrivate: boolean | null,
@@ -2153,6 +2156,8 @@ export type Settings_Deserialize = {
 	downloadDir?: DownloadDir,
 	theme?: Theme,
 	accent?: Accent,
+	/**  Follow the system accent where available, keeping the chosen palette as a fallback. */
+	deviceColors?: boolean,
 	notifications?: boolean,
 	/**
 	 *  With `notifications`: only questions and failures, not transfers that
@@ -2237,6 +2242,8 @@ export type Settings_Serialize = {
 	downloadDir: DownloadDir,
 	theme: Theme,
 	accent: Accent,
+	/**  Follow the system accent where available, keeping the chosen palette as a fallback. */
+	deviceColors: boolean,
 	notifications: boolean,
 	/**
 	 *  With `notifications`: only questions and failures, not transfers that

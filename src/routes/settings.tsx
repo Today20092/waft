@@ -1,7 +1,6 @@
 import {
 	CaretDownIcon,
 	CaretRightIcon,
-	CheckIcon,
 	DevicesIcon,
 	type Icon,
 	InfoIcon,
@@ -11,7 +10,7 @@ import {
 	ShieldCheckIcon,
 	WifiHighIcon,
 } from '@phosphor-icons/react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useContext, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
@@ -24,6 +23,10 @@ import {
 	needsAttention,
 	PermissionList,
 } from '@/components/sections/SetupSheet'
+import {
+	Appearance,
+	paletteLabel,
+} from '@/components/sections/settings/Appearance'
 import { SettingsHighlights } from '@/components/sections/settings/SettingsHighlights'
 import { applyUpdate } from '@/components/sections/UpdateNotice'
 import { UsageSheet } from '@/components/sections/UsageCount'
@@ -32,10 +35,8 @@ import { useWhatsNew } from '@/components/sections/WhatsNewSheet'
 import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import {
-	type Accent,
 	errorMessage,
 	type SettingsPatch,
-	type Theme,
 	useClient,
 	useHolding,
 	usePermissions,
@@ -44,7 +45,7 @@ import {
 } from '@/core'
 import { useOpenAtLogin } from '@/hooks/useOpenAtLogin'
 import { useTranslation } from '@/i18n'
-import { ACCENTS } from '@/lib/accent'
+import { DeviceHue } from '@/lib/accent'
 import { folderLabel } from '@/lib/format'
 import { IS_ANDROID, IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -102,13 +103,6 @@ function Group({
 		</details>
 	)
 }
-const THEMES = ['system', 'light', 'dark'] as const satisfies readonly Theme[]
-const THEME_LABELS = {
-	system: 'settingsScreen.themeSystem',
-	light: 'settingsScreen.themeLight',
-	dark: 'settingsScreen.themeDark',
-} as const
-
 /** Open at login as a switch; nothing where there is no such switch. */
 function useOpenAtLoginSetting(): Setting | null {
 	const { t } = useTranslation()
@@ -122,56 +116,6 @@ function useOpenAtLoginSetting(): Setting | null {
 		onChange: set,
 	}
 }
-
-/** Six accent circles, each in the shade it takes in the current theme. */
-function AccentPicker({
-	value,
-	onChange,
-}: {
-	value: Accent
-	onChange: (accent: Accent) => void
-}) {
-	const { t } = useTranslation()
-	return (
-		<fieldset className="flex min-w-0 flex-col gap-3 rounded-3xl border-0 bg-muted/60 px-4 py-3.5">
-			<legend className="float-left font-medium text-sm">
-				{t('settingsScreen.accent')}
-			</legend>
-			<div className="flex flex-wrap gap-3">
-				{(Object.keys(ACCENTS) as Accent[]).map((accent) => (
-					<button
-						key={accent}
-						type="button"
-						aria-pressed={value === accent}
-						aria-label={t(ACCENT_LABELS[accent])}
-						onClick={() => onChange(accent)}
-						style={
-							{
-								'--swatch': ACCENTS[accent].light,
-								'--swatch-dark': ACCENTS[accent].dark,
-							} as React.CSSProperties
-						}
-						className={cn(
-							'grid size-9 place-items-center rounded-full bg-(--swatch) text-white ring-offset-2 ring-offset-background transition-shadow focus-visible:outline-2 focus-visible:outline-ring forced-color-adjust-none dark:bg-(--swatch-dark) dark:text-background',
-							value === accent && 'ring-2 ring-foreground'
-						)}
-					>
-						{value === accent && <CheckIcon weight="bold" className="size-4" />}
-					</button>
-				))}
-			</div>
-		</fieldset>
-	)
-}
-
-const ACCENT_LABELS = {
-	periwinkle: 'settingsScreen.accentPeriwinkle',
-	teal: 'settingsScreen.accentTeal',
-	green: 'settingsScreen.accentGreen',
-	orange: 'settingsScreen.accentOrange',
-	rose: 'settingsScreen.accentRose',
-	violet: 'settingsScreen.accentViolet',
-} as const satisfies Record<Accent, string>
 
 /** Version, updates and project links. */
 function About({
@@ -321,6 +265,7 @@ export function SettingsPage() {
 	const holding = useHolding()
 	const navigate = useNavigate()
 	const openAtLogin = useOpenAtLoginSetting()
+	const deviceHue = useContext(DeviceHue)
 	const openFeedback = useFeedback()
 	const [seeingUsage, setSeeingUsage] = useState(false)
 	const [sharingLog, setSharingLog] = useState(false)
@@ -516,40 +461,19 @@ export function SettingsPage() {
 						label={t('settingsScreen.appearance')}
 						icon={PaletteIcon}
 						value={
-							<span className="flex items-center gap-3">
-								{t(THEME_LABELS[settings.theme])}
+							<span className="flex items-center gap-2">
 								<span
 									aria-hidden
-									className="hidden -space-x-1.5 @min-[20rem]/settings:flex"
-								>
-									{Object.values(ACCENTS).map((accent) => (
-										<span
-											key={accent.light}
-											className="size-4 rounded-full ring-2 ring-card"
-											style={{ backgroundColor: accent.dark }}
-										/>
-									))}
-								</span>
+									className="size-3 shrink-0 rounded-full bg-primary"
+								/>
+								{paletteLabel(settings, deviceHue)}
 							</span>
 						}
 					>
-						<SettingsList
-							rows={[
-								{
-									kind: 'choice',
-									label: t('settingsScreen.theme'),
-									value: settings.theme,
-									options: THEMES.map((value) => ({
-										value,
-										label: t(THEME_LABELS[value]),
-									})),
-									onChange: (value) => patch({ theme: value as Theme }),
-								},
-							]}
-						/>
-						<AccentPicker
-							value={settings.accent}
-							onChange={(accent) => patch({ accent })}
+						<Appearance
+							settings={settings}
+							deviceHue={deviceHue}
+							patch={patch}
 						/>
 					</Group>
 				</div>

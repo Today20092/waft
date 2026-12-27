@@ -20,6 +20,7 @@ const settings: Settings = {
 	downloadDir: { kind: 'default' },
 	theme: 'system',
 	accent: 'periwinkle',
+	deviceColors: false,
 	notifications: true,
 	notifyAttentionOnly: false,
 	notifyPrivate: false,
