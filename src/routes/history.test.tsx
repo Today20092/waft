@@ -788,6 +788,28 @@ describe('History’s places (#592)', () => {
 		expect(sheet.getByRole('button', { name: 'Retry failed' })).toBeTruthy()
 	})
 
+	it('removes a failed send for good from its sheet (#854)', async () => {
+		const { onEvent, emit } = liveCore()
+		const bad = row('bad', { kind: 'failed' } as never)
+		const removeHistory = vi.fn(async () => {})
+		await showing([bad, row('kept', { kind: 'completed' })], {
+			onEvent,
+			removeHistory,
+		} as Partial<WaftClient>)
+		fireEvent.click(place('Completed').getByRole('button', { name: 'bad.txt' }))
+		fireEvent.click(
+			await screen.findByRole('button', { name: 'Remove from History' })
+		)
+		expect(removeHistory).toHaveBeenCalledExactlyOnceWith('bad')
+		emit('history', [row('kept', { kind: 'completed' })])
+		// The row fades out first.
+		await vi.waitFor(() => expect(screen.queryByText('bad.txt')).toBeNull())
+		expect(place('Completed').getByText('kept.txt')).toBeTruthy()
+		await vi.waitFor(() =>
+			expect(document.activeElement?.textContent).toBe('Completed')
+		)
+	})
+
 	it('opens the right one of two transfers, and follows it to its end', async () => {
 		const { onEvent, emit } = liveCore()
 		const both = [running('one'), running('two')] as TransferStatus[]

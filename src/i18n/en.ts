@@ -365,6 +365,7 @@ export const en = {
 	'history.sentAgain': 'Sent again',
 	'history.handled': 'Move to Completed',
 	'history.handledItem': 'Move {title} to Completed',
+	'history.remove': 'Remove from History',
 	'history.showOlder': 'Show older',
 	'history.status.heldExpired': 'Expired: not delivered',
 	'history.holderSays':

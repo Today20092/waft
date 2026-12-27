@@ -917,6 +917,17 @@ impl Core {
         self.inner.history.dismiss(id);
     }
 
+    /// Removes one row from History, with those of its further attempts. The
+    /// files stay, here and there.
+    pub fn remove_history(&self, id: &TransferId) {
+        let _rt = self.rt();
+        for id in self.inner.history.remove(id) {
+            // Its notification, if any, still offers to try it again.
+            let gone = Notification::OfferClosed { id };
+            self.inner.platform.notify(gone);
+        }
+    }
+
     /// Sends a sent row's items again, as [`Core::send`] does, to `to`; by
     /// default to whoever missed it, or to everyone if nobody did. Items moved
     /// or deleted since are left out and named in `missing`; with none left

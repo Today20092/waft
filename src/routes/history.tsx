@@ -254,6 +254,7 @@ export function HistoryPage() {
 	const [shown, setShown] = useState(PAGE)
 	const list = useRef<HTMLDivElement>(null)
 	const attentionHeading = useRef<HTMLHeadingElement>(null)
+	const completedHeading = useRef<HTMLHeadingElement>(null)
 	// An Outbox entry a Send again queued: once it leaves, its own History row takes over.
 	const placed = usePlaced().data ?? []
 	const transfers = useTransfers()
@@ -387,6 +388,13 @@ export function HistoryPage() {
 	const handled = (rec: HistoryRecord) => {
 		act(() => client.dismissAttention(rec.id))
 		keepPlace()
+	}
+
+	/** The row is gone for good; the files stay. */
+	const remove = (rec: HistoryRecord) => {
+		act(() => client.removeHistory(rec.id))
+		if (rec.needsAttention) keepPlace()
+		else completedHeading.current?.focus({ preventScroll: true })
 	}
 
 	/** Starts another attempt from this row, which says how that goes. */
@@ -745,6 +753,7 @@ export function HistoryPage() {
 					</Section>
 					<Section
 						title={t('history.completed')}
+						headingRef={completedHeading}
 						empty={records && !completed.length && t('history.completedEmpty')}
 					>
 						<div ref={list}>
@@ -949,6 +958,9 @@ export function HistoryPage() {
 										{t('history.handled')}
 									</Button>
 								)}
+								<Button size="lg" variant="ghost" onClick={() => remove(open)}>
+									{t('history.remove')}
+								</Button>
 								<Button
 									size="lg"
 									variant="ghost"
