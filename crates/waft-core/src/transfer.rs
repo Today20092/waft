@@ -17,9 +17,9 @@ use iroh::endpoint::Connection;
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::ticket::BlobTicket;
 use iroh_blobs::{Hash, HashAndFormat};
+use n0_future::time::sleep;
 #[cfg(not(target_family = "wasm"))]
-use n0_future::time::Instant;
-use n0_future::time::{sleep, timeout};
+use n0_future::time::{Instant, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 #[cfg(not(target_family = "wasm"))]
