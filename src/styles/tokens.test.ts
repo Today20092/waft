@@ -11,8 +11,6 @@ const EXTENSIONS = new Set(['.ts', '.tsx', '.css', '.astro', '.html'])
 
 // Files that must hold literal colours, each with the reason. Keep this list short.
 const ALLOWED: Record<string, string> = {
-	'src/lib/accent.ts':
-		'Accent presets the user picks: JS checks their contrast and writes them to --user-accent.',
 	'site/src/layouts/BaseLayout.astro':
 		'<meta name="theme-color"> cannot read CSS variables; keep it equal to --background.',
 	'src/core/bindings.ts': 'Generated from Rust.',
@@ -113,7 +111,7 @@ type Oklch = [number, number, number]
 function theme(css: string, selector: string): Record<string, Oklch> {
 	const body = css.split(`${selector} {`)[1]?.split('\n}')[0] ?? ''
 	const values = body.matchAll(
-		/--([\w-]+):\s*(?:var\(--user-accent(?:-dark)?,\s*)?oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/g
+		/--([\w-]+):\s*oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/g
 	)
 	return Object.fromEntries(
 		[...values].map(([, name, l, c, h]) => [name, [+l, +c, +h] as Oklch])

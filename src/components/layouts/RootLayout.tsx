@@ -1,6 +1,12 @@
 import { MotionConfig } from 'motion/react'
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
-import { Outlet } from 'react-router-dom'
+import {
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useState,
+} from 'react'
+import { Outlet, useMatch } from 'react-router-dom'
 import { NavCounts } from '@/components/layouts/AppNav'
 import { BrowserKeyNotice } from '@/components/sections/BrowserKeyNotice'
 import { CoreFailed, CoreLoading } from '@/components/sections/CoreBoot'
@@ -19,22 +25,22 @@ import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
 import { useHistoryActivity } from '@/hooks/useActivity'
-import { applyAccent } from '@/lib/accent'
+import { applyAppearance, DeviceHue, useDeviceHue } from '@/lib/accent'
 import { spring } from '@/lib/motion'
 import { IS_ANDROID } from '@/lib/platform'
 
-/** Applies the Theme setting (`data-theme` overrides the system choice) and the Accent. */
-export function ThemeSync() {
+/** Each window follows the saved brightness and palette, including the Mac panel. */
+export function ThemeSync({ children }: { children?: ReactNode }) {
 	const settings = useSettings().data
+	const inSettings = useMatch('/settings') !== null
+	const hue = useDeviceHue(inSettings || !!settings?.deviceColors)
 	const theme = settings?.theme
 	const accent = settings?.accent
-	useEffect(() => {
-		const root = document.documentElement
-		if (!theme || theme === 'system') delete root.dataset.theme
-		else root.dataset.theme = theme
-	}, [theme])
-	useEffect(() => applyAccent(accent), [accent])
-	return null
+	const device = settings?.deviceColors
+	useLayoutEffect(() => {
+		if (theme && accent) applyAppearance(theme, accent, !!device, hue)
+	}, [theme, accent, device, hue])
+	return <DeviceHue.Provider value={hue}>{children}</DeviceHue.Provider>
 }
 
 /** Android shrinks the page for the keyboard just after a field takes focus,
@@ -78,7 +84,6 @@ export function RootLayout() {
 				<SenderProvider>
 					{/* Top, not bottom: the bottom holds each screen's main buttons and the tab bar, and a toast there covered them. */}
 					<ToastProvider position="top-center">
-						<ThemeSync />
 						<EventSounds />
 						<BrowserKeyNotice />
 						<KeepFocusInView />
@@ -95,7 +100,9 @@ export function RootLayout() {
 									<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
 										<NavActivity>
 											<ExternalLinks>
-												<Outlet />
+												<ThemeSync>
+													<Outlet />
+												</ThemeSync>
 											</ExternalLinks>
 										</NavActivity>
 									</div>

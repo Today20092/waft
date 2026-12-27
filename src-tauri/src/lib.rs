@@ -3,6 +3,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod appearance;
 mod autostart;
 mod background;
 #[cfg(target_os = "android")]
@@ -592,6 +593,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             get_settings,
             patch_settings,
+            appearance::device_accent,
             my_device,
             list_contacts,
             pair_by_code,

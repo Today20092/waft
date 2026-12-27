@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -787,6 +788,18 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
     cancelWifiPermission("startHotspot")
     if (hotspot.stop(transfer = false)) networkChanged()
     invoke.resolve()
+  }
+
+  /** Android 12's wallpaper or picker colour, without reading the wallpaper. */
+  @Command
+  fun deviceAccent(invoke: Invoke) {
+    val rgb = if (Build.VERSION.SDK_INT >= 31) {
+      runCatching {
+        val color = activity.getColor(android.R.color.system_accent1_500)
+        JSONArray().put(Color.red(color)).put(Color.green(color)).put(Color.blue(color))
+      }.getOrNull()
+    } else null
+    invoke.resolve(JSObject().put("rgb", rgb ?: JSONObject.NULL))
   }
 
   /** The app's theme setting: "light", "dark" or "system". */

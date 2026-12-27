@@ -3,9 +3,12 @@ import '@/lib/link-capture'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router-dom'
+import { restoreAppearance } from '@/lib/accent'
 import { IS_TAURI } from '@/lib/platform'
 import { router } from '@/routes/routes'
 import './index.css'
+
+if (location.pathname !== '/__ux') restoreAppearance()
 
 if (IS_TAURI) {
 	// Webview errors go to the same log file and logcat as the Rust side.

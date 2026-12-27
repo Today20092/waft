@@ -34,7 +34,7 @@ pub enum Theme {
     Dark,
 }
 
-/// The app's accent colour: buttons, highlights, progress. The UI holds the colours.
+/// The app's colour palette. The UI holds its light and dark shades.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Accent {
@@ -68,6 +68,8 @@ pub struct Settings {
     pub download_dir: DownloadDir,
     pub theme: Theme,
     pub accent: Accent,
+    /// Follow the system accent where available, keeping the chosen palette as a fallback.
+    pub device_colors: bool,
     pub notifications: bool,
     /// With `notifications`: only questions and failures, not transfers that
     /// went well ("Needs attention").
@@ -137,6 +139,7 @@ impl Default for Settings {
             download_dir: DownloadDir::default(),
             theme: Theme::default(),
             accent: Accent::default(),
+            device_colors: false,
             notifications: true,
             notify_attention_only: false,
             notify_private: false,
@@ -171,6 +174,7 @@ pub struct SettingsPatch {
     pub download_dir: Option<DownloadDir>,
     pub theme: Option<Theme>,
     pub accent: Option<Accent>,
+    pub device_colors: Option<bool>,
     pub notifications: Option<bool>,
     pub notify_attention_only: Option<bool>,
     pub notify_private: Option<bool>,
@@ -321,6 +325,9 @@ impl SettingsStore {
         if let Some(v) = patch.accent {
             next.accent = v;
         }
+        if let Some(v) = patch.device_colors {
+            next.device_colors = v;
+        }
         if let Some(v) = patch.notifications {
             next.notifications = v;
         }
@@ -412,6 +419,37 @@ mod tests {
     fn starts_with_defaults() {
         let (settings, _, _) = store();
         assert_eq!(settings.get(), Settings::default());
+    }
+
+    #[test]
+    fn device_colours_keep_the_saved_palette_and_brightness() {
+        let (settings, storage, _) = store();
+        let previous: Settings =
+            serde_json::from_str(r#"{"accent":"teal","theme":"dark"}"#).unwrap();
+        assert!(!previous.device_colors);
+        settings
+            .patch(
+                SettingsPatch {
+                    accent: Some(previous.accent),
+                    theme: Some(previous.theme),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        settings
+            .patch(
+                SettingsPatch {
+                    device_colors: Some(true),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let saved = SettingsStore::load(storage, EventBus::new()).get();
+        assert!(saved.device_colors);
+        assert_eq!(saved.accent, Accent::Teal);
+        assert_eq!(saved.theme, Theme::Dark);
     }
 
     #[test]
