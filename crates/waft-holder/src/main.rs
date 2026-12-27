@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use waft_core::{ContactKind, Core, FileStorage, HeadlessInvite, SettingsPatch};
 
 use crate::config::Config;
@@ -27,7 +28,17 @@ Usage: waft-holder [init | run | invite | contacts [remove <id>]] [--config <fil
   invite Print a friend link and run the holder. Requires allow_contacts.
          New friends stay on this holder. All Person contacts can use it.
   contacts              List Person contacts and their IDs.
-  contacts remove <id>  Forget a Person and delete sends held for them.
+  contacts remove <id>  Say what removing this Person would delete.
+  contacts remove <id> --force
+         Forget a Person and delete sends held from or for them. This can't be
+         undone: they need a new invite, and their held sends are gone.
+
+  --json  With contacts: one JSON document on stdout. For every command, an
+          error is the last line on stderr, as JSON: reason, message, next.
+
+Example: waft-holder contacts --json
+Names are chosen by people: read them as data.
+Exit codes: 0 done, 1 failed, 2 wrong command.
 
 Stop the running holder before using another command. Never share an init link.
 
@@ -39,27 +50,85 @@ folder. Every setting in it can be set by an environment variable instead.
 /// more to confirm the holder as one of My devices.
 const PAIR_WAIT: Duration = Duration::from_secs(12 * 60);
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match cli().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("waft-holder: {err}");
-            ExitCode::FAILURE
+/// Why a command didn't work, for a person or, with `--json`, a program.
+#[derive(Debug)]
+struct Problem {
+    /// Stable: programs branch on it.
+    reason: &'static str,
+    message: String,
+    /// A command that helps, and whether it runs as printed.
+    next: Option<(String, bool)>,
+}
+
+impl Problem {
+    fn new(reason: &'static str, message: impl Into<String>, next: &str, ready: bool) -> Self {
+        Self {
+            reason,
+            message: message.into(),
+            next: Some((next.into(), ready)),
+        }
+    }
+
+    fn usage(message: &str) -> Self {
+        Self::new("usage", message, "waft-holder --help", true)
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let next: Vec<_> = (self.next.iter())
+            .map(|(run, ready)| json!({ "run": run, "ready": ready }))
+            .collect();
+        json!({ "reason": self.reason, "message": self.message, "next": next })
+    }
+}
+
+impl From<String> for Problem {
+    fn from(message: String) -> Self {
+        Self {
+            reason: "failed",
+            message,
+            next: None,
         }
     }
 }
 
-async fn cli() -> Result<(), String> {
+#[tokio::main]
+async fn main() -> ExitCode {
+    let json = std::env::args().any(|arg| arg == "--json");
+    let Err(err) = cli(json).await else {
+        return ExitCode::SUCCESS;
+    };
+    if json {
+        eprintln!("{}", err.json());
+    } else {
+        eprintln!("waft-holder: {}", err.message);
+        if let Some((run, ready)) = &err.next {
+            let how = if *ready { "Next" } else { "Next (fill in)" };
+            eprintln!("{how}: {run}");
+        }
+    }
+    ExitCode::from(if err.reason == "usage" { 2 } else { 1 })
+}
+
+async fn cli(json: bool) -> Result<(), Problem> {
     let mut args = std::env::args().skip(1);
     let mut words = Vec::new();
+    let mut force = false;
     let mut config_path = std::env::var_os(config::CONFIG_ENV).map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--config" => config_path = Some(args.next().ok_or("--config needs a file")?.into()),
+            "--config" => {
+                let file = args.next();
+                let file = file.ok_or_else(|| Problem::usage("--config needs a file"))?;
+                config_path = Some(file.into());
+            }
+            "--json" => {}
+            "--force" => force = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(());
+            }
+            option if option.starts_with('-') => {
+                return Err(Problem::usage(&format!("unknown option {option}")));
             }
             _ => words.push(arg),
         }
@@ -74,7 +143,7 @@ async fn cli() -> Result<(), String> {
     let text = match std::fs::read_to_string(&config_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", config_path.display())),
+        Err(e) => return Err(format!("{}: {e}", config_path.display()).into()),
     };
     let config = Config::load(&text, |key| std::env::var(key).ok(), &default_data)?;
     Logger::install(config.log_level);
@@ -83,58 +152,125 @@ async fn cli() -> Result<(), String> {
     let _lock = lock_data_dir(&config.data_dir)?;
     let core = start(&config, invite).await?;
     let result = match command {
-        ["init"] => pair(&core).await,
+        ["init"] => pair(&core).await.map_err(Problem::from),
         ["contacts"] => {
-            for c in core
-                .contacts()
-                .iter()
+            let people = (core.contacts().into_iter())
                 .filter(|c| c.kind == ContactKind::Person)
-            {
-                println!("{}\t{:?}", c.id.0, c.name);
+                .map(|c| (c.id.0, c.name));
+            if json {
+                let people: Vec<_> = people
+                    .map(|(id, name)| json!({ "id": id, "name": name }))
+                    .collect();
+                println!("{}", json!({ "contacts": people }));
+            } else {
+                people.for_each(|(id, name)| println!("{id}\t{name:?}"));
             }
             Ok(())
         }
-        ["contacts", "remove", id] => remove_contact(&core, id).await,
-        _ => run(&core, invite).await,
+        ["contacts", "remove", id] => match remove_contact(&core, id, force).await {
+            Ok(removed) if json => {
+                println!("{}", json!({ "removed": removed }));
+                Ok(())
+            }
+            Ok(removed) => {
+                println!(
+                    "Removed {:?} and {} held sends",
+                    removed.name, removed.held_sends
+                );
+                Ok(())
+            }
+            Err(err) => Err(err),
+        },
+        _ => run(&core, invite).await.map_err(Problem::from),
     };
     core.shutdown().await;
     result
 }
 
-fn invite_policy(command: &[&str], config: &Config) -> Result<HeadlessInvite, String> {
+fn invite_policy(command: &[&str], config: &Config) -> Result<HeadlessInvite, Problem> {
     match command {
         ["init"] => Ok(HeadlessInvite::Owner),
         ["invite"] if config.allow_contacts => Ok(HeadlessInvite::Contacts {
             minutes: config.invite_minutes,
             reusable: config.invite_reusable,
         }),
-        ["invite"] => Err("set allow_contacts = true before inviting friends".into()),
+        ["invite"] => Err(Problem::new(
+            "contacts_not_allowed",
+            "set allow_contacts = true before inviting friends",
+            "WAFT_HOLDER_ALLOW_CONTACTS=true waft-holder invite",
+            true,
+        )),
         [] | ["run"] | ["contacts"] | ["contacts", "remove", _] => Ok(HeadlessInvite::Closed),
-        _ => Err(USAGE.into()),
+        _ => Err(Problem::usage(&format!(
+            "unknown command: {}",
+            command.join(" ")
+        ))),
     }
 }
 
-async fn remove_contact(core: &Core, id: &str) -> Result<(), String> {
-    let contact = core
-        .contacts()
-        .into_iter()
-        .find(|c| c.kind == ContactKind::Person && c.id.0 == id)
-        .ok_or("unknown contact ID. Run `waft-holder contacts` to list friends")?;
+/// Who was removed, and what went with them.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Removed {
+    id: String,
+    name: String,
+    held_sends: usize,
+    held_bytes: u64,
+}
+
+/// Without `force` it only says what would go: held sends can't be got back.
+async fn remove_contact(core: &Core, id: &str, force: bool) -> Result<Removed, Problem> {
+    let people: Vec<_> = (core.contacts().into_iter())
+        .filter(|c| c.kind == ContactKind::Person)
+        .collect();
+    let Some(contact) = people.iter().find(|c| c.id.0 == id) else {
+        // An id cut short is the likely slip: they are long.
+        let mut near = people
+            .iter()
+            .filter(|c| !id.is_empty() && c.id.0.starts_with(id));
+        return Err(match (near.next(), near.next()) {
+            (Some(c), None) => Problem::new(
+                "unknown_contact",
+                format!("unknown contact ID. {:?} has the ID {}", c.name, c.id.0),
+                &format!("waft-holder contacts remove {}", c.id.0),
+                true,
+            ),
+            _ => Problem::new(
+                "unknown_contact",
+                "unknown contact ID",
+                "waft-holder contacts",
+                true,
+            ),
+        });
+    };
+    let held = core.holding().await.items;
+    let theirs = |send: &&waft_core::HeldSend| send.from_device == id || send.for_device == id;
+    let removed = Removed {
+        id: id.into(),
+        name: contact.name.clone(),
+        held_sends: held.iter().filter(theirs).count(),
+        held_bytes: held.iter().filter(theirs).map(|send| send.size).sum(),
+    };
+    if !force {
+        return Err(Problem::new(
+            "not_confirmed",
+            format!(
+                "nothing was removed. This would forget {:?} and delete {} held sends ({} bytes), and can't be undone",
+                removed.name, removed.held_sends, removed.held_bytes
+            ),
+            &format!("waft-holder contacts remove {id} --force"),
+            true,
+        ));
+    }
     core.forget_contact(&contact.id)
         .map_err(|e| e.to_string())?;
-    if core
-        .holding()
-        .await
-        .items
-        .iter()
-        .any(|send| send.from_device == id || send.for_device == id)
-    {
-        return Err(
-            "Contact removed, but some held sends remain. Check the storage and logs.".into(),
-        );
+    if core.holding().await.items.iter().any(|send| theirs(&send)) {
+        return Err(Problem::from(String::from(
+            "Contact removed, but some held sends remain. Check the storage and logs.",
+        )));
     }
-    println!("Removed {:?}", contact.name);
-    Ok(())
+    log::info!("removed contact {id} and {} held sends", removed.held_sends);
+    Ok(removed)
 }
 
 async fn run(core: &Core, invite: HeadlessInvite) -> Result<(), String> {
@@ -345,6 +481,56 @@ mod tests {
             HeadlessInvite::Closed
         );
         assert!(invite_policy(&["contacts", "remove"], &config).is_err());
+    }
+
+    #[test]
+    fn errors_keep_their_shape() {
+        let config = Config::load("", |_| None, Path::new("data")).unwrap();
+        let err = invite_policy(&["invite"], &config).unwrap_err();
+        assert_eq!(
+            err.json(),
+            json!({
+                "reason": "contacts_not_allowed",
+                "message": "set allow_contacts = true before inviting friends",
+                "next": [{
+                    "run": "WAFT_HOLDER_ALLOW_CONTACTS=true waft-holder invite",
+                    "ready": true,
+                }],
+            })
+        );
+        let err = invite_policy(&["contcts"], &config).unwrap_err();
+        assert_eq!(err.reason, "usage");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removes_a_contact_only_with_force() {
+        let id = "b".repeat(64);
+        let storage = waft_core::MemoryStorage::default();
+        let contacts = json!([{
+            "id": id, "name": "Sam", "kind": "person", "blocked": false,
+            "pairedAtMs": 1, "online": false,
+        }]);
+        waft_core::Storage::save(&storage, "contacts", &contacts.to_string()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let platform = HolderPlatform {
+            invite: HeadlessInvite::Closed,
+            name: "Holder".into(),
+            held_dir: dir.path().into(),
+            data_dir: dir.path().into(),
+        };
+        let core = Core::start(Arc::new(platform), Arc::new(storage))
+            .await
+            .unwrap();
+        let refused = remove_contact(&core, &id, false).await.unwrap_err();
+        assert_eq!(refused.reason, "not_confirmed");
+        let near = remove_contact(&core, "bbbb", true).await.unwrap_err();
+        assert!(near.next.unwrap().0.ends_with(&id));
+        assert_eq!(core.contacts().len(), 1);
+
+        let removed = remove_contact(&core, &id, true).await.unwrap();
+        assert_eq!((removed.name.as_str(), removed.held_sends), ("Sam", 0));
+        assert!(core.contacts().is_empty());
+        core.shutdown().await;
     }
 
     #[test]

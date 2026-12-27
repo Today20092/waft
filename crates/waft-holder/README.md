@@ -16,6 +16,6 @@ Run `waft-holder invite` and share the printed link privately. The holder keeps 
 
 New friends stay on the holder. They do not join My devices, receive its device list or automatically add their other devices. Each new device needs an invitation. Friends can send to offline devices through the holder. The same storage limit and retention period apply to everyone. Allowing contacts enables holding for all Person contacts, including those synced from My devices.
 
-Run `waft-holder contacts` to see each Person's device ID and name. Use `waft-holder contacts remove <id>` to forget one and delete sends held from or for that device. Remove each device separately. Removing an existing synced contact also forgets it on My devices. Start the holder again with `waft-holder run` to serve existing contacts without issuing a link.
+Run `waft-holder contacts` to see each Person's device ID and name. `waft-holder contacts remove <id>` says what removing one would delete. Add `--force` to forget them and delete sends held from or for that device, which can't be undone. Add `--json` for a program: errors then carry a `reason` and the `next` command. Remove each device separately. Removing an existing synced contact also forgets it on My devices. Start the holder again with `waft-holder run` to serve existing contacts without issuing a link.
 
 The environment variables `WAFT_HOLDER_ALLOW_CONTACTS`, `WAFT_HOLDER_INVITE_MINUTES` and `WAFT_HOLDER_INVITE_REUSABLE` override the file. Use a positive whole number of minutes.
