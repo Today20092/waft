@@ -4,7 +4,12 @@ Peer-to-peer file sending: Tauri 2 shell, React UI, one Rust core on iroh. Terms
 
 ## PeerDrop first
 
-Waft is PeerDrop’s reference application. Before claiming transfer work, apply [ADR 0026](docs/adr/0026-peerdrop-first.md). Build reusable capabilities and compatibility adapters in PeerDrop first, prove them with an independent consumer and adopt a released public interface here. Keep product policy and UI in Waft. Maintain the [remaining direct paths](docs/plans/peerdrop-first.md) only through parity. Never add a new direct Carrier.
+Waft is the reference application for PeerDrop Protocol v2: the user interface and the wrapper around it. The protocol and the library that moves files live in [`Today20092/peerdrop`](https://github.com/Today20092/peerdrop). Before scoping or claiming transfer work, apply [ADR 0026](docs/adr/0026-peerdrop-first.md):
+
+- **Look upstream first.** `git fetch` PeerDrop and read `docs/protocol/peerdrop-v2.md` on `origin/main` and its open issues; `main` is ahead of the release tag Waft pins. Streaming, resuming, ranges and room checks are already there: use them, and don't build a second version here.
+- **Change the protocol there.** Anything that affects the protocol, or that another app would need to transfer a file, is made, tested without Waft and released in PeerDrop. Waft then adopts the release.
+- **Keep here** the screens and product policy: whom to trust, where to save, which device holds a send, when to notify.
+- **Existing exceptions:** maintain the [remaining direct paths](docs/plans/peerdrop-first.md) only through parity. Never add a new direct Carrier.
 
 ## Licence
 
