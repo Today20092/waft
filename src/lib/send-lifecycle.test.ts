@@ -29,7 +29,7 @@ describe('a send held on my own desktop (ADR 0013)', () => {
 	it('says what the core noted: unreachable here, or still waking them', () => {
 		for (const note of [
 			'Couldn’t reach Sara from this device, so Desktop is delivering it',
-			'Held on Desktop · Desktop keeps waking Sara',
+			'Desktop keeps waking Sara',
 		])
 			expect(handOverStatus({ state: held(), note }, [desk], t)).toBe(note)
 	})
@@ -246,7 +246,7 @@ describe('outboxRow', () => {
 	})
 
 	it('says who has a held send when the core’s note is its status', () => {
-		const note = 'Held on Office PC · Office PC keeps waking Sara'
+		const note = 'Office PC keeps waking Sara'
 		const state = {
 			kind: 'held' as const,
 			holder: 'office',
