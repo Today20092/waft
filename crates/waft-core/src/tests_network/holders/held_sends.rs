@@ -439,7 +439,7 @@ async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
         .await;
     assert_eq!(
         note_of(&a.core).as_deref(),
-        Some("Held on Bravo · Bravo keeps waking Romeo")
+        Some("Bravo keeps waking Romeo")
     );
     // The holder wakes Romeo too, and the sender stays awake only meanwhile.
     h.until(|_| {
@@ -482,10 +482,7 @@ async fn my_holder_that_takes_sends_right_away_skips_the_wake_wait() {
     let entry = send_held(&mut a, &r_id, "now.txt", b"held at once").await;
     assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
     assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
-    assert_eq!(
-        entry.note.as_deref(),
-        Some("Held on Bravo · Bravo keeps waking Romeo")
-    );
+    assert_eq!(entry.note.as_deref(), Some("Bravo keeps waking Romeo"));
     assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
     for d in [a, h, r] {
         d.core.shutdown().await;

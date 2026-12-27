@@ -57,7 +57,7 @@ The Outbox used to wake an offline Contact (ADR 0016) and hand the send to a hol
 - **Stay awake for it:** a queued send keeps the background service up (`Platform::keep_alive`, as a Transfer does) until it went direct, was held, or the first hand-off try failed. With no holder taking it, the service may stop; the next tries run when Waft next runs.
 - **The sender keeps waking:** wakes go on while the entry is `Held` too, whenever Waft runs on the sender. The Worker's one wake a minute per push ID keeps two wakers from doubling the pushes.
 - **The holder wakes too:** `Hold.push` carries the recipient's push ID, sent only to the recipient's or the sender's own holders, never a contact's desktop. The holder wakes only the target device: 1 minute after taking the send, doubling to an hour, and again after each failed offer. The push ID goes with the held copy. Older holders ignore the field, and the sender's wakes cover them.
-- **The Outbox says what the sender knows:** "Waking Sara…", then "Sara's phone didn't wake (Waft may be closed)", then "Held on Desktop · Desktop keeps waking Sara's phone". The holder sends no progress back.
+- **The Outbox says what the sender knows:** "Waking Sara…", then "Sara's phone didn't wake (Waft may be closed)", then "Desktop keeps waking Sara's phone" once Desktop holds it; where it is held is said or drawn beside it. The holder sends no progress back.
 
 Consequences:
 

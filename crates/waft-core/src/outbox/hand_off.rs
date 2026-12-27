@@ -929,7 +929,7 @@ impl Inner {
             // The contact is the device: "Romeo", not "Romeo's phone", which
             // a tablet or a closed desktop app isn't.
             let name = &to.name;
-            waking.then(|| format!("Held on {holder_name} · {holder_name} keeps waking {name}"))
+            waking.then(|| format!("{holder_name} keeps waking {name}"))
         };
         let state = OutboxState::Held {
             holder: ContactId(holder.to_string()),

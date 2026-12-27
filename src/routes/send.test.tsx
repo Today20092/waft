@@ -1,4 +1,11 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SenderProvider } from '@/components/sender/SenderProvider'
@@ -35,6 +42,12 @@ const button = (name: string) => screen.queryByRole('button', { name })
 /** A row's words: the heading often says the same of the whole send. */
 const text = (words: RegExp) =>
 	screen.queryByText(words, { ignore: 'h1, script, style' })
+
+/** The stops of the route Sam's row draws, each as its name and note (#846). */
+const stops = () =>
+	within(screen.getByRole('list', { name: 'Sam' }))
+		.getAllByRole('listitem')
+		.map((stop) => stop.textContent)
 
 const sam = { kind: 'contact', id: 'sam' } as const
 const ana = { kind: 'contact', id: 'ana' } as const
@@ -660,10 +673,15 @@ describe('the Sending screen', () => {
 		send.emit(
 			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
 		)
-		expect(
-			text(/^Held on Office PC: delivers when Sam is online/)
-		).not.toBeNull()
-		expect(text(/^You can close Waft\. Office PC has it\.$/)).not.toBeNull()
+		// The row draws where it is (#846); its words say only what that can't.
+		expect(stops()).toEqual([
+			expect.stringMatching(/This device.*Sent/),
+			expect.stringMatching(/Office PC.*Holding it/),
+			expect.stringMatching(/Sam.*Not yet/),
+		])
+		expect(text(/^You can close Waft\.$/)).not.toBeNull()
+		expect(text(/^Arrives when Sam is back online$/)).not.toBeNull()
+		expect(text(/^Held on Office PC/)).toBeNull()
 		expect(text(/waits on this device/)).toBeNull()
 
 		// The holder delivered: the core records its end, then the entry goes,
@@ -1040,6 +1058,11 @@ describe('the Sending screen', () => {
 				})
 			)
 			expect(text(/^Copying to Office PC… 40%$/)).not.toBeNull()
+			expect(stops()).toEqual([
+				expect.stringMatching(/This device.*Copying/),
+				expect.stringMatching(/Office PC.*40%/),
+				expect.stringMatching(/Sam.*Not yet/),
+			])
 			expect(
 				screen.getByRole('progressbar').getAttribute('aria-valuenow')
 			).toBe('40')
@@ -1055,7 +1078,10 @@ describe('the Sending screen', () => {
 					root: 'r',
 				})
 			)
-			expect(text(/^Held on Office PC · you can close Waft$/)).not.toBeNull()
+			expect(stops()[1]).toMatch(/Office PC.*Holding it/)
+			expect(text(/^You can close Waft\.$/)).not.toBeNull()
+			// They are online: it waits for their answer, not for them to return.
+			expect(text(/^Waiting for them to accept$/)).not.toBeNull()
 			expect(button('Cancel')).toBeNull()
 			expect(button('Send more')).not.toBeNull()
 		})

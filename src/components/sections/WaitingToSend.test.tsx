@@ -157,7 +157,7 @@ describe("History's Waiting to send", () => {
 	})
 
 	it('says what the core noted about a send my desktop holds', async () => {
-		const note = 'Held on Desktop · Desktop keeps waking Sara'
+		const note = 'Desktop keeps waking Sara'
 		await waiting([entry('a', held(), { note })], [desk])
 		expect(screen.getByText(note)).toBeTruthy()
 	})
