@@ -51,6 +51,7 @@ export const commands = {
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	listActivity: (options?: InvokeOptions) => __TAURI_INVOKE<Placed_Serialize[]>("list_activity", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
+	removeHistory: (id: TransferId, options?: InvokeOptions) => __TAURI_INVOKE<void>("remove_history", { id }, options),
 	dismissAttention: (id: TransferId, options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_attention", { id }, options),
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
 	usagePreview: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport>("usage_preview", undefined, options),

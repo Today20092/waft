@@ -1294,6 +1294,22 @@ impl History {
         }
     }
 
+    /// Removes the send or receive `id`, with the rows of its further attempts:
+    /// alone, one of those would show in its place. What still runs or waits
+    /// goes on, and gets a row of its own when it ends. Returns every id the
+    /// row stood for.
+    pub(crate) fn remove(&self, id: &TransferId) -> Vec<TransferId> {
+        let mut doc = lock(&self.document);
+        let entries = &mut doc.entries;
+        let Some(row) = origin_of(entries, id) else {
+            return Vec::new();
+        };
+        let gone = entries.remove(row).stands_for;
+        entries.retain(|e| !gone.contains(&e.id));
+        self.changed(doc);
+        gone
+    }
+
     /// Every file of this receive was already here (see [`HistoryEntry::already_here`]).
     pub(crate) fn mark_already_here(&self, id: &TransferId) {
         lock(&self.details)
@@ -2592,6 +2608,24 @@ mod tests {
         for id in &rows[0].stands_for {
             assert_eq!(origin_of(&rows, id), Some(0));
         }
+    }
+
+    /// Its retry's row, hidden until then, must not take its place (#854).
+    #[test]
+    fn a_removed_send_takes_its_retries_with_it() {
+        let (h, storage) = history();
+        let id = |id: &str| TransferId(id.into());
+        sent(&h, "kept", "kept", &[("sam", failed())]);
+        sent(&h, "s", "s", &[("sam", failed())]);
+        h.claim_failed(&id("s"), None).unwrap();
+        sent(&h, "t", "s", &[("sam", failed())]);
+        assert_eq!(h.list().len(), 3);
+
+        assert_eq!(h.remove(&id("s")), [id("t"), id("s")]);
+        assert!(h.remove(&id("s")).is_empty(), "a second tap");
+        let left = |h: &History| h.list().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(left(&h), [id("kept")]);
+        assert_eq!(left(&History::load(storage, EventBus::new())), [id("kept")]);
     }
 
     /// `stand` as it was, asking [`origin_of`] about each id in turn.

@@ -514,6 +514,7 @@ const activityClient = () =>
 			{ ...device('Sara'), id: 'sara' },
 		],
 		dismissAttention: async () => {},
+		removeHistory: async () => {},
 	}) as unknown as WaftClient
 /** Nothing runs, and one offer waits for an answer (#771). */
 const putOffClient = () =>

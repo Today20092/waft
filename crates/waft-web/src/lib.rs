@@ -594,6 +594,10 @@ impl WaftCore {
                 "list_history" => settle(Ok(core.history())),
                 "list_activity" => settle(Ok(core.activity())),
                 "clear_history" => settle(core.clear_history()),
+                "remove_history" => {
+                    core.remove_history(&from_js::<TransferId>(arg("id"))?);
+                    settle(Ok(()))
+                }
                 "dismiss_attention" => {
                     core.dismiss_attention(&from_js::<TransferId>(arg("id"))?);
                     settle(Ok(()))

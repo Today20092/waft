@@ -437,6 +437,12 @@ fn clear_history(core: CoreState<'_>) -> Result<()> {
 
 #[tauri::command]
 #[specta::specta]
+fn remove_history(core: CoreState<'_>, id: TransferId) {
+    core.remove_history(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
 fn dismiss_attention(core: CoreState<'_>, id: TransferId) {
     core.dismiss_attention(&id)
 }
@@ -631,6 +637,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_history,
             list_activity,
             clear_history,
+            remove_history,
             dismiss_attention,
             diagnostics,
             usage_preview,
