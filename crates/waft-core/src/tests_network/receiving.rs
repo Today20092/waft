@@ -1148,12 +1148,16 @@ async fn a_receive_holds_room_only_for_what_is_still_to_come() {
         .await
         .unwrap();
     let got = a.incoming().await;
-    a.until(|_| part_len(&a, "big.bin") >= Some(5 * M)).await;
+    a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+        .await;
+    assert!(part_len(&a, "big.bin") >= Some(5 * M));
 
     disk_has(&a, 4 * M);
     assert!(has_room(&a, M), "2 MiB to come and 1 more fit in 4");
     assert!(!has_room(&a, 3 * M), "2 MiB to come and 3 more don't");
     a.core.cancel_transfer(&got).unwrap();
+    a.until(|core| core.transfers().iter().any(|t| t.id == got && t.cancelling))
+        .await;
     resume.notify_one();
     assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
     assert!(has_room(&a, 3 * M), "a cancelled receive holds nothing");
