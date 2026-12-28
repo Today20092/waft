@@ -18,7 +18,10 @@ impl Inner {
         let refuse = |reason| {
             let _ = answer.try_send(Err(reason));
         };
-        let Gate::Open { instead_of, .. } = msg.gate(&self, offer.conn.remote_id()) else {
+        let Some(conn) = offer.conn.iroh() else {
+            return refuse(DeclineReason::Unsupported);
+        };
+        let Gate::Open { instead_of, .. } = msg.gate(&self, conn.remote_id()) else {
             return refuse(DeclineReason::Unauthorized);
         };
         let Some(sizes) = msg.sizes(&offer) else {
@@ -212,7 +215,7 @@ impl Inner {
                     .place(&sink, &offer.peer, &offer.delivery_id, plain.len(), false)
                     .await?;
                 if matches!(place, Place::Host(_)) {
-                    offer.conn.set_receive_window(net::ALL_STREAMS.into());
+                    conn.set_receive_window(net::ALL_STREAMS.into());
                 }
                 let to = destination::opening(place.destination(), opened.key, plain);
                 let canceller = Canceller::default();
@@ -220,7 +223,7 @@ impl Inner {
                 accepted.events = events(report.clone(), msg.size);
                 answer.try_send(Ok(accepted)).map_err(|_| End::Cancelled)?;
                 let (done, _) = inner
-                    .with_route(&offer.conn, &report, canceller, &cancel, false, outcome)
+                    .with_route(conn, &report, canceller, &cancel, false, outcome)
                     .await;
                 let result = done
                     .map_err(|_| CoreError::network("the holder left"))?

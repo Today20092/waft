@@ -477,13 +477,14 @@ async fn a_queued_send_their_cancel_stopped_partway_is_in_history() {
     b.core.send(items, vec![to]).await.unwrap();
     assert_eq!(b.core.outbox().len(), 1);
     save_to_tree(&a, "content://tree/Waft");
-    stop_writes_after(&a, 2 * MIB as u64, true);
+    let resume = stop_writes_after(&a, 2 * MIB as u64, true);
     a.accept_from(&b_id);
     a.core.set_contact_blocked(&b_id, false).unwrap();
     let got = a.incoming().await;
     a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
         .await;
     a.core.cancel_transfer(&got).unwrap();
+    resume.notify_one();
     b.until(|core| core.outbox().is_empty() && !core.history().is_empty())
         .await;
     let result = b.core.history()[0].results.values().next().cloned();

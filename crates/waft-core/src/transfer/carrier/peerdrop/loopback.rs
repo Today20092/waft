@@ -164,7 +164,7 @@ async fn backgrounded_fetch_resumes_the_same_delivery() {
     };
     // Hold the next write partway through. Just seeing a part on disk
     // leaves time for the fetch to finish before the app backgrounds.
-    stop_writes_after(&waft, 8_000_000, true);
+    let resume = stop_writes_after(&waft, 8_000_000, true);
     let id = waft
         .core
         .receive(
@@ -179,6 +179,8 @@ async fn backgrounded_fetch_resumes_the_same_delivery() {
     waft.until(|_| waft.platform.sink_stop.lock().unwrap().is_none())
         .await;
     waft.core.set_backgrounded(true);
+    // PeerDrop drains the pending write before reporting the pause.
+    resume.notify_one();
     waft.until(|_| !app.host.shared.lock().unwrap().is_empty())
         .await;
     assert_eq!(
