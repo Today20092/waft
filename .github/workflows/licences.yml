@@ -17,7 +17,7 @@ jobs:
       # Allowed licences and ignored advisories live in deny.toml.
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          command: check advisories licenses
+          command: check advisories licenses bans
 
   npm:
     if: github.event_name == 'pull_request'
