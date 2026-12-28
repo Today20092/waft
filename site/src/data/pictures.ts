@@ -54,6 +54,44 @@ export type Picture = {
 )
 
 export const pictures: Record<string, Picture[]> = {
+	'0.19.0': [
+		{
+			kind: 'notice',
+			title: 'Remove one entry and keep the file',
+			feature: 'remove-history-entry',
+			face: 'frog',
+			heading: 'From Alex',
+			text: 'Trip photos',
+			buttons: ['Remove from History', 'Close'],
+		},
+		{
+			kind: 'route',
+			title: 'Follow a held send on the Send screen',
+			feature: 'held-route',
+			stops: [
+				{ icon: 'DeviceMobile', label: 'You', badge: 'Check' },
+				{ icon: 'Desktop', label: 'Holding it' },
+				{ face: 'owl', label: 'Sam is offline', away: true },
+			],
+		},
+		{
+			kind: 'menu',
+			title: 'Choose a colour for every screen',
+			feature: 'colour-theme',
+			items: ['Appearance', 'Colour theme'],
+			submenu: 'Teal',
+		},
+		{
+			kind: 'icons',
+			title: 'Spot a change as it happens',
+			feature: 'motion',
+			icons: [
+				['Link', 'Paired'],
+				['DownloadSimple', 'Received'],
+				['CheckCircle', 'Sent'],
+			],
+		},
+	],
 	'0.18.0': [
 		{
 			kind: 'route',

@@ -1291,12 +1291,13 @@ async fn held_for_later(mib: usize) -> (Device, Device, Device, crate::OutboxEnt
 async fn a_cancel_during_a_held_download_stops_it() {
     let (a, b, h, entry) = held_for_later(8).await;
     // Back online, the phone takes it from the desktop and stalls 1 MiB in.
-    stop_writes_after(&b, MIB as u64, true);
+    let resume = stop_writes_after(&b, MIB as u64, true);
     let mut b = b.restart().await;
     let got = b.incoming().await;
     b.progress(&got).await;
 
     a.core.cancel_outbox(&entry.id).unwrap();
+    resume.notify_one();
     h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(b.finished(&got).await, TransferOutcome::Cancelled);
     assert!(!b.platform.downloads.path().join("big.bin").exists());

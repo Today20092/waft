@@ -222,7 +222,7 @@ const WINDOWS: (u32, u32) = if cfg!(any(
 };
 
 /// The streams a PeerDrop sender may fill at once.
-const UNI_STREAMS: u32 = 4;
+const UNI_STREAMS: u32 = peerdrop::v2::Limits::OURS.max_concurrent_streams as u32;
 
 /// A connection's window when all its streams but one may wait their turn: it
 /// still has room for the one being read.
@@ -287,6 +287,11 @@ fn one_stream_fills_a_far_link_and_the_connection_holds_it() {
     assert!(stream <= conn, "one stream fits in the connection's window");
     // 8 MiB lets one stream run at 80 MiB/s over a 100 ms round trip.
     assert!(stream >= 8 << 20, "far above noq's 1.25 MB default");
+    let streams = peerdrop::v2::Limits::OURS.max_concurrent_streams;
+    assert!(
+        u64::from(ALL_STREAMS) > streams * u64::from(stream),
+        "a serial writer must leave room for control traffic at the full v2 limit"
+    );
 }
 
 #[cfg(test)]

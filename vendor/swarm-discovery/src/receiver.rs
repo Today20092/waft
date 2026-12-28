@@ -16,6 +16,11 @@ pub struct ReceiverError {
     source: std::io::Error,
 }
 
+/// Added by PeerDrop: what one datagram may name. A device answers for itself,
+/// with one service for each port and one address for each network.
+const MOST_SERVICES: usize = 32;
+const MOST_ADDRESSES: usize = 64;
+
 pub async fn receiver(
     _ctx: ActoCell<(), impl ActoRuntime>,
     service_name: Name,
@@ -83,6 +88,7 @@ fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> 
 
     let mut peer_ports: BTreeMap<Name, Vec<(u16, String)>> = BTreeMap::new();
     let mut peer_txt: BTreeMap<String, TxtData> = BTreeMap::new();
+    let mut services = 0;
     // Changed by PeerDrop: upstream reads services only among the answers and
     // addresses only among the additionals, as its own sender puts them. Other
     // DNS-SD responders send them in either section (RFC 6763 §12).
@@ -112,7 +118,8 @@ fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> 
             continue;
         };
         match &response.data {
-            RData::SRV(srv) => {
+            RData::SRV(srv) if services < MOST_SERVICES => {
+                services += 1;
                 peer_ports
                     .entry(srv.target.clone())
                     .or_default()
@@ -169,10 +176,10 @@ fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> 
             }
         };
         for (port, peer_id) in peer_ports.get(name).map(|x| &**x).unwrap_or(&[]) {
-            peer_addrs
-                .entry(peer_id.clone())
-                .or_default()
-                .push((ip, *port));
+            let addrs = peer_addrs.entry(peer_id.clone()).or_default();
+            if addrs.len() < MOST_ADDRESSES {
+                addrs.push((ip, *port));
+            }
         }
     }
     let mut ret = BTreeMap::new();
@@ -199,6 +206,30 @@ mod tests {
         rdata::{A, PTR, SRV, TXT},
         Record,
     };
+
+    #[test]
+    fn one_datagram_names_few_peers_and_addresses() {
+        let service = Name::from_str("_peerdrop._udp.local.").unwrap();
+        let host = Name::from_str("h.local.").unwrap();
+        let mut msg = Message::response(0, hickory_proto::op::OpCode::Query);
+        for n in 0..1000 {
+            let name = Name::from_str(&format!("{n:x}._peerdrop._udp.local.")).unwrap();
+            let srv = SRV::new(0, 0, 4433, host.clone());
+            msg.add_answer(Record::from_rdata(name, 60, RData::SRV(srv)));
+        }
+        for n in 0..500_u16 {
+            let [high, low] = n.to_be_bytes();
+            let address = A::new(10, 0, high, low);
+            msg.add_additional(Record::from_rdata(host.clone(), 60, RData::A(address)));
+        }
+        let from = IpAddr::from([10, 0, 0, 9]);
+        let read = handle_msg(&msg.to_vec().unwrap(), &service, from);
+        let Some(MdnsMsg::Response(peers)) = read else {
+            panic!("no response");
+        };
+        assert_eq!(peers.len(), MOST_SERVICES);
+        assert!(peers.values().all(|p| p.addrs.len() == MOST_ADDRESSES));
+    }
 
     #[test]
     fn reads_what_other_responders_send() {

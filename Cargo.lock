@@ -179,7 +179,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -190,7 +190,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1551,7 +1551,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4839,8 +4839,8 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.1.0"
-source = "git+https://github.com/Today20092/peerdrop?tag=v0.1.0#8023a16546877561512c69cc53a4f350a2128723"
+version = "0.2.0"
+source = "git+https://github.com/Today20092/peerdrop?tag=v0.2.0#73760065fc43a94ec7184b0e61357efa0ab34f10"
 dependencies = [
  "acto",
  "blake3",
@@ -4848,7 +4848,7 @@ dependencies = [
  "curve25519-dalek 5.1.0",
  "data-encoding",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "hickory-proto",
  "hkdf 0.13.0",
  "hmac 0.13.0",
@@ -4872,7 +4872,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zstd",
 ]
@@ -7800,7 +7800,7 @@ dependencies = [
 
 [[package]]
 name = "waft"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -7849,7 +7849,7 @@ dependencies = [
 
 [[package]]
 name = "waft-core"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "bao-tree",
  "blake3",
@@ -7900,7 +7900,7 @@ dependencies = [
 
 [[package]]
 name = "waft-holder"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "fs4",
  "log",
@@ -7918,7 +7918,7 @@ dependencies = [
 
 [[package]]
 name = "waft-web"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "js-sys",
  "serde",
@@ -9126,27 +9126,27 @@ dependencies = [
 
 [[package]]
 name = "zstd"
-version = "0.13.6"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
 dependencies = [
  "zstd-safe",
 ]
 
 [[package]]
 name = "zstd-safe"
-version = "7.4.2"
+version = "8.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
 dependencies = [
  "zstd-sys",
 ]
 
 [[package]]
 name = "zstd-sys"
-version = "2.2.0+zstd.1.6.0"
+version = "2.2.1+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
 dependencies = [
  "cc",
  "pkg-config",
