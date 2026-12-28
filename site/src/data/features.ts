@@ -337,6 +337,39 @@ export const entries: Entry[] = [
 		issue: 272,
 		text: 'A smaller download, so the browser page opens faster.',
 	},
+	// 0.19.0
+	{
+		slug: 'remove-history-entry',
+		name: 'Remove one entry from History',
+		group: 'calm',
+		since: '0.19.0',
+		issue: 854,
+		text: 'Open a send or receive and choose Remove from History. Your files stay where they are.',
+	},
+	{
+		slug: 'held-route',
+		name: 'Follow a held send',
+		group: 'own',
+		since: '0.19.0',
+		issue: 846,
+		text: 'The Send screen shows which device is holding your files and who is waiting for them.',
+	},
+	{
+		slug: 'colour-theme',
+		name: 'Your colour on every screen',
+		group: 'calm',
+		since: '0.19.0',
+		issue: 845,
+		text: 'Pick one of six colours in Settings under Appearance. It follows you through Waft.',
+	},
+	{
+		slug: 'motion',
+		name: 'See what just changed',
+		group: 'calm',
+		since: '0.19.0',
+		issue: 853,
+		text: 'A small movement draws your eye when a device pairs, a file arrives or a send finishes.',
+	},
 	// In the air
 	{
 		slug: 'raycast',
