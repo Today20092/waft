@@ -73,6 +73,11 @@ features = [
 [dependencies.tracing]
 version = "0.1.44"
 
+# Standalone tests need the std implementation Waft provides for hickory-proto.
+[dev-dependencies.once_cell]
+version = "1"
+features = ["std"]
+
 # Upstream's warning, which Cargo hides for registry crates.
 [lints.rust]
 deprecated = "allow"
