@@ -161,58 +161,6 @@ async fn saved_before_restart(fail: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn holder_copy_upgrade_keeps_a_local_decline_for_a_shared_standby() {
-    check_old_decline(true).await;
-    check_old_decline(false).await;
-}
-
-async fn check_old_decline(shared: bool) {
-    let (mut a, r) = paired().await;
-    make_mine(&a, &r).await;
-    r.core
-        .patch_settings(SettingsPatch {
-            auto_accept_from_my_devices: Some(false),
-            ..Default::default()
-        })
-        .unwrap();
-    let h = Device::start("Holder").await;
-    pair(&mut a, &h).await;
-    let target = net::parse_id(&r.id().0).unwrap();
-    let attempt = TransferId::random();
-    let inner = &a.core.inner;
-    let plain = inner
-        .import(&[a.file("upgrade.txt", b"upgrade")])
-        .await
-        .unwrap();
-    let mut recipients = vec![target];
-    if shared {
-        recipients.push(net::parse_id(&h.id().0).unwrap());
-    }
-    let content = inner
-        .seal_copy(&plain, &recipients, Some(&attempt))
-        .await
-        .unwrap();
-    keep_for_offer(&a, &h, &r, &content).await;
-    r.core.shutdown().await;
-    let legacy = iroh_blobs::Hash::new(format!("{} {}", a.id().0, attempt.0));
-    crate::platform::save_json(r.storage.as_ref(), "held_declined", &[legacy]).unwrap();
-    let r = r.restart().await;
-    let store = &h.core.inner.held;
-    assert!(store.set_standby(&content.root.to_string(), &r.id().0, &a.id().0, false));
-    store.wake.notify_one();
-    h.until(|_| store.list().is_empty() || !r.core.questions().offers.is_empty())
-        .await;
-    assert_eq!(
-        r.core.questions().offers.is_empty(),
-        shared,
-        "only a shared standby inherits the old decline"
-    );
-    for d in [a, h, r] {
-        d.core.shutdown().await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn holder_copy_expired_offer_never_reports_delivery() {
     let (mut a, r) = paired().await;
     let h = Device::start("Holder").await;

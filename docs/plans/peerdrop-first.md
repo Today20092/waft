@@ -10,6 +10,18 @@
 4. **Shared plumbing.** Audit networking, discovery, pairing, stream recovery, blob storage and offline links with each move. Move reusable mechanics behind public interfaces. Keep platform radio access, local storage choices, app tokens and trusted-device policy here. Account for native, browser and phone paths before dropping an iroh or blob dependency.
 5. **Extensions.** Review text and drop-folder messages for independent consumers. Keep profile and device sync under Waft’s namespace. For [holding](../protocol/x-hold.md), evaluate sealed hand-off, retrieval, cancellation and receipts in [#184](https://github.com/Today20092/peerdrop/issues/184). Keep device selection, limits and notifications here. A second app can justify proposing an upstream experiment. Stable promotion still needs measurements, independent interoperability, rejection cases, the complete contract and any required outside review.
 
+## What PeerDrop 0.3.0 can replace
+
+Checked against the public Rust API at `v0.3.0` on 2026-12-29. No Carrier and no dependency can go yet.
+
+| Waft code                                           | What a release still has to offer                                                                                                                                                                    |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LocalSend, sendme tickets, Magic Wormhole           | A released adapter ([#172](https://github.com/Today20092/peerdrop/issues/172), [#203](https://github.com/Today20092/peerdrop/issues/203), [#200](https://github.com/Today20092/peerdrop/issues/200)) |
+| Finding devices over mDNS, `vendor/swarm-discovery` | `Nearby` that can stop advertising (Discoverability), user data (`rev`) in each `Sighting`, and a choice of service name (`waft`)                                                                    |
+| Finding a pairing code (`find_slot`)                | The same: `Nearby::attach` has no way to stop, so a hidden device would keep listening after one code                                                                                                |
+| Saving a folder (`carrier/peerdrop/folder.rs`)      | Nothing is missing in the API. `Folder` has to match Waft on 10,000 small files (`pnpm bench net`), on reusing files already in the folder, and on the Windows and macOS replace races               |
+| The endpoint and DHT lookup                         | `Node` that accepts another program's ALPNs and address lookups                                                                                                                                      |
+
 ## Exit tests for every move
 
 Record the SDK tag, peer versions, supported platforms and rollback in the tracking issue. Test a non-Waft peer both ways, including refusal, interruption, retry, cancellation, unsupported routes and a lost final response. Verify the saved files, consent, deduplication and History. Never turn a weaker acknowledgement into proof of a save. Check upgrades and rollback with pending sends.

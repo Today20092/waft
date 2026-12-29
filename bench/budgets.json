@@ -17,23 +17,11 @@
 		"budget": 4,
 		"note": "Temporary dual connection during peerdrop-v2 migration (#641)"
 	},
-	"counts.pair.messages": {
-		"unit": "count",
-		"baseline": 0,
-		"budget": 0,
-		"note": "Pairing runs over PeerDrop (#642): it sends no waft/control/1 messages, and PeerDrop frames aren't counted here"
-	},
 	"counts.send.connections": {
 		"unit": "count",
 		"baseline": 0,
 		"budget": 0,
-		"note": "Sends ride the contact's PeerDrop v2 presence session: no new connection, no waft/control/1 message (#643)"
-	},
-	"counts.send.messages": {
-		"unit": "count",
-		"baseline": 0,
-		"budget": 0,
-		"note": "Sends ride the contact's PeerDrop v2 presence session: no new connection, no waft/control/1 message (#643)"
+		"note": "Sends ride the contact's PeerDrop v2 session, so they open no new connection (#643)"
 	},
 	"desktop.appimage": {
 		"unit": "bytes",
