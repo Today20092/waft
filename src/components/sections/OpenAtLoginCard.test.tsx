@@ -16,15 +16,22 @@ vi.stubGlobal('localStorage', {
 	getItem: (key: string) => stored.get(key) ?? null,
 	setItem: (key: string, value: string) => stored.set(key, value),
 })
+/** What the core saved: it outlives a launch, also when `localStorage` doesn't (#933). */
+const saved: Record<string, unknown> = {}
+const clearSaved = () => {
+	for (const key of Object.keys(saved)) delete saved[key]
+}
+const patchSettings = () =>
+	vi.fn(async (patch: object) => Object.assign(saved, patch))
 // jsdom has no PointerEvent; Base UI's Switch builds one on click.
 globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
 
 async function launch({ login = false, deviceName = 'Desk', fails = false }) {
 	const client = {
 		onEvent: () => () => {},
-		getSettings: async () => ({ deviceName }),
+		getSettings: async () => ({ deviceName, ...saved }),
 		myDevice: async () => ({ id: 'me', name: deviceName || 'DESKTOP-7Q' }),
-		patchSettings: vi.fn(async () => ({})),
+		patchSettings: patchSettings(),
 		permissions: async () => ({
 			notifications: 'ask',
 			localNetwork: null,
@@ -58,6 +65,7 @@ describe('Open at login is asked once (#569)', () => {
 	afterEach(() => {
 		cleanup()
 		stored.clear()
+		clearSaved()
 	})
 
 	it('a new install answers in setup, switched on, and never sees the card', async () => {
@@ -68,6 +76,16 @@ describe('Open at login is asked once (#569)', () => {
 		await click('Done')
 		expect(client.setOpenAtLogin).toHaveBeenCalledWith(true)
 		cleanup()
+		await launch({ deviceName: '' })
+		expect(setup()).toBeNull()
+		expect(card()).toBeNull()
+	})
+
+	it('stays answered when the web view loses its storage (#933)', async () => {
+		await launch({ deviceName: '' })
+		await click('Done')
+		cleanup()
+		stored.clear()
 		await launch({ deviceName: '' })
 		expect(setup()).toBeNull()
 		expect(card()).toBeNull()
@@ -84,7 +102,7 @@ describe('Open at login is asked once (#569)', () => {
 		const client = await launch({ deviceName: '' })
 		fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
 		await act(async () => {})
-		expect(stored.get('waft.setupDismissed')).toBe('1')
+		expect(saved.askedSetup).toBe(true)
 		expect(client.setOpenAtLogin).not.toHaveBeenCalled()
 	})
 
