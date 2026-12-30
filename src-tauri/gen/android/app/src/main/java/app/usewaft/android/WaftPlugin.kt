@@ -1,6 +1,7 @@
 package app.usewaft.android
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -193,6 +194,31 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
       }
     }
   }
+
+  /** Whether the preferences [file] has [key]. Any thread. */
+  @Keep // Only Rust calls it: R8 would drop it.
+  fun preferenceExists(file: String, key: String): Boolean =
+    activity.getSharedPreferences(file, Context.MODE_PRIVATE).contains(key)
+
+  /** Whether the preferences [file] is on disk as it is in memory: a write that failed is tried again. */
+  @Keep
+  fun preferencesSaved(file: String): Boolean =
+    activity.getSharedPreferences(file, Context.MODE_PRIVATE).edit().commit()
+
+  /** Deletes the Keystore's key [file] and the preferences it encrypts, of the same name. */
+  @Keep
+  fun forgetKeystore(file: String): Boolean {
+    java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(file)
+    return activity.deleteSharedPreferences(file)
+  }
+
+  /** Closes the window and ends the process. */
+  @Keep
+  fun quit(): Boolean =
+    handler.post {
+      activity.finishAndRemoveTask()
+      android.os.Process.killProcess(android.os.Process.myPid())
+    }
 
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()

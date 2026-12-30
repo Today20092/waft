@@ -86,6 +86,16 @@ The core, `PresenceService` and the process outlive the window (#751). Four piec
 
 When no service runs (nobody may send to this phone, or Wake by push is on), Android may still end the process. To test, press Home, then `adb shell am stack remove <task id>` (from `dumpsys activity activities`); `pidof` must give the same process afterwards, and a send must arrive.
 
+## When the Keystore fails
+
+The device key is encrypted in the preferences file `keyring-default`, with a key of the same name in Android's Keystore. Waft never takes a failure for a first run (#906), because a new device key makes it another device to every contact:
+
+- **The Keystore fails for a moment:** Waft shows why and closes. The next start uses the same key.
+- **The key or the file is gone for good:** Waft offers "Start as a new device", which deletes what is left of both.
+- **It never worked on this phone:** the device key stays in a file in the app's data folder.
+
+To cause each on an emulator image without Google Play (`adb root` works there): `adb shell stop keystore2` and `start keystore2`; delete `shared_prefs/keyring-default.xml`; or keep a copy of that file, run `pm clear` and put it back.
+
 ## Shares and Direct Share
 
 `ShareTargets.kt` reads what another app shares and publishes My devices and favourites to Android's share sheet. Two things are easy to break:

@@ -858,33 +858,57 @@ pub fn run() {
             let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
             {
                 Ok(core) => Arc::new(core),
-                // Say why before quitting, instead of vanishing (a refused keychain on macOS).
-                #[cfg(desktop)]
+                // Say why before quitting, instead of vanishing (a refused keychain on
+                // macOS, a Keystore that fails on Android).
                 Err(err) => {
                     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                     log::error!("could not start: {err}");
+                    #[cfg(desktop)]
                     tray::in_dock(app.handle(), true);
-                    // Never shown; a blank page stops it calling commands too.
+                    // Never shown on a computer; a blank page stops it calling commands too.
                     if let Some(window) = app.get_webview_window("main")
                         && let Ok(blank) = "about:blank".parse()
                     {
                         let _ = window.navigate(blank);
                     }
                     let handle = app.handle().clone();
-                    // Without "platform failed:" before words written for the person.
-                    let message = match err {
-                        CoreError::Platform { reason } => reason,
-                        err => err.to_string(),
+                    #[cfg(not(target_os = "android"))]
+                    let quit = {
+                        let handle = handle.clone();
+                        move || handle.exit(1)
                     };
-                    app.dialog()
-                        .message(message)
-                        .title("Waft couldn't start")
-                        .kind(MessageDialogKind::Error)
-                        .show(move |_| handle.exit(1));
+                    #[cfg(target_os = "android")]
+                    let quit = android::quit;
+                    // Without "platform failed:" before words written for the person.
+                    let say = move |err| {
+                        let message = match err {
+                            CoreError::Platform { reason } => reason,
+                            err => err.to_string(),
+                        };
+                        handle
+                            .dialog()
+                            .message(message)
+                            .title("Waft couldn't start")
+                            .kind(MessageDialogKind::Error)
+                    };
+                    #[cfg(target_os = "android")]
+                    if platform.key_is_gone() {
+                        let buttons = tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                            "Start as a new device".into(),
+                            "Close".into(),
+                        );
+                        say(err).buttons(buttons).show(move |new_device| {
+                            if new_device && let Err(err) = platform.start_over() {
+                                say(err).show(move |_| quit());
+                            } else {
+                                quit();
+                            }
+                        });
+                        return Ok(());
+                    }
+                    say(err).show(move |_| quit());
                     return Ok(());
                 }
-                #[cfg(mobile)]
-                Err(err) => return Err(err.into()),
             };
             platform.set_presence(core.wants_presence());
             #[cfg(target_os = "macos")]
@@ -1022,6 +1046,8 @@ pub fn run() {
         if let tauri::RunEvent::ExitRequested {
             code: None, api, ..
         } = &event
+            // Without a core there is nothing to keep, and the next open tries again.
+            && _app.try_state::<Arc<Core>>().is_some()
         {
             api.prevent_exit();
         }

@@ -17,6 +17,8 @@ enum Rules {
     MacOs,
     /// The Secret Service may be locked or refuse writes: fall back to files.
     Linux,
+    /// The Keystore can fail for a moment, or lose its key for good.
+    Android,
     Other,
 }
 
@@ -25,6 +27,8 @@ impl Rules {
         Self::MacOs
     } else if cfg!(target_os = "linux") {
         Self::Linux
+    } else if cfg!(target_os = "android") {
+        Self::Android
     } else {
         Self::Other
     };
@@ -37,14 +41,52 @@ pub struct SecretStore {
     legacy_dir: PathBuf,
     keychain: Option<Arc<CredentialStore>>,
     rules: Rules,
+    /// Why Android's Keystore didn't open, if it didn't.
+    broken: Option<BrokenKeystore>,
+}
+
+/// A Keystore that didn't open. Its file can still say which secrets it holds, so
+/// a failure isn't taken for a first run (#906).
+struct BrokenKeystore {
+    why: String,
+    /// Its key or its file is gone for good, and with it this device's key.
+    gone: bool,
+    holds: fn(&str) -> bool,
+}
+
+impl BrokenKeystore {
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    fn new(err: &KeyringError, holds: fn(&str) -> bool) -> Self {
+        Self {
+            why: err.to_string(),
+            // The file is there without its key, or the key without its file, so this
+            // is no first run. A call that failed is another error.
+            gone: matches!(err, KeyringError::BadStoreFormat(_)),
+            holds,
+        }
+    }
 }
 
 impl SecretStore {
     /// `separate` keeps secrets in `data_dir` instead of the keychain, so a
     /// second dev instance (`WAFT_DATA_DIR`) gets its own device key.
     pub fn new(data_dir: &Path, separate: bool) -> Self {
-        let keychain = if separate { None } else { os_keychain() };
-        Self::with(data_dir, keychain, Rules::HOST)
+        let opened = if separate {
+            Ok(None)
+        } else {
+            os_keychain().map(Some)
+        };
+        #[cfg(target_os = "android")]
+        let broken = opened
+            .as_ref()
+            .err()
+            .map(|err| BrokenKeystore::new(err, keystore_holds));
+        #[cfg(not(target_os = "android"))]
+        let broken = None;
+        Self {
+            broken,
+            ..Self::with(data_dir, opened.unwrap_or_default(), Rules::HOST)
+        }
     }
 
     fn with(data_dir: &Path, keychain: Option<Arc<CredentialStore>>, rules: Rules) -> Self {
@@ -52,6 +94,7 @@ impl SecretStore {
             legacy_dir: data_dir.join("secrets"),
             keychain,
             rules,
+            broken: None,
         }
     }
 
@@ -59,6 +102,15 @@ impl SecretStore {
         let Some(keychain) = &self.keychain else {
             if self.in_keyring(name) {
                 return Err(self.keyring_error("no keyring answered"));
+            }
+            if let Some(broken) = &self.broken
+                && if broken.gone {
+                    !self.has_files()
+                } else {
+                    (broken.holds)(name)
+                }
+            {
+                return Err(keystore_error(&broken.why, broken.gone));
             }
             return self.read_legacy(name);
         };
@@ -117,6 +169,7 @@ impl SecretStore {
                     );
                     Ok(Some(secret))
                 }
+                _ if self.rules == Rules::Android => Err(keystore_error(err, false)),
                 _ => Err(platform_error(err)),
             },
         }
@@ -134,6 +187,13 @@ impl SecretStore {
             Entry::new_in_store(keychain, KEYCHAIN_SERVICE, name).map_err(platform_error)?;
         match entry.set_secret(secret) {
             Ok(()) => {
+                // The crate doesn't say when the file couldn't be written (a full disk).
+                #[cfg(target_os = "android")]
+                if !crate::android::ask("preferencesSaved", &[&keystore_config().filename])? {
+                    return Err(platform_error(
+                        "Waft couldn't save this device's key. Free some storage on your phone, then open Waft again.",
+                    ));
+                }
                 self.mark_in_keyring(name);
                 Ok(())
             }
@@ -174,6 +234,35 @@ impl SecretStore {
             "Waft can't get this device's key from your keyring ({why}). It makes no new key, because your contacts would then see a different device.\n\nStart or unlock your keyring (for example GNOME Keyring, KWallet or KeePassXC), then open Waft again.\n\nIf the key is gone for good, delete the files ending in .in-keyring in {} and open Waft again. This is then a new device, and you pair your contacts again.",
             self.legacy_dir.display()
         ))
+    }
+
+    /// Whether the Keystore lost this device's key for good, so that only
+    /// [`Self::start_over`] gets Waft going again.
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub fn key_is_gone(&self) -> bool {
+        self.broken.as_ref().is_some_and(|broken| broken.gone) && !self.has_files()
+    }
+
+    /// Forgets the secrets the Keystore can't read any more: the next start makes a
+    /// new device key.
+    #[cfg(target_os = "android")]
+    pub fn start_over(&self) -> waft_core::Result<()> {
+        // Not the crate's `Store::delete`: it leaves a key whose file is lost.
+        match crate::android::ask("forgetKeystore", &[&keystore_config().filename]) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(keystore_error("its file stays", false)),
+            Err(err) => Err(keystore_error(err, false)),
+        }
+    }
+
+    /// Whether any secret lives in a file. With a Keystore key that is gone, an
+    /// earlier Waft made a new device there.
+    fn has_files(&self) -> bool {
+        std::fs::read_dir(&self.legacy_dir).is_ok_and(|files| {
+            files
+                .flatten()
+                .any(|file| file.path().extension().is_some_and(|ext| ext == "key"))
+        })
     }
 
     fn legacy_path(&self, name: &str) -> PathBuf {
@@ -227,9 +316,41 @@ impl SecretStore {
     }
 }
 
-/// The OS keychain, or None when the OS has none (a Linux desktop without a
+/// What a phone shows when Waft can't read its key.
+fn keystore_error(why: impl std::fmt::Display, gone: bool) -> CoreError {
+    platform_error(if gone {
+        format!(
+            "Android has lost this device's key ({why}), so Waft can't go on as the same device.\n\nYou can start as a new device. Your History and settings stay, but your contacts see a new device, so you pair with them again. Waft then closes: open it again."
+        )
+    } else {
+        format!(
+            "Android didn't let Waft read this device's key ({why}). Waft makes no new key, because your contacts would then see a different device.\n\nRestart your phone, then open Waft again.\n\nIf this keeps happening, clear Waft's storage in Android's settings. That deletes its contacts, History and settings, and Waft starts as a new device."
+        )
+    })
+}
+
+/// What `Store::new` opens in [`os_keychain`].
+#[cfg(target_os = "android")]
+fn keystore_config() -> android_native_keyring_store::by_store::store::StoreConfig {
+    Default::default()
+}
+
+/// Whether the Keystore's file holds the secret `name`: asked without the Keystore,
+/// which only decrypts it.
+#[cfg(target_os = "android")]
+fn keystore_holds(name: &str) -> bool {
+    let config = keystore_config();
+    let id = format!("{name}{}{KEYCHAIN_SERVICE}", config.divider);
+    crate::android::ask("preferenceExists", &[&config.filename, &id]).unwrap_or_else(|err| {
+        log::error!("couldn't ask what the Keystore holds: {err}");
+        // Better no start than a second identity.
+        true
+    })
+}
+
+/// The OS keychain. It fails when the OS has none (a Linux desktop without a
 /// Secret Service).
-fn os_keychain() -> Option<Arc<CredentialStore>> {
+fn os_keychain() -> keyring_core::Result<Arc<CredentialStore>> {
     #[cfg(windows)]
     let store = windows_native_keyring_store::Store::new();
     #[cfg(target_os = "macos")]
@@ -246,11 +367,11 @@ fn os_keychain() -> Option<Arc<CredentialStore>> {
     match store {
         Ok(store) => {
             log::info!("secrets are in the OS keychain");
-            Some(store)
+            Ok(store)
         }
         Err(err) => {
             eprintln!("waft: no OS keychain ({err}); keeping secrets in the app data folder");
-            None
+            Err(err)
         }
     }
 }
@@ -442,6 +563,69 @@ mod tests {
         store.store("device", b"kc").unwrap();
         store.load("device").unwrap();
         assert!(!f.dir.path().join("secrets").exists());
+    }
+
+    /// A phone whose Keystore holds "device" and doesn't open, because of `err`.
+    fn broken_keystore(dir: &TempDir, err: KeyringError) -> SecretStore {
+        SecretStore {
+            broken: Some(BrokenKeystore::new(&err, |name| name == "device")),
+            ..SecretStore::with(dir.path(), None, Rules::Android)
+        }
+    }
+
+    fn key_missing() -> KeyringError {
+        KeyringError::BadStoreFormat("Keystore key is missing".into())
+    }
+
+    #[test]
+    fn a_keystore_that_fails_for_a_moment_makes_no_new_key() {
+        let f = Fixture::new();
+        let store = broken_keystore(&f.dir, KeyringError::PlatformFailure("busy".into()));
+        let err = store.load("device").unwrap_err().to_string();
+        assert!(err.contains("Restart your phone"), "{err}");
+        assert!(!store.key_is_gone());
+        // A second key, made by a version that didn't notice (#906).
+        f.write_file(b"other");
+        assert!(store.load("device").is_err());
+        // It opens, and then fails to decrypt.
+        f.entry().set_secret(b"kc").unwrap();
+        f.fail_next(locked());
+        let err = f.store(Rules::Android).load("device").unwrap_err();
+        assert!(err.to_string().contains("Restart your phone"), "{err}");
+        // It is back.
+        let key = f.store(Rules::Android).load("device").unwrap();
+        assert_eq!(key, Some(b"kc".to_vec()));
+    }
+
+    #[test]
+    fn a_keystore_that_lost_its_key_asks_before_a_new_device() {
+        let dir = TempDir::new();
+        let store = broken_keystore(&dir, key_missing());
+        // "lost": the file went instead, so it can't say what it held.
+        for name in ["device", "lost"] {
+            let err = store.load(name).unwrap_err().to_string();
+            assert!(err.contains("start as a new device"), "{err}");
+        }
+        assert!(store.key_is_gone());
+    }
+
+    /// An earlier Waft made a new key in a file by itself. That is the device now.
+    #[test]
+    fn a_new_device_made_after_the_keystore_lost_its_key_goes_on() {
+        let f = Fixture::new();
+        f.write_file(b"new");
+        let store = broken_keystore(&f.dir, key_missing());
+        assert_eq!(store.load("device").unwrap(), Some(b"new".to_vec()));
+        assert!(!store.key_is_gone());
+    }
+
+    #[test]
+    fn a_first_run_without_a_keystore_keeps_its_key_in_a_file() {
+        let dir = TempDir::new();
+        let store = broken_keystore(&dir, locked());
+        assert_eq!(store.load("first").unwrap(), None);
+        store.store("first", b"key").unwrap();
+        assert_eq!(store.load("first").unwrap(), Some(b"key".to_vec()));
     }
 
     #[test]

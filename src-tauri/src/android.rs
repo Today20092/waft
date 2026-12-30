@@ -57,6 +57,38 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeAttach(
     }
 }
 
+/// Calls a `WaftPlugin` function that takes strings and says yes or no. It answers at
+/// once, also while the app is being set up.
+pub fn ask(function: &str, args: &[&str]) -> waft_core::Result<bool> {
+    let (vm, plugin) = PLUGIN
+        .get()
+        .ok_or_else(|| crate::shell_error("the Android plugin is not loaded"))?;
+    let mut env = vm.attach_current_thread().map_err(crate::shell_error)?;
+    let mut call = || {
+        let args = args
+            .iter()
+            .map(|arg| env.new_string(arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        let signature = format!("({})Z", "Ljava/lang/String;".repeat(args.len()));
+        let args: Vec<_> = args.iter().map(Into::into).collect();
+        env.call_method(plugin, function, signature, &args)?.z()
+    };
+    let answer = call();
+    if answer.is_err() {
+        let _ = env.exception_clear();
+    }
+    answer.map_err(crate::shell_error)
+}
+
+/// Closes Waft's window and ends its process. Tauri's exit aborts while a page is
+/// open, which Android shows as a crash.
+pub fn quit() {
+    crate::crash::clean_exit();
+    if let Err(err) = ask("quit", &[]) {
+        log::error!("could not quit: {err}");
+    }
+}
+
 /// Called by `WaftPlugin` with a command's answer, or why it failed.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeReply(

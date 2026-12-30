@@ -53,6 +53,18 @@ impl AppPlatform {
         })
     }
 
+    /// See [`SecretStore::key_is_gone`].
+    #[cfg(target_os = "android")]
+    pub fn key_is_gone(&self) -> bool {
+        self.secrets.key_is_gone()
+    }
+
+    /// See [`SecretStore::start_over`].
+    #[cfg(target_os = "android")]
+    pub fn start_over(&self) -> waft_core::Result<()> {
+        self.secrets.start_over()
+    }
+
     /// A push wake arrived: stay reachable for the wake lock’s lifetime. False when
     /// Android refused the background service. `WakeService` holds a wake lock
     /// for the same window, so this sleep isn't frozen by Doze.
