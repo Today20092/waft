@@ -12,6 +12,10 @@ export default defineConfig({
 	resolve: {
 		alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
 	},
+	// Waft Dev (docs/android.md). A constant, so every other build drops its Developer section.
+	define: {
+		__WAFT_DEV__: JSON.stringify(!!process.env.WAFT_DEV),
+	},
 	clearScreen: false,
 	server: {
 		port: 1420,

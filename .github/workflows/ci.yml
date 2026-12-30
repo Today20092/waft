@@ -331,10 +331,14 @@ jobs:
     if: needs.changes.outputs.ios == 'true' && (github.event_name == 'push' || needs.changes.outputs.ios_only == 'true')
     uses: ./.github/workflows/ios.yml
 
+  # Its debug build is Waft Dev (docs/android.md), so it runs for every change to the app, the UI included.
   android:
     needs: changes
-    if: needs.changes.outputs.android == 'true'
+    if: needs.changes.outputs.android == 'true' || needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      waft_dev_url: ${{ steps.waft_dev.outputs.artifact-url }}
+      waft_dev_version: ${{ steps.waft_dev_build.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -365,11 +369,28 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/*.properties', 'pnpm-lock.yaml', 'Cargo.lock') }}
           restore-keys: gradle-
-      - run: bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target aarch64
+      # The run number makes a later build the newer one, so it can update an earlier one from a test feed.
+      - name: Waft Dev
+        id: waft_dev_build
+        env:
+          WAFT_DEV: 1
+        run: |
+          version="$(node -p 'require("./package.json").version')-dev.$GITHUB_RUN_NUMBER"
+          npm pkg set version="$version"
+          bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target aarch64
+          git checkout package.json
+          mkdir waft-dev
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk waft-dev/waft-dev.apk
+          sha256=$(sha256sum waft-dev/waft-dev.apk | cut -d' ' -f1)
+          echo "{\"version\":\"$version\",\"android\":{\"url\":\"waft-dev.apk\",\"sha256\":\"$sha256\"}}" > waft-dev/latest.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          bash scripts/check-waft-dev.sh dev waft-dev/waft-dev.apk
       # Minified (R8) and unsigned, as a release builds it, so a stripped class fails here, not on release day.
       - name: Release build (R8)
         if: github.event_name == 'push' || needs.changes.outputs.android_jvm == 'true'
-        run: bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
+        run: |
+          bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
+          bash scripts/check-waft-dev.sh release src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
       - if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -381,10 +402,38 @@ jobs:
         with:
           group: android
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: waft_dev
         with:
-          name: waft-android-arm64-debug
-          path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          name: waft-dev
+          path: waft-dev
           if-no-files-found: error
+
+  # One comment on the PR, edited on each push, that links the newest Waft Dev. Apart from the
+  # build, so the job that runs the PR's code can't write to the PR.
+  waft-dev-link:
+    needs: android
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        # A PR from a fork or Dependabot gets a read-only token; the run still has the file.
+        continue-on-error: true
+        env:
+          URL: ${{ needs.android.outputs.waft_dev_url }}
+          VERSION: ${{ needs.android.outputs.waft_dev_version }}
+        with:
+          script: |
+            const mark = '<!-- waft-dev -->'
+            const { URL, VERSION } = process.env
+            const sha = context.payload.pull_request.head.sha.slice(0, 8)
+            const body = `${mark}\n**Try this on an Android phone:** [download Waft Dev ${VERSION}](${URL}) (a zip, from ${sha}). It installs beside Waft and has its own data. [How to install and update it](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/docs/android.md#waft-dev-beside-the-real-waft)`
+            const on = { ...context.repo, issue_number: context.issue.number }
+            const comments = await github.paginate(github.rest.issues.listComments, { ...on, per_page: 100 })
+            const old = comments.find((c) => c.user.type === 'Bot' && c.body.startsWith(mark))
+            if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body })
+            else await github.rest.issues.createComment({ ...on, body })
 
   # Installs the app on an emulator and checks that it starts and stays up.
   android-smoke:
@@ -461,6 +510,7 @@ jobs:
         licences,
         package,
         android,
+        waft-dev-link,
         android-smoke,
         ios,
       ]

@@ -52,6 +52,16 @@ android {
         buildConfigField("boolean", "WAFT_DEV", "false")
     }
     signingConfigs {
+        // Android updates an app only from an APK with the same key, and each CI runner makes its own
+        // debug key. So Waft Dev has one in the repo; it is public and signs nothing else.
+        if (waftDev) {
+            getByName("debug") {
+                storeFile = file("waft-dev.p12")
+                storePassword = "android"
+                keyAlias = "waft-dev"
+                keyPassword = "android"
+            }
+        }
         signingValue("WAFT_KEYSTORE_PATH")?.let { path ->
             create("release") {
                 storeFile = rootProject.file(path)

@@ -82,6 +82,9 @@ export const browserShell = {
 	// The page is always the latest version.
 	checkForUpdate: async () => null,
 	installUpdate: () => unavailable('updating'),
+	// Waft Dev, an Android app, is the only one with a test feed.
+	testFeed: async () => null,
+	setTestFeed: () => unavailable('a test feed'),
 	// A tab can't open itself when the computer starts.
 	openAtLogin: async () => false,
 	setOpenAtLogin: () => unavailable('opening at login'),

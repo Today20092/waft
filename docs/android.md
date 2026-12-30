@@ -30,18 +30,44 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 
 ## Waft Dev beside the real Waft
 
-`WAFT_DEV=1` turns the debug build into **Waft Dev**: package `app.usewaft.android.dev`, named "Waft Dev", installed beside the owner's Waft with its own data, device key and pairings. Use it for phone tests that must not touch the real install (#640). Every step of `scripts/android-debug.sh` takes it:
+**Waft Dev** is a debug build that installs beside the owner's Waft: package `app.usewaft.android.dev`, named "Waft Dev", with its own data, device key and pairings. Use it for phone tests that must not touch the real install.
+
+**Get it.** CI builds one for phones (arm64) on `main` and on every PR that changes the app. A PR has a comment that links the newest; for `main`, or by hand:
+
+```sh
+gh run download <run id> -n waft-dev -D waft-dev    # waft-dev.apk and its latest.json
+adb install -r waft-dev/waft-dev.apk
+```
+
+A PR that changes only docs or `services/api` has none: use `main`'s. CI keeps the file for 90 days.
+
+**Build it yourself** with `WAFT_DEV=1`, which every step of `scripts/android-debug.sh` takes:
 
 ```sh
 WAFT_DEV=1 scripts/android-debug.sh build
 WAFT_DEV=1 WAFT_DEVICE=<serial> scripts/android-debug.sh install   # then run, logs, pull
 ```
 
-- Debug only: Gradle refuses a release task with `WAFT_DEV=1`, so the AAB and release APK never change.
+Rebuild without `WAFT_DEV` before installing an ordinary debug build: both write the same APK path, and Cargo rebuilds the shell when the variable changes.
+
+**Read it.** `WAFT_DEV=1 scripts/android-debug.sh logs` streams its log and `pull` copies its log file. Its WebView opens in DevTools ([Device gotchas](#device-gotchas)).
+
+**Test an update.** Waft Dev checks only the feed pasted in Settings → Developer, a section no other build has. A CI build's version is `<version>-dev.<run number>`, so a later run updates an earlier one:
+
+1. Install the `waft-dev` of an older run.
+2. Download a newer run's `waft-dev` and serve its folder: `python -m http.server 8000 -d waft-dev`. The phone must reach this computer (same Wi-Fi, or Tailscale).
+3. In Waft Dev, paste `http://<computer's address>:8000/latest.json` in Settings → Developer and tap Save. An unreadable feed says why there.
+4. Settings → About offers the newer version. Tap **Update** and answer Android.
+
+Any feed shaped like the release's works; `url` may be relative to it. An empty field turns updates off. A feed that names the real Waft's APK fails: Waft Dev may only replace itself.
+
+**What differs from Waft:**
+
+- Debug only: Gradle refuses a release task with `WAFT_DEV=1`. `scripts/check-waft-dev.sh` checks the package, name and Developer section of both built APKs in CI.
+- Its own signing key, `app/waft-dev.p12`, in the repo so that any build can update any other. The key is public: it proves nothing about who built an APK. A Waft Dev from before this key has to be uninstalled first (`adb uninstall app.usewaft.android.dev`), which deletes its data.
 - No push: `google-services.json` registers only the real package, so Waft Dev builds without Firebase and never offers Wake by push; its presence service runs whenever it has Contacts or is discoverable.
-- No production links: it drops the `https://usewaft.app` App Links, never asks the release feed for an update (an update would replace the real Waft) and never sends the daily count.
-- Rebuild without `WAFT_DEV` before installing an ordinary debug build: both write the same APK path, and Cargo rebuilds the shell when the variable changes.
-- Still shared with Waft: the launcher icon, the `waft://` scheme (Android may ask which app opens a link) and the received-files folder in Downloads. Feedback and crash reports still go to api.usewaft.app when sent. A test update feed, a Developer section and CI builds are #539.
+- No production links or counts: it drops the `https://usewaft.app` App Links (`assetlinks.json` names only the real app), never asks the release feed and never sends the daily count.
+- Still shared with Waft: the launcher icon, the `waft://` scheme (Android may ask which app opens a link) and the received-files folder in Downloads. Feedback and crash reports still go to api.usewaft.app when sent.
 
 ## On an emulator
 
