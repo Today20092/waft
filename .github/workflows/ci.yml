@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# A new push to a PR cancels its older run; main keeps every run.
+# A new push to a PR cancels its older run. On main the running one finishes, and only the newest waits.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -32,12 +32,23 @@ jobs:
       api: ${{ steps.filter.outputs.api == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # On main a newer merge replaces the run that waits, so compare with the last commit that passed:
+      # comparing with the push before would skip the tests of every replaced run.
+      - name: Find the last commit that passed on main
+        if: github.event_name == 'push'
+        id: passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          test -n "$sha" || { echo "::error::Found no passed run on main to compare with"; exit 1; }
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
       # Two steps: predicate-quantifier applies to every filter in a step.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
-          # On a push, what the push changed (on a PR this is ignored).
-          base: ${{ github.event.before }}
+          # On a push, what changed since main last passed (on a PR this is ignored).
+          base: ${{ steps.passed.outputs.sha }}
           filters: |
             peerdrop:
               - 'crates/waft-core/src/transfer/carrier{.rs,/**}'
@@ -107,7 +118,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: ui
         with:
-          base: ${{ github.event.before }}
+          base: ${{ steps.passed.outputs.sha }}
           predicate-quantifier: every
           filters: |
             ui:
