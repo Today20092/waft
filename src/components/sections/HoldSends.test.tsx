@@ -17,12 +17,7 @@ vi.stubGlobal('localStorage', {
 	setItem: (key: string, value: string) => stored.set(key, value),
 })
 /** What the core saved: it outlives a launch, also when `localStorage` doesn't (#933). */
-const saved: Record<string, unknown> = {}
-const clearSaved = () => {
-	for (const key of Object.keys(saved)) delete saved[key]
-}
-const patchSettings = () =>
-	vi.fn(async (patch: object) => Object.assign(saved, patch))
+let saved: Record<string, unknown> = {}
 
 const phone = { id: 'p', name: 'Phone', kind: 'myDevice', blocked: false }
 
@@ -50,7 +45,7 @@ async function open({
 			maxLimitBytes: null,
 			folderMissing: false,
 		}),
-		patchSettings: patchSettings(),
+		patchSettings: vi.fn(async (patch: object) => Object.assign(saved, patch)),
 		openAtLogin: async () => login,
 		setOpenAtLogin: vi.fn(async (on: boolean) => on),
 	}
@@ -75,7 +70,7 @@ describe('Hold sends on People', () => {
 	afterEach(() => {
 		cleanup()
 		stored.clear()
-		clearSaved()
+		saved = {}
 	})
 
 	it('offers once when a device is linked; yes turns it on for my devices', async () => {
@@ -101,6 +96,9 @@ describe('Hold sends on People', () => {
 		expect(client.patchSettings.mock.calls).toEqual([[{ askedToHold: true }]])
 		expect(offer()).toBeNull()
 		expect(manage()).not.toBeNull()
+		cleanup()
+		await open()
+		expect(offer()).toBeNull()
 	})
 
 	it.each<[string, Parameters<typeof open>[0]]>([

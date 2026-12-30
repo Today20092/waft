@@ -17,12 +17,7 @@ vi.stubGlobal('localStorage', {
 	setItem: (key: string, value: string) => stored.set(key, value),
 })
 /** What the core saved: it outlives a launch, also when `localStorage` doesn't (#933). */
-const saved: Record<string, unknown> = {}
-const clearSaved = () => {
-	for (const key of Object.keys(saved)) delete saved[key]
-}
-const patchSettings = () =>
-	vi.fn(async (patch: object) => Object.assign(saved, patch))
+let saved: Record<string, unknown> = {}
 // jsdom has no PointerEvent; Base UI's Switch builds one on click.
 globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
 
@@ -31,7 +26,7 @@ async function launch({ login = false, deviceName = 'Desk', fails = false }) {
 		onEvent: () => () => {},
 		getSettings: async () => ({ deviceName, ...saved }),
 		myDevice: async () => ({ id: 'me', name: deviceName || 'DESKTOP-7Q' }),
-		patchSettings: patchSettings(),
+		patchSettings: vi.fn(async (patch: object) => Object.assign(saved, patch)),
 		permissions: async () => ({
 			notifications: 'ask',
 			localNetwork: null,
@@ -65,7 +60,7 @@ describe('Open at login is asked once (#569)', () => {
 	afterEach(() => {
 		cleanup()
 		stored.clear()
-		clearSaved()
+		saved = {}
 	})
 
 	it('a new install answers in setup, switched on, and never sees the card', async () => {
