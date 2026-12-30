@@ -1179,7 +1179,7 @@ impl Core {
 impl Inner {
     /// Forgets a contact on this device: its links, held sends and Drop folders.
     fn forget_here(&self, id: &ContactId) -> Result<()> {
-        self.contacts.forget(id, || self.unpair(id))?;
+        self.contacts.forget(id, |_| self.unpair(id))?;
         self.forgotten(id)
     }
 
