@@ -6,6 +6,9 @@
 //
 // Needs a debug build. WAFT_DEVICE=<adb serial> picks the emulator (default emulator-5554), so an
 // attached phone is left alone. WAFT_DEV=1 drives Waft Dev; use it on Android 17 (#912).
+//
+// A step that leads up to a Back press can get lost on a slow emulator, or Android can end the
+// process: that round then starts again, up to three times. What Back did is final.
 
 import { execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -37,16 +40,24 @@ const pid = () => adb('shell', `pidof ${PKG} || true`)
 let evaluate
 async function open() {
 	adb('shell', `am start -W -n ${PKG}/app.usewaft.android.MainActivity`)
-	adb(
-		'forward',
-		`tcp:${PORT}`,
-		`localabstract:webview_devtools_remote_${pid()}`
-	)
-	evaluate = async (expression) => {
-		const pages = await fetch(`http://127.0.0.1:${PORT}/json`).then(
-			(r) => r.json(),
-			() => []
+	// The port belongs to one process, and Android can end that one and start another.
+	const connect = () =>
+		adb(
+			'forward',
+			`tcp:${PORT}`,
+			`localabstract:webview_devtools_remote_${pid()}`
 		)
+	connect()
+	evaluate = async (expression) => {
+		const pages = await fetch(`http://127.0.0.1:${PORT}/json`, {
+			// A process that is ending can take the call and never answer.
+			signal: AbortSignal.timeout(2000),
+		})
+			.then((r) => r.json())
+			.catch(() => {
+				connect()
+				return []
+			})
 		// Newest first; a closed window's page can linger for a moment.
 		const page = pages.find((p) => p.type === 'page' && /tauri/.test(p.url))
 		if (!page) return
@@ -97,7 +108,8 @@ const TRAILS = [
 	[[button('^Text$'), '/ + sheet']],
 	[
 		[link('/contacts'), '/contacts'],
-		[button('^Add a contact$'), '/contacts + sheet'],
+		// Not "Add a contact": Send has that too, and still shows when the address changes.
+		[button('^Add my device$'), '/contacts + sheet'],
 	],
 	[
 		[button('^Settings$'), '/settings'],
@@ -131,7 +143,9 @@ const windowGone = () => until(() => !HIST.test(activities()), 15)
 
 /** Follows each trail in, then goes Back along it, and at last out of Waft. */
 async function checkBack(when) {
+	const started = pid()
 	for (const trail of TRAILS) {
+		if (pid() !== started) throw new Error('Android ended the process')
 		if (!inFront()) await open()
 		const been = ['/']
 		for (const [control, shows] of trail) {
@@ -139,7 +153,7 @@ async function checkBack(when) {
 			const tap = `!!${control} && (${control}.click(), true)`
 			await until(async () => (await where()) === shows || evaluate(tap), 15)
 			if (!(await until(async () => (await where()) === shows, 15)))
-				throw new Error(`${when}: no ${shows}, but ${await where()}`)
+				throw new Error(`no ${shows}, but ${await where()}`)
 			// Back closes the sheet, then shows the page under it.
 			if (/sheet$/.test(been.at(-1)))
 				been.splice(-1, 1, shows.replace(' + sheet', ''))
@@ -148,7 +162,7 @@ async function checkBack(when) {
 		while (been.length > 1) {
 			const from = been.pop()
 			adb('shell', 'input keyevent KEYCODE_BACK')
-			const back = await until(async () => (await where()) === been.at(-1))
+			const back = await until(async () => (await where()) === been.at(-1), 15)
 			const stayed = inFront()
 			check(
 				`${when}: Back from ${from} to ${been.at(-1)}`,
@@ -163,34 +177,62 @@ async function checkBack(when) {
 	check(`${when}: Back on Send leaves Waft`, await windowGone())
 }
 
+/**
+ * Waft's last crashes and ends, to say why a page was lost. Filtered on the device: the whole log can
+ * be more than execFileSync takes. One crash is a signal and ten frames, so 20 lines keep its cause.
+ */
+const lastEnds = () =>
+	adb(
+		'shell',
+		`logcat -d -b crash,events | grep -E 'Fatal|FATAL| #0[0-9] |am_(kill|crash|anr|proc_died).*(${PKG}|webview)' | tail -n 20`
+	)
+
+/** Runs `prepare` and checks Back, from a fresh start each time the page can't be driven. */
+async function round(when, prepare) {
+	for (let i = 1; i <= 3; i++) {
+		try {
+			adb('shell', `am force-stop ${PKG}`)
+			await open()
+			await closeSheets()
+			await prepare()
+			await checkBack(when)
+			return
+		} catch (error) {
+			console.log(
+				`note: ${when}, try ${i} could not be driven: ${error.message}`
+			)
+		}
+	}
+	check(when, false, `could not be driven\n${lastEnds()}`)
+}
+
+async function reopenAfterBack() {
+	const before = pid()
+	adb('shell', 'input keyevent KEYCODE_BACK')
+	if (!(await windowGone())) throw new Error('the window did not close')
+	await open()
+	// Else this is a cold start too, and proves nothing.
+	if (pid() !== before) throw new Error('the process ended with its window')
+}
+
 /** As a person does: Home, then swipe Waft's card away. */
-function swipeAway() {
+async function reopenAfterRecents() {
+	const before = pid()
 	adb('shell', 'input keyevent KEYCODE_HOME')
 	const [, task] = activities().match(HIST)
 	adb('shell', `am stack remove ${task}`)
+	if (!(await windowGone())) throw new Error('the window did not close')
+	// With Wake by push no service holds the process, so Android may end it here (docs/android.md),
+	// up to seconds later: then it would take the reopened window with it.
+	if (await until(() => pid() !== before))
+		console.log('note: Android ended the process, so this is a cold start')
+	await open()
 }
 
 try {
-	adb('shell', `am force-stop ${PKG}`)
-	await open()
-	await closeSheets()
-	const first = pid()
-	await checkBack('cold start')
-	await open()
-	// Else the next round is a cold start too, and proves nothing.
-	check('the process outlived its window', pid() === first, 'a cold start')
-	await checkBack('reopened after Back')
-	await open()
-	swipeAway()
-	check('a swipe in Recents closes the window', await windowGone())
-	await open()
-	// With Wake by push no service holds the process, so Android may end it here (docs/android.md).
-	if (pid() !== first)
-		console.log('note: Android ended the process, so this is a cold start')
-	await checkBack('reopened after Recents')
-} catch (error) {
-	failed++
-	console.log('FAIL', error.message)
+	await round('cold start', () => {})
+	await round('reopened after Back', reopenAfterBack)
+	await round('reopened after Recents', reopenAfterRecents)
 } finally {
 	try {
 		adb('forward', '--remove', `tcp:${PORT}`)
