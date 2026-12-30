@@ -853,8 +853,11 @@ export type HeldCopy = {
 	holderName: string,
 };
 
-/**  Whose send it is: one of the user's own devices, or a contact's. */
-export type HeldFor = "myDevices" | "contacts";
+/**
+ *  Whose send it is: one of the user's own devices, a contact's, or, in
+ *  volunteer mode, a stranger's (#298).
+ */
+export type HeldFor = "myDevices" | "contacts" | "strangers";
 
 /**  One send this device holds. It never knows file names or contents. */
 export type HeldSend = HeldSend_Serialize | HeldSend_Deserialize;

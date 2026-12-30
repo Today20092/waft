@@ -53,7 +53,6 @@ pub(crate) struct Sealed {
 
 impl Sealed {
     /// About how many bytes it takes to keep.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn len(&self) -> u64 {
         let slots: usize = self.slots.iter().map(Vec::len).sum();
         (32 + self.eph.len() + slots + self.body.len()) as u64
