@@ -939,8 +939,13 @@ pub fn run() {
                         let _ = window.navigate(blank);
                     }
                     let handle = app.handle().clone();
+                    // Without "platform failed:" before words written for the person.
+                    let message = match err {
+                        CoreError::Platform { reason } => reason,
+                        err => err.to_string(),
+                    };
                     app.dialog()
-                        .message(err.to_string())
+                        .message(message)
                         .title("Waft couldn't start")
                         .kind(MessageDialogKind::Error)
                         .show(move |_| handle.exit(1));
