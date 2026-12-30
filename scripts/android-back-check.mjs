@@ -117,6 +117,10 @@ const TRAILS = [
 
 /** A first launch asks questions, one sheet after another. Back closes each. */
 async function closeSheets() {
+	// Setup can show later than the wait below on a slow emulator, over another screen. Its key: src/lib/answered.ts.
+	await until(() =>
+		evaluate(`localStorage.setItem('waft.setupDismissed', '1'), true`)
+	)
 	const sheet = async () => (await where())?.endsWith('sheet')
 	for (let i = 0; i < 4 && (await until(sheet, 4)); i++) {
 		adb('shell', 'input keyevent KEYCODE_BACK')
