@@ -12,9 +12,6 @@ services:
     security_opt: ["no-new-privileges:true"]
     volumes:
       - data:/data
-    # Every setting has a variable. They beat the config file in the volume.
-    # environment:
-    #   WAFT_HOLDER_DEVICE_NAME: Home server
-    #   WAFT_HOLDER_HOLD_LIMIT_GB: "50"
+    # Your settings go in compose.override.yaml, which Git ignores.
 volumes:
   data:

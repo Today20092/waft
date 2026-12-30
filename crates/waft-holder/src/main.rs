@@ -195,6 +195,10 @@ async fn cli(json: bool) -> Result<(), Problem> {
                     .collect();
                 println!("{}", json!({ "contacts": people }));
             } else {
+                let mut people = people.peekable();
+                if people.peek().is_none() {
+                    eprintln!("No friends yet. Your own devices are not listed here.");
+                }
                 people.for_each(|(id, name)| println!("{id}\t{name:?}"));
             }
             Ok(())
@@ -264,7 +268,7 @@ fn told(answer: Option<Answer>, health: bool, json: bool) -> Result<String, Prob
                 "Held sends:    {}\nSpace used:    {} of {} MB\nDisk free:     {free}\n\
                  Contacts:      {} of my devices, {} people\nLast delivery: {last}{missing}",
                 status.held_sends,
-                mb(status.used_bytes),
+                status.used_bytes.div_ceil(1_000_000), // so a small send doesn't read as 0
                 mb(status.limit_bytes),
                 status.contacts.my_devices,
                 status.contacts.people,

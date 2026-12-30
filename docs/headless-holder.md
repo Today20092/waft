@@ -65,7 +65,7 @@ docker compose exec waft-holder waft-holder status
 | `waft-holder status --json`                      | The same for a program. Sizes are in bytes, times in milliseconds since 1970     |
 | `waft-holder health`                             | Ends with 0 if the holder works, 1 if not. Docker runs it every 30 seconds       |
 | `waft-holder prune`                              | Deletes expired sends and leftover data now. The holder also does this by itself |
-| `waft-holder prune --all`                        | Deletes nothing. Says what `--force` would delete                                |
+| `waft-holder prune --all`                        | Deletes nothing. Says what `--force` would delete, and ends with 1               |
 | `waft-holder prune --all --force`                | Deletes every held send, for good. Each sender hears that the holder removed it  |
 
 `status`, `health` and `prune` ask the running holder, so they are safe while it works. With `--json`, an error is one line on stderr with a `reason` and the `next` command.
@@ -74,13 +74,15 @@ docker compose exec waft-holder waft-holder status
 
 ## Change the settings
 
-`init` wrote every setting, with its default, to `waft-holder.toml` in the volume. Each one also has an environment variable, which beats the file. In Docker the variables are easier. Put them in `compose.yaml`:
+`init` wrote every setting, with its default, to `waft-holder.toml` in the volume. Each one also has an environment variable, which beats the file. In Docker the variables are easier. Put them in a new file, `compose.override.yaml`, next to `compose.yaml`. Compose reads it by itself, and Git leaves it alone when you upgrade:
 
 ```yaml
-environment:
-  WAFT_HOLDER_DEVICE_NAME: Home server
-  WAFT_HOLDER_HOLD_LIMIT_GB: "50"
-  WAFT_HOLDER_HOLD_KEEP_DAYS: "14"
+services:
+  waft-holder:
+    environment:
+      WAFT_HOLDER_DEVICE_NAME: Home server
+      WAFT_HOLDER_HOLD_LIMIT_GB: "50"
+      WAFT_HOLDER_HOLD_KEEP_DAYS: "14"
 ```
 
 Then run `docker compose up -d --wait` again. To see all the settings:
@@ -93,9 +95,11 @@ Leave `WAFT_HOLDER_DATA_DIR` as it is: the volume is at `/data`.
 
 To hold for friends too, read [Invite friends](../crates/waft-holder/README.md).
 
-`init`, `invite` and `contacts` need the holder to be stopped. Run them with `docker compose stop` first, then `docker compose run --rm waft-holder contacts`, then `docker compose up -d --wait`.
+`init`, `invite` and `contacts` need the holder to be stopped. Run them with `docker compose stop` first, then `docker compose run --rm waft-holder contacts`, then `docker compose up -d --wait`. `contacts` lists friends only, not your own devices.
 
 ## Upgrade
+
+[Make a backup](#back-up-and-restore) first: an older version may not read what a newer one wrote.
 
 ```sh
 git pull
@@ -103,25 +107,34 @@ docker compose build
 docker compose up -d --wait
 ```
 
-Held sends, contacts and settings stay in the volume. Make a backup first: an older version may not read what a newer one wrote.
+Held sends, contacts and settings stay in the volume.
+
+**Check:** `status` shows the same contacts as before.
 
 ## Back up and restore
 
-The volume holds the device key, contacts, settings and held sends. Whoever has a backup can act as your holder, so keep it private.
+The volume holds the device key, contacts, settings and held sends. Whoever has a backup can act as your holder, so keep it private. These commands save it in a folder that only you can open:
 
 ```sh
+mkdir -m 700 -p ~/waft-backup
 docker compose stop
-docker run --rm -v waft-holder_data:/data:ro -v "$PWD":/backup alpine tar czf /backup/waft-holder.tar.gz -C /data .
+docker run --rm -v waft-holder_data:/data:ro -v ~/waft-backup:/backup alpine tar czf /backup/waft-holder.tar.gz -C /data .
 docker compose up -d --wait
 ```
 
-To restore, on this machine or a new one that has the image:
+**Check:** `ls -l ~/waft-backup` shows `waft-holder.tar.gz`, and it isn't empty.
+
+To restore, on this machine or a new one that has the image and the backup in `~/waft-backup`. `down -v` deletes what the holder has now, so do the check above first:
 
 ```sh
-docker compose down
-docker run --rm -v waft-holder_data:/data -v "$PWD":/backup:ro alpine tar xzpf /backup/waft-holder.tar.gz -C /data
+docker compose down -v
+docker run --rm -v waft-holder_data:/data -v ~/waft-backup:/backup:ro alpine tar xzpf /backup/waft-holder.tar.gz -C /data
 docker compose up -d --wait
 ```
+
+Compose warns that the volume `already exists but was not created by Docker Compose`. That is expected after a restore.
+
+**Check:** `status` shows the same contacts as before.
 
 Never run two holders from one backup at the same time: they would be the same device.
 
@@ -135,14 +148,16 @@ Never run two holders from one backup at the same time: they would be the same d
    docker image rm waft-holder
    ```
 
+3. Delete your backups in `~/waft-backup`: they still hold the device key.
+
 ## If something is wrong
 
-| You see                                        | Do this                                                                                                                   |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `another waft-holder is running with /data`    | Run `docker compose stop` first                                                                                           |
-| `no running holder answers here`               | Use `docker compose exec`, not `run`. If it still fails, read `docker compose logs`                                       |
-| `Permission denied` for a file in `/data`      | The container's user is 65532. With a folder of your own in place of the volume, run `sudo chown -R 65532:65532 <folder>` |
-| Devices on the same network connect by a relay | Docker's own network hides the holder from them. On Linux, add `network_mode: host` to the service in `compose.yaml`      |
+| You see                                        | Do this                                                                                                                        |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `another waft-holder is running with /data`    | Run `docker compose stop` first                                                                                                |
+| `no running holder answers here`               | Use `docker compose exec`, not `run`. If it still fails, read `docker compose logs`                                            |
+| `Permission denied` for a file in `/data`      | The container's user is 65532. With a folder of your own in place of the volume, run `sudo chown -R 65532:65532 <folder>`      |
+| Devices on the same network connect by a relay | Docker's own network hides the holder from them. On Linux, set `network_mode: host` for the service in `compose.override.yaml` |
 
 ## How the container is locked down
 
