@@ -43,7 +43,28 @@ pub fn attach(app: AppHandle, core: Arc<Core>, platform: Arc<AppPlatform>) {
     let _ = PLATFORM.set(platform);
     let _ = CORE.set(core.clone());
     core.set_in_view(!STOPPED.load(Ordering::Relaxed));
-    core.set_backgrounded(STOPPED.load(Ordering::Relaxed));
+    tell_backgrounded();
+}
+
+/// [`pause_if_uncovered`], off the calling (main) thread.
+fn tell_backgrounded() {
+    if let Some(platform) = PLATFORM.get() {
+        tauri::async_runtime::spawn_blocking(|| pause_if_uncovered(platform));
+    }
+}
+
+/// Sends pause only while Waft is off screen and its foreground service doesn't
+/// carry them (#886): with it, Android keeps them going, and a paused send would
+/// hold the service's locks for nothing. Called when either changes. Never on
+/// the main thread: it waits for a plugin call that may need that thread.
+pub fn pause_if_uncovered(platform: &AppPlatform) {
+    // One at a time, so the last one tells the newest state.
+    static TELLING: Mutex<()> = Mutex::new(());
+    let _one = TELLING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(core) = CORE.get() {
+        let uncovered = platform.transfer_uncovered();
+        core.set_backgrounded(STOPPED.load(Ordering::SeqCst) && uncovered);
+    }
 }
 
 /// Called by `WaftPlugin` as it is made.
@@ -864,11 +885,11 @@ pub extern "system" fn Java_app_usewaft_android_MainActivity_nativeBackgrounded(
     _this: JObject,
     stopped: jni::sys::jboolean,
 ) {
-    STOPPED.store(stopped != 0, Ordering::Relaxed);
+    STOPPED.store(stopped != 0, Ordering::SeqCst);
     if let Some(core) = CORE.get() {
         core.set_in_view(stopped == 0);
-        core.set_backgrounded(stopped != 0);
     }
+    tell_backgrounded();
 }
 
 /// Called by `WaftPlugin` when the app comes on screen or leaves it.

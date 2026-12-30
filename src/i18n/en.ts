@@ -151,6 +151,7 @@ export const en = {
 	'transfer.cancelRequested': 'Cancellation requested',
 	'transfer.waitingConfirm': 'Waiting for confirmation',
 	'transfer.saving': 'Saving…',
+	'transfer.senderPaused': 'Paused, waiting for the sender',
 	'transfer.choosingNames': 'Waiting for you to choose about the names',
 	'sendScreen.connecting': 'Connecting to {name}…',
 	'sendScreen.waitingAccept': 'Waiting for them to accept',

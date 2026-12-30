@@ -233,6 +233,9 @@ impl Inner {
                     inner.sync_save(copy.got_direct()?).await;
                 }
                 inner.sync_save(guard.got_held(target)?).await;
+                if let Some(delivery) = &opened.delivery {
+                    (inner.paused_receives).settle(&sender.to_string(), delivery);
+                }
                 drop(saving);
                 received(true);
                 Ok(End::Done)
