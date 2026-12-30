@@ -20,7 +20,8 @@ import { cn } from '@/lib/utils'
 
 export type NavKey = 'send' | 'receive' | 'contacts' | 'history' | 'settings'
 
-const paths: Record<NavKey, string> = {
+/** Where each tab lives. */
+export const paths: Record<NavKey, string> = {
 	// On the web, / is the website's home page.
 	send: IS_WEB ? '/send' : '/',
 	receive: '/receive',
