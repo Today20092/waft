@@ -199,6 +199,11 @@ export function runningStage(
 			return { stage: 'asking', status: t('transfer.choosingNames') }
 		if (!transfer.items.length)
 			return { stage: 'asking', status: t('receiver.connectingToSender') }
+		const from = transfer.recipients.map(
+			(r) => transfer.states[recipientKey(r)]
+		)
+		if (from.some((state) => state?.kind === 'waiting'))
+			return { stage: 'asking', status: t('transfer.senderPaused') }
 		return allMoved(transfer)
 			? { stage: 'finishing', status: t('transfer.saving') }
 			: { stage: 'moving', status: routeStatus(transfer) }
