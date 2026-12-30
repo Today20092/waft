@@ -46,7 +46,6 @@ pub struct Permissions {
 
 /// What the system allows Waft right now.
 #[tauri::command]
-#[specta::specta]
 pub async fn permissions() -> Result<Permissions> {
     #[cfg(target_os = "android")]
     return tauri::async_runtime::spawn_blocking(crate::android::permissions)
@@ -73,7 +72,6 @@ pub async fn permissions() -> Result<Permissions> {
 /// dialog can't show any more. Returns the permissions after the dialog; after
 /// the settings page, the UI checks again when it comes back.
 #[tauri::command]
-#[specta::specta]
 pub async fn ask_permission(permission: Permission) -> Result<Permissions> {
     #[cfg(target_os = "android")]
     return tauri::async_runtime::spawn_blocking(move || {

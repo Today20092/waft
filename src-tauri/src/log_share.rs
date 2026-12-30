@@ -16,7 +16,6 @@ const SHARED: usize = 32 * 1024;
 
 /// The recent log, redacted, under a line naming this version and system.
 #[tauri::command]
-#[specta::specta]
 pub async fn recent_log(app: tauri::AppHandle) -> Result<String, CoreError> {
     let failed = |e: &dyn std::fmt::Display| CoreError::Platform {
         reason: e.to_string(),

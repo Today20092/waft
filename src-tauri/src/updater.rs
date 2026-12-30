@@ -138,7 +138,6 @@ fn install_failed(error: impl std::fmt::Display) -> CoreError {
 /// publishes one. `fresh` ("Check now") asks the feed now instead of reading
 /// the last check.
 #[tauri::command]
-#[specta::specta]
 pub async fn check_for_update(app: tauri::AppHandle, fresh: bool) -> Result<Option<UpdateInfo>> {
     #[cfg(desktop)]
     {
@@ -178,7 +177,6 @@ fn compare(current: semver::Version, latest: semver::Version) -> UpdateInfo {
 /// restarts, downloading it first if it isn't yet. After a failure, "Try
 /// again": lets the next idle moment install it, or checks again now.
 #[tauri::command]
-#[specta::specta]
 pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
     #[cfg(desktop)]
     {
