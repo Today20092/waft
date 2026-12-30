@@ -171,3 +171,19 @@ it('back before a page that opened under two sheets shows closes only the upper 
 	await settle()
 	expect(reachable()).toEqual([titled('result')])
 })
+
+it('a sheet closed by its button on a slow phone leaves the one under it open', async () => {
+	const wait = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)))
+	await wait(700) // an earlier test's back
+	render(<Two result question={false} />)
+	await waitFor(() => expect(reachable()).toEqual([titled('detail')]))
+	// The back lands after the app has stopped waiting for it.
+	const go = history.go.bind(history)
+	vi.spyOn(history, 'go').mockImplementationOnce((steps) => {
+		setTimeout(() => go(steps), 400)
+	})
+	fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' })
+	await waitFor(() => expect(screen.queryByText('detail')).toBeNull())
+	await wait(700)
+	expect(reachable()).toEqual([titled('result')])
+})

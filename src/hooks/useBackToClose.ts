@@ -27,6 +27,8 @@ function place(entry: Entry) {
 // meantime waits for it, or that move would pop the new sheet's entry and close
 // it at once (opening one sheet from another).
 let settling: Promise<void> | null = null
+// The wait ran out, so the next move to land may still be the app's.
+let late = false
 
 /** Goes back `steps` entries for the app, not the person: it closes no sheet. */
 export function goBack(steps = 1) {
@@ -38,7 +40,10 @@ export function goBack(steps = 1) {
 			resolve()
 		}
 		// Some engines drop a back that a later pushState overtakes; don't wait forever.
-		const timer = setTimeout(finish, 300)
+		const timer = setTimeout(() => {
+			late = true
+			finish()
+		}, 300)
 		window.addEventListener('popstate', finish)
 	})
 	settling = done
@@ -57,9 +62,12 @@ let shown = 'default'
 // page lands on that entry first: go on to the page itself.
 window.addEventListener('popstate', () => {
 	const depth = depthOf(history.state)
+	const own = late
+	late = false
 	if (settling || !depth) return
 	const page = pageOf(history.state)
 	if (page !== shown) return goBack(depth)
+	if (own) return
 	// Back on the front sheet's own entry: this undid a page that opened under it
 	// but was not on the screen yet. The person saw the sheet, so close it too.
 	const open = [...entries].filter((entry) => entry.page === page)
