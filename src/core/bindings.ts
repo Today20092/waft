@@ -2150,6 +2150,9 @@ export type SettingsPatch_Deserialize = {
 	wakeByPush?: boolean | null,
 	bluetoothNearby?: boolean | null,
 	appsMaySend?: boolean | null,
+	askedSetup?: boolean | null,
+	askedOpenAtLogin?: boolean | null,
+	askedToHold?: boolean | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -2184,6 +2187,9 @@ export type SettingsPatch_Serialize = {
 	wakeByPush: boolean | null,
 	bluetoothNearby: boolean | null,
 	appsMaySend: boolean | null,
+	askedSetup: boolean | null,
+	askedOpenAtLogin: boolean | null,
+	askedToHold: boolean | null,
 };
 
 export type Settings_Deserialize = {
@@ -2270,6 +2276,13 @@ export type Settings_Deserialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby?: boolean,
+	/**
+	 *  Questions Waft asks once on this device, whatever the answer. Kept here
+	 *  because a power cut can make a web view lose its own storage (#933).
+	 */
+	askedSetup?: boolean,
+	askedOpenAtLogin?: boolean,
+	askedToHold?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -2356,6 +2369,13 @@ export type Settings_Serialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby: boolean,
+	/**
+	 *  Questions Waft asks once on this device, whatever the answer. Kept here
+	 *  because a power cut can make a web view lose its own storage (#933).
+	 */
+	askedSetup: boolean,
+	askedOpenAtLogin: boolean,
+	askedToHold: boolean,
 };
 
 /**  One device in a contact's My devices, as they shared it. */

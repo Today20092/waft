@@ -63,12 +63,12 @@ pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeSta
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use peer_link::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
-#[cfg(not(target_family = "wasm"))]
-pub use platform::FileStorage;
 pub use platform::{
     BoxFuture, DeviceKind, Existing, FileSink, HeadlessInvite, ItemData, MemoryStorage, Platform,
     Storage,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use platform::{FileStorage, replace_file};
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Delivery, DeliveryCheck, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally,

@@ -16,6 +16,8 @@ vi.stubGlobal('localStorage', {
 	getItem: (key: string) => stored.get(key) ?? null,
 	setItem: (key: string, value: string) => stored.set(key, value),
 })
+/** What the core saved: it outlives a launch, also when `localStorage` doesn't (#933). */
+let saved: Record<string, unknown> = {}
 
 const phone = { id: 'p', name: 'Phone', kind: 'myDevice', blocked: false }
 
@@ -33,6 +35,7 @@ async function open({
 			holdTurnedOnBy: null,
 			holdLimitBytes: 10 * 2 ** 30,
 			...settings,
+			...saved,
 		}),
 		listContacts: async () => contacts,
 		holding: async () => ({
@@ -42,7 +45,7 @@ async function open({
 			maxLimitBytes: null,
 			folderMissing: false,
 		}),
-		patchSettings: vi.fn(async () => ({})),
+		patchSettings: vi.fn(async (patch: object) => Object.assign(saved, patch)),
 		openAtLogin: async () => login,
 		setOpenAtLogin: vi.fn(async (on: boolean) => on),
 	}
@@ -67,6 +70,7 @@ describe('Hold sends on People', () => {
 	afterEach(() => {
 		cleanup()
 		stored.clear()
+		saved = {}
 	})
 
 	it('offers once when a device is linked; yes turns it on for my devices', async () => {
@@ -89,9 +93,12 @@ describe('Hold sends on People', () => {
 	it('Not now changes nothing and leaves the row', async () => {
 		const client = await open()
 		fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
-		expect(client.patchSettings).not.toHaveBeenCalled()
+		expect(client.patchSettings.mock.calls).toEqual([[{ askedToHold: true }]])
 		expect(offer()).toBeNull()
 		expect(manage()).not.toBeNull()
+		cleanup()
+		await open()
+		expect(offer()).toBeNull()
 	})
 
 	it.each<[string, Parameters<typeof open>[0]]>([

@@ -26,7 +26,6 @@ import {
 	useMyDevice,
 } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
-import { HOLD_SENDS, markAnswered } from '@/lib/answered'
 import { deviceKind, formatFileSize, toFace } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { ConfirmSheet } from './ConfirmSheet'
@@ -164,8 +163,7 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 									on={settings.holdForMyDevices}
 									onChange={(on) => {
 										// Chosen here: the offer to turn it on has its answer.
-										markAnswered(HOLD_SENDS)
-										patch({ holdForMyDevices: on })
+										patch({ holdForMyDevices: on, askedToHold: true })
 									}}
 								/>
 								<SwitchCard
