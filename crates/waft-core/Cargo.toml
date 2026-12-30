@@ -10,10 +10,10 @@ rust-version.workspace = true
 blake3 = "1"
 bytes = "1"
 # Sealed sends (ADR 0011): chunked AEAD, X25519 from the Ed25519 device keys, HKDF.
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 curve25519-dalek = "5"
-hkdf = "0.12"
-sha2 = "0.10"
+hkdf = "0.13"
+sha2 = "0.11"
 data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
@@ -56,6 +56,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 # Magic Wormhole (ADR 0009): the mailbox over WebSocket, transit records
 # (XSalsa20-Poly1305 with HKDF keys), SPAKE2 and folder zips.
 crc32fast = "1"
+# crypto_secretbox and spake2 are at their newest stable release; they bring the older hkdf, sha2 and aead.
 crypto_secretbox = "0.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 spake2 = "0.4"

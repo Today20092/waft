@@ -1058,6 +1058,20 @@ mod tests {
         assert!(open(&key, &sealed[..10]).is_none());
     }
 
+    /// Keys as every Wormhole client derives them, from OpenSSL (Python's `cryptography`).
+    #[test]
+    fn derived_keys_match_other_clients() {
+        let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert_eq!(
+            HEXLOWER.encode(&phase_key(&key, "side", "version")),
+            "14b8e0a110940d8abe7f720e394f08601ba21d191507b928ab5763fc2173f48e"
+        );
+        assert_eq!(
+            HEXLOWER.encode(&transit_key(&key)),
+            "9329a646acaba7172c557c7971191ec6a1e287f84abe58c60dce2659c44c2925"
+        );
+    }
+
     #[test]
     fn hints_round_trip() {
         let hints = Hints {
