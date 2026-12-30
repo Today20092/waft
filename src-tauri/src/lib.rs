@@ -691,9 +691,12 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 /// Names an event in the log. What is inside it stays out: file names, and
 /// links that carry a token.
 fn log_event(event: &waft_core::CoreEvent) {
-    let shown = format!("{event:?}");
-    let name = shown.split('(').next().unwrap_or_default();
-    log::debug!(target: "waft_lib::events", "{name}");
+    // Formatted inside the macro, so a release build skips the work.
+    log::debug!(
+        target: "waft_lib::events",
+        "{}",
+        format!("{event:?}").split('(').next().unwrap_or_default()
+    );
 }
 
 /// Brings the window back from the tray or the taskbar. On Android a
