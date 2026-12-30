@@ -183,6 +183,13 @@ describe('runningStage', () => {
 			'Saving…',
 		],
 		[
+			'the sender paused',
+			receive({ states: { 'contact:sam': { kind: 'waiting' } } }),
+			false,
+			'asking',
+			'Paused, waiting for the sender',
+		],
+		[
 			'names to choose about',
 			receive({ done: 10 }),
 			true,

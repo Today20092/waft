@@ -167,6 +167,7 @@ pub(crate) struct Inner {
     kept: transfer::kept::KeptReceives,
     /// Held sends this device has or is receiving now (ADR 0013, decision 7).
     held_receives: transfer::held_receive::HeldReceives,
+    paused_receives: transfer::PausedReceives,
 }
 
 impl Core {
@@ -216,6 +217,7 @@ impl Core {
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
+            paused_receives: Default::default(),
             outbox: outbox::Outbox::load(
                 storage.clone(),
                 events.clone(),
