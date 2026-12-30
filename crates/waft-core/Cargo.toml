@@ -42,7 +42,7 @@ iroh-mdns-address-lookup = "0.6.1"
 # (#312): the DHT that iroh-mainline-address-lookup uses, and its signed records.
 iroh-dns = "1.6"
 n0-mainline = "0.7"
-getrandom = "0.3"
+getrandom = "0.4"
 tokio = { workspace = true, features = ["rt", "net", "fs", "io-util", "time"] }
 # LocalSend (ADR 0009): HTTPS server and client, multicast discovery.
 http-body-util = "0.1"
@@ -66,16 +66,16 @@ webpki-roots = "1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
 iroh-blobs = { version = "0.105.0", default-features = false }
-getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # The process's peak memory, for `pnpm bench net`; 1 ms timers, for `pnpm bench wan`.
-windows-sys = { version = "0.61", features = ["Win32_Media", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Media", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # A local relay for the DHT fallback test (a DHT record carries the relay only).
