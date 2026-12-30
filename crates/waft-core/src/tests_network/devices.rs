@@ -657,7 +657,9 @@ async fn a_face_waits_for_a_device_that_is_off_and_reaches_it_through_another() 
             .is_err()
     );
     assert_eq!(b.core.settings().photo.as_deref(), Some(FOX));
-    assert!(contact_of(&b.core, &a_id).is_some_and(|c| !c.face_synced));
+    // Cleared after both are Persons again (#939).
+    b.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.face_synced))
+        .await;
     for d in [b, c] {
         d.core.shutdown().await;
     }
