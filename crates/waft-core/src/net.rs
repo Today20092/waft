@@ -8,7 +8,8 @@ use std::sync::{Mutex, Weak};
 use std::time::Duration;
 
 use iroh::endpoint::{
-    ConnectingError, Connection, ConnectionError, QuicTransportConfig, TransportErrorCode, presets,
+    ConnectError, ConnectOptions, ConnectingError, Connection, ConnectionError,
+    QuicTransportConfig, TransportErrorCode, presets,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
@@ -52,6 +53,8 @@ pub(crate) mod own_relays;
 
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
+    /// Dials every PeerDrop connection, also to a device of which not every address works.
+    dialer: peerdrop::Dialer,
     pub(crate) blobs: crate::blobs::Blobs,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) mdns: Arc<mdns::Mdns>,
@@ -93,6 +96,7 @@ impl Node {
             mdns: mdns::Mdns::attach(&endpoint, mdns::SERVICE)?,
             #[cfg(not(target_family = "wasm"))]
             peerdrop_mdns: mdns::Mdns::attach(&endpoint, peerdrop::nearby::SERVICE)?,
+            dialer: peerdrop::Dialer::new(endpoint.clone()),
             endpoint,
             blobs,
             router: Mutex::new(None),
@@ -107,6 +111,16 @@ impl Node {
             .accept(peerdrop::ALPN, apps)
             .accept(LEGACY_CONTROL_ALPN, outdated);
         *lock(&self.router) = Some(router.spawn());
+    }
+
+    /// Connects to `addr`, which may be an id only, to speak PeerDrop.
+    pub(crate) async fn connect(
+        &self,
+        addr: impl Into<EndpointAddr>,
+        alpn: &[u8],
+    ) -> std::result::Result<Connection, ConnectError> {
+        let options = ConnectOptions::new().with_transport_config(peerdrop_transport());
+        self.dialer.connect(addr, alpn, options).await
     }
 
     pub(crate) fn device_id(&self) -> String {
@@ -125,6 +139,7 @@ impl Node {
             }
             None => self.endpoint.close().await,
         }
+        self.dialer.close().await;
         self.blobs.shutdown().await;
     }
 }
@@ -159,8 +174,12 @@ pub(crate) async fn ephemeral_endpoint() -> Result<Endpoint> {
 /// TLS alert 120 (`no_application_protocol`): the peer answered the QUIC
 /// handshake but doesn't speak the requested ALPN (e.g. an older Waft that
 /// doesn't speak `/peerdrop/2`).
-pub(crate) fn is_alpn_mismatch(err: &ConnectingError) -> bool {
-    let ConnectingError::ConnectionError { source, .. } = err else {
+pub(crate) fn is_alpn_mismatch(err: &ConnectError) -> bool {
+    let ConnectError::Connecting {
+        source: ConnectingError::ConnectionError { source, .. },
+        ..
+    } = err
+    else {
         return false;
     };
     let alpn = TransportErrorCode::crypto(120);
@@ -238,7 +257,7 @@ pub(crate) fn transport() -> QuicTransportConfig {
 
 /// The settings for a connection to a PeerDrop app: each stream within the
 /// 2 MiB its receiver should stay under (spec §4.1).
-pub(crate) fn peerdrop_transport() -> QuicTransportConfig {
+fn peerdrop_transport() -> QuicTransportConfig {
     quic(2 << 20, (UNI_STREAMS + 1) * (2 << 20))
 }
 
