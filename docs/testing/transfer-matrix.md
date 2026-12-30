@@ -75,6 +75,16 @@ The Windows ↔ browser rows below stay manual: they need the Core harness or th
 | Delayed push and Doze          | Leave a result or question from A showing. Within two minutes, have B wake Waft in Doze. Test a stopped service, refused start, failed promotion and dead process. Expect redial or a waiting reminder even alongside A. Resume clears the reminder. Repeat with downgraded priority, a muted channel, push off and alerts off.                                                               |
 | Force-stop and update          | Force-stop prevents push until manual launch. Install an update with presence on and open Waft by its icon. The Updates reminder should disappear.                                                                                                                                                                                                                                            |
 
+## Sharing into Waft on Android (#910)
+
+**Not run on a phone yet.** Unit tests cover the screen, and headless Chromium showed that a share leaves no page behind it to go back to. Only a phone shows which app Back opens.
+
+| Case                   | Check on the device                                                                                                                                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Back after a share     | Share a photo from Photos to Waft, pick someone, tap Send, then go Back during the transfer. Photos should show, and the send should finish. Repeat with Waft closed, on Settings, and with a sheet open. |
+| Back after a favourite | Pick a favourite in the share menu, then go Back at once. Photos should show, and the send should finish.                                                                                                 |
+| Files picked before    | Pick a file in Waft and leave it unsent. Share a photo and send it. Only the photo arrives, and Send more shows the picked file.                                                                          |
+
 ## Manual matrix
 
 Where `Ran on` says "Core harness", the Windows side was a scratch binary: `waft-core` started
