@@ -1157,6 +1157,11 @@ impl Inner {
     /// Forgets a contact on this device: its links, held sends and Drop folders.
     fn forget_here(&self, id: &ContactId) -> Result<()> {
         self.contacts.forget(id)?;
+        self.forgotten(id)
+    }
+
+    /// The rest of [`Inner::forget_here`], for a contact already off the list.
+    fn forgotten(&self, id: &ContactId) -> Result<()> {
         self.unpair(id);
         self.drop_peer(id);
         let removed = Some(held::HeldOutcome::Removed);
