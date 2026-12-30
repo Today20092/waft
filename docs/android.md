@@ -91,7 +91,7 @@ When no service runs (nobody may send to this phone, or Wake by push is on), And
 The device key is encrypted in the preferences file `keyring-default`, with a key of the same name in Android's Keystore. Waft never takes a failure for a first run (#906), because a new device key makes it another device to every contact:
 
 - **The Keystore fails for a moment:** Waft shows why and closes. The next start uses the same key.
-- **The key or the file is gone for good:** Waft offers "Start as a new device", which deletes what is left of both.
+- **The key or the file is gone for good:** Waft offers "Start as a new device", which deletes what is left of both. When both turn out to be there, it deletes nothing: Android 11 and older also call a key missing when the Keystore fails for a moment. Android also reports a file it can't read as empty, so a passing read error looks like this too: the message says to restart the phone first.
 - **It never worked on this phone:** the device key stays in a file in the app's data folder.
 
 To cause each on an emulator image without Google Play (`adb root` works there): `adb shell stop keystore2` and `start keystore2`; delete `shared_prefs/keyring-default.xml`; or keep a copy of that file, run `pm clear` and put it back.

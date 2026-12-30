@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use keyring_core::{CredentialStore, Entry, Error as KeyringError};
-use waft_core::CoreError;
+use waft_core::{CoreError, DEVICE_KEY};
 
 /// The keychain service every Waft secret is filed under.
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
@@ -105,7 +105,7 @@ impl SecretStore {
             }
             if let Some(broken) = &self.broken
                 && if broken.gone {
-                    !self.has_files()
+                    !self.device_in_file()
                 } else {
                     (broken.holds)(name)
                 }
@@ -245,7 +245,7 @@ impl SecretStore {
     /// [`Self::start_over`] gets Waft going again.
     #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
     pub fn key_is_gone(&self) -> bool {
-        self.broken.as_ref().is_some_and(|broken| broken.gone) && !self.has_files()
+        self.broken.as_ref().is_some_and(|broken| broken.gone) && !self.device_in_file()
     }
 
     /// Forgets the secrets the Keystore can't read any more: the next start makes a
@@ -255,19 +255,16 @@ impl SecretStore {
         // Not the crate's `Store::delete`: it leaves a key whose file is lost.
         match crate::android::ask("forgetKeystore", &[&keystore_config().filename]) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(keystore_error("its file stays", false)),
+            Ok(false) => Err(keystore_error("the old key is still there", false)),
             Err(err) => Err(keystore_error(err, false)),
         }
     }
 
-    /// Whether any secret lives in a file. With a Keystore key that is gone, an
-    /// earlier Waft made a new device there.
-    fn has_files(&self) -> bool {
-        std::fs::read_dir(&self.legacy_dir).is_ok_and(|files| {
-            files
-                .flatten()
-                .any(|file| file.path().extension().is_some_and(|ext| ext == "key"))
-        })
+    /// Whether the device key lives in a file. With a Keystore key that is gone, an
+    /// earlier Waft made a new device there. Another secret's file says nothing: it
+    /// can wait years to move into the Keystore.
+    fn device_in_file(&self) -> bool {
+        self.legacy_path(DEVICE_KEY).exists()
     }
 
     fn legacy_path(&self, name: &str) -> PathBuf {
@@ -325,7 +322,7 @@ impl SecretStore {
 fn keystore_error(why: impl std::fmt::Display, gone: bool) -> CoreError {
     platform_error(if gone {
         format!(
-            "Android has lost this device's key ({why}), so Waft can't go on as the same device.\n\nYou can start as a new device. Your History and settings stay, but your contacts see a new device, so you pair with them again. Waft then closes: open it again."
+            "Android has lost this device's key ({why}), so Waft can't go on as the same device.\n\nRestart your phone and open Waft again first: the key may come back. If it doesn't, you can start as a new device. Your History and settings stay, but your contacts see a new device, so you pair with them again. Waft then closes: open it again."
         )
     } else {
         format!(
@@ -608,22 +605,28 @@ mod tests {
     fn a_keystore_that_lost_its_key_asks_before_a_new_device() {
         let dir = TempDir::new();
         let store = broken_keystore(&dir, key_missing());
-        // "lost": the file went instead, so it can't say what it held.
-        for name in ["device", "lost"] {
-            let err = store.load(name).unwrap_err().to_string();
+        // A LocalSend key that never moved into the Keystore is no new device.
+        for localsend_in_file in [false, true] {
+            if localsend_in_file {
+                store.write_legacy("localsend-key", b"tls").unwrap();
+            }
+            // The Keystore's file may be what is lost, so what it holds doesn't count.
+            let err = store.load(DEVICE_KEY).unwrap_err().to_string();
             assert!(err.contains("start as a new device"), "{err}");
+            assert!(store.key_is_gone());
         }
-        assert!(store.key_is_gone());
     }
 
     /// An earlier Waft made a new key in a file by itself. That is the device now.
     #[test]
     fn a_new_device_made_after_the_keystore_lost_its_key_goes_on() {
-        let f = Fixture::new();
-        f.write_file(b"new");
-        let store = broken_keystore(&f.dir, key_missing());
-        assert_eq!(store.load("device").unwrap(), Some(b"new".to_vec()));
+        let dir = TempDir::new();
+        let store = broken_keystore(&dir, key_missing());
+        store.write_legacy(DEVICE_KEY, b"new").unwrap();
+        assert_eq!(store.load(DEVICE_KEY).unwrap(), Some(b"new".to_vec()));
         assert!(!store.key_is_gone());
+        // LocalSend turned on since: its key is made as on any device.
+        assert_eq!(store.load("localsend-key").unwrap(), None);
     }
 
     #[test]
