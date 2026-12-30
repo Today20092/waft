@@ -28,6 +28,8 @@ const PORT = 9551
 const PKG = `app.usewaft.android${process.env.WAFT_DEV ? '.dev' : ''}`
 const device = process.env.WAFT_DEVICE
 const work = mkdtempSync(join(tmpdir(), 'peerdrop-android-'))
+// In every file name, so the clean-up can only match files of this run.
+const run = randomBytes(8).toString('hex')
 const at = (name) => join(work, name)
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
@@ -78,7 +80,7 @@ async function connect() {
 async function main() {
 	const bytes = randomBytes(Number(size) * 1e6)
 	mkdirSync(at('album/sub'), { recursive: true })
-	writeFileSync(at('album/sub/a.bin'), bytes)
+	writeFileSync(at(`album/sub/a-${run}.bin`), bytes)
 	const socket = await connect()
 	await new Promise((ready) => socket.addEventListener('open', ready))
 	const waiting = new Map()
@@ -147,11 +149,6 @@ async function main() {
 		const link = (name) => readFileSync(at(name), 'utf8').trim()
 
 		// Into the phone's Download folder, through Android's own storage.
-		const folder = `/sdcard/Download/Waft`
-		const before = adb(
-			'shell',
-			`find ${folder} -name a*.bin 2>/dev/null || true`
-		).toString()
 		const id = await call('receive', {
 			offer: { ticket: link('pull') },
 			sink: { kind: 'downloadDir' },
@@ -159,12 +156,12 @@ async function main() {
 		let end = await ended(id)
 		const found = adb(
 			'shell',
-			`find /sdcard/Download -name 'a*.bin' -mmin -10 2>/dev/null || true`
+			`find /sdcard/Download -name 'a-${run}*.bin' 2>/dev/null || true`
 		)
 			.toString()
 			.trim()
 			.split(/\r?\n/)
-			.filter((path) => path && !before.includes(path))
+			.filter(Boolean)
 		check(
 			'the phone fetches a folder a program shares',
 			found.length === 1,
@@ -211,8 +208,13 @@ async function main() {
 			},
 		})
 		writeFileSync(at('phone'), made.link)
-		writeFileSync(at('to-phone.bin'), bytes)
-		let reply = await peerdrop('send', at('to-phone.bin'), '--to', at('phone'))
+		writeFileSync(at(`to-phone-${run}.bin`), bytes)
+		let reply = await peerdrop(
+			'send',
+			at(`to-phone-${run}.bin`),
+			'--to',
+			at('phone')
+		)
 		check(
 			'a program sends to the phone with its App access link',
 			reply.code === 0,
@@ -220,7 +222,7 @@ async function main() {
 		)
 		const landed = adb(
 			'shell',
-			`find /sdcard/Download -name 'to-phone*.bin' -mmin -10`
+			`find /sdcard/Download -name 'to-phone-${run}*.bin'`
 		)
 			.toString()
 			.trim()
@@ -234,7 +236,7 @@ async function main() {
 		reply = await peerdrop('retry', JSON.parse(reply.out).id)
 		check(
 			'a retry keeps one copy',
-			adb('shell', `find /sdcard/Download -name 'to-phone*.bin' -mmin -10`)
+			adb('shell', `find /sdcard/Download -name 'to-phone-${run}*.bin'`)
 				.toString()
 				.trim()
 				.split(/\r?\n/).length === copies
@@ -243,7 +245,7 @@ async function main() {
 		await call('revoke_app_token', { id: made.token.id })
 		reply = await peerdrop(
 			'send',
-			at('to-phone.bin'),
+			at(`to-phone-${run}.bin`),
 			'--to',
 			at('phone'),
 			'--attempts',
