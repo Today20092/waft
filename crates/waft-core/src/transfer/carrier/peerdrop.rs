@@ -1331,6 +1331,11 @@ impl Inner {
             return refuse(DeclineReason::Busy);
         };
         let direct = self.direct(contact.as_ref(), &offer, &heard);
+        // What a no is kept under, so that it covers a holder's copy too.
+        let no = &direct.as_ref().map(|(scope, ..)| {
+            let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
+            (scope.clone(), attempt.clone())
+        });
         let id = &receive.id.clone();
         // A token opens one folder, whoever says yes.
         let folder = offer.token.as_ref().map(|t| match &t.grant {
@@ -1385,12 +1390,12 @@ impl Inner {
             let sink = match sink {
                 Ok(sink) => sink,
                 Err(declined) => {
-                    if declined && let Some((scope, ..)) = &direct {
-                        let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
-                        if let Err(e) = inner.sync_decline(scope, attempt).await {
-                            let _ = answer.try_send(Err(DeclineReason::Internal));
-                            return End::Failed(e);
-                        }
+                    if declined
+                        && let Some((scope, attempt)) = no
+                        && let Err(e) = inner.sync_decline(scope, attempt).await
+                    {
+                        let _ = answer.try_send(Err(DeclineReason::Internal));
+                        return End::Failed(e);
                     }
                     // Another of my person's devices took it (#309): no row here.
                     if lock(told).taken.contains(&offer.delivery_id) {
@@ -1428,6 +1433,11 @@ impl Inner {
                         biased;
                         () = cancelled(&mut stop) => {
                             following.stop();
+                            if let Some((scope, attempt)) = no
+                                && let Err(e) = inner.sync_decline(scope, attempt).await
+                            {
+                                log::warn!("could not keep a cancel for a holder's copy: {e}");
+                            }
                             place.destination().discard_partials().await;
                             stopped.cancelled = true;
                             None

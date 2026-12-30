@@ -68,11 +68,11 @@ async fn holder_copy_after_failed_record_survives_a_crash() {
     saved_before_restart(true).await;
 }
 
-/// The sender's app goes to the background partway, and its holder delivers the
-/// copy meanwhile: back again, the send ends without a second one (#758).
-#[tokio::test(flavor = "multi_thread")]
-async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
-    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+/// Alpha sends a big file to Romeo beside a holder's copy, and its app goes to
+/// the background partway. Returns the devices, the file, the send, and the
+/// receive, which waits.
+async fn paused_beside_a_copy() -> ([Device; 3], SendItem, TransferId, TransferId) {
+    let (a, h, mut r) = right_away_holder_and_online_contact().await;
     let big = a.big_file("big.bin", 64);
     let to = vec![Recipient::Contact { id: r.id() }];
     let sent = a.core.send(vec![big.clone()], to).await.unwrap();
@@ -89,16 +89,43 @@ async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
         states.any(|s| *s == RecipientState::Waiting)
     })
     .await;
+    ([a, h, r], big, transfer, offer.id)
+}
 
+/// `h` may offer `r` the copy it keeps for `a`, as once `a` is offline.
+fn offer_the_copy(a: &Device, h: &Device, r: &Device) {
     let store = &h.core.inner.held;
     let copy = &store.list()[0].id;
     assert!(store.set_standby(copy, &r.id().0, &a.id().0, false));
     store.wake.notify_one();
+}
+
+/// The person here cancels a paused receive (#886): the holder's copy hears a
+/// no too.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_paused_receive_covers_the_holders_copy() {
+    let ([a, h, mut r], _, _, got) = paused_beside_a_copy().await;
+    r.core.cancel_transfer(&got).unwrap();
+    assert_eq!(r.finished(&got).await, TransferOutcome::Cancelled);
+    offer_the_copy(&a, &h, &r);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert!(r.core.questions().offers.is_empty(), "asked again");
+    assert!(!saved_names(&r).contains(&"big.bin".to_owned()));
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The sender's app goes to the background partway, and its holder delivers the
+/// copy meanwhile: back again, the send ends without a second one (#758).
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
+    let ([mut a, h, mut r], big, transfer, got) = paused_beside_a_copy().await;
+    offer_the_copy(&a, &h, &r);
     let held = r.asked().await;
     r.core.respond_to_offer(&held.id, true).unwrap();
     assert_eq!(r.finished(&held.id).await, TransferOutcome::Completed);
-    r.until(|core| !core.inner.transfers.is_running(&offer.id))
-        .await;
+    r.until(|core| !core.inner.transfers.is_running(&got)).await;
     let rows: Vec<_> = r.core.history().into_iter().map(|h| h.id).collect();
     assert_eq!(rows, [held.id], "the holder's copy has the row");
 
