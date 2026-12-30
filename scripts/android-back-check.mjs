@@ -49,13 +49,15 @@ async function open() {
 		)
 	connect()
 	evaluate = async (expression) => {
-		const pages = await fetch(`http://127.0.0.1:${PORT}/json`).then(
-			(r) => r.json(),
-			() => {
+		const pages = await fetch(`http://127.0.0.1:${PORT}/json`, {
+			// A process that is ending can take the call and never answer.
+			signal: AbortSignal.timeout(2000),
+		})
+			.then((r) => r.json())
+			.catch(() => {
 				connect()
 				return []
-			}
-		)
+			})
 		// Newest first; a closed window's page can linger for a moment.
 		const page = pages.find((p) => p.type === 'page' && /tauri/.test(p.url))
 		if (!page) return
@@ -104,7 +106,8 @@ const TRAILS = [
 	[[button('^Text$'), '/ + sheet']],
 	[
 		[link('/contacts'), '/contacts'],
-		[button('^Add a contact$'), '/contacts + sheet'],
+		// Not "Add a contact": Send has that too, and still shows when the address changes.
+		[button('^Add my device$'), '/contacts + sheet'],
 	],
 	[
 		[button('^Settings$'), '/settings'],
