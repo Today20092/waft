@@ -21,6 +21,8 @@ while ($true) {
         } finally { $file.Close() }
         $command = (Get-CimInstance Win32_Process -Filter "ProcessId = $($test.Id)").CommandLine
         "saved: $saved, threads: $($test.Threads.Count)`n$command" | Set-Content (Join-Path $Out "$($test.Id).txt")
+        # Only this build's own program and symbols can name what the dump shows.
+        Copy-Item $test.Path, ([IO.Path]::ChangeExtension($test.Path, 'pdb')) $Out
     }
     Start-Sleep -Seconds 10
 }
