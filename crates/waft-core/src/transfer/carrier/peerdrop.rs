@@ -48,11 +48,15 @@ use crate::{Inner, net};
 #[cfg(not(target_family = "wasm"))]
 mod folder;
 mod holding;
+mod paused;
 mod waft;
 
 #[cfg(not(target_family = "wasm"))]
 use folder::WaftFolder;
 
+use paused::{Again, Attempt};
+
+pub(crate) use paused::PausedReceives;
 pub(crate) use waft::WAFT_EXPERIMENTS;
 
 /// How Waft names itself to other apps.
@@ -622,7 +626,12 @@ impl AsyncRead for Chunks {
 }
 
 fn events(report: Reporter, total: u64) -> Events {
-    let resumed = AtomicU64::new(0);
+    events_after(report, total, 0)
+}
+
+/// The same, where an earlier attempt already saved files of `here` bytes.
+fn events_after(report: Reporter, total: u64, here: u64) -> Events {
+    let resumed = AtomicU64::new(here);
     Events::new(move |event| on_event(&report, total, &resumed, event))
 }
 
@@ -1104,7 +1113,17 @@ impl Host for Serving {
                             .take_held(offer, answer, outcome, heard, msg, receipt)
                             .await
                     }
-                    _ => inner.take_peerdrop(offer, answer, outcome, heard).await,
+                    _ => {
+                        let attempt = Attempt {
+                            offer,
+                            answer,
+                            outcome,
+                            heard,
+                        };
+                        if let Some(new) = inner.paused_receives.go_on(attempt, contact) {
+                            inner.take_peerdrop(new).await;
+                        }
+                    }
                 }
             });
             let mut accepted = answered.recv().await.ok_or(DeclineReason::Busy)??;
@@ -1117,6 +1136,7 @@ impl Host for Serving {
     }
 
     fn received(&self, report: ReceiveReport) {
+        self.inner.paused_receives.ended(&report);
         let ended = lock(&self.receiving).remove(&report.delivery_id);
         if let Some(ended) = ended.and_then(|end| end.upgrade()) {
             ended.send(Ok(report));
@@ -1170,6 +1190,21 @@ struct Heard {
     folder: Option<crate::drop_folder::DropTag>,
     /// What its connection was told, such as that another device took it.
     told: Arc<Mutex<waft::Told>>,
+}
+
+/// A Contact's direct offer: its scope, its mark and its key among the sends
+/// that a holder may bring too.
+type Direct<'a> = (String, crate::transfer::held_receive::Receiving<'a>, String);
+
+/// What stays the same over the attempts of one receive.
+struct Part<'a> {
+    id: &'a TransferId,
+    sink: &'a ReceiveSink,
+    offered: &'a [Offered],
+    /// The items that were here before the first attempt.
+    prior: usize,
+    cancel: &'a watch::Receiver<bool>,
+    report: &'a Reporter,
 }
 
 /// One offered item: its id, and the path it is shown and counted under.
@@ -1255,19 +1290,19 @@ impl Inner {
     /// answers on `answer`, and follows the receive to its `outcome`.
     /// Dropping `answer`'s receiver means the sender gave up.
     /// A Contact's offer is treated by its rules.
-    async fn take_peerdrop(
-        self: Arc<Self>,
-        offer: Incoming,
-        answer: mpsc::Sender<std::result::Result<Accepted, DeclineReason>>,
-        outcome: oneshot::Receiver<Outcome>,
-        heard: Heard,
-    ) {
+    async fn take_peerdrop(self: Arc<Self>, attempt: Attempt) {
+        let Attempt {
+            offer,
+            answer,
+            outcome,
+            heard,
+        } = attempt;
         let refuse = |reason| {
             let _ = answer.try_send(Err(reason));
         };
-        let Some(conn) = offer.conn.iroh() else {
+        if offer.conn.iroh().is_none() {
             return refuse(DeclineReason::Unsupported);
-        };
+        }
         let contact = self.waft_contact(&offer.peer);
         // A Waft device is listed under its own id, any other app under its own.
         let waft = (offer.peer.parse().ok()).is_some_and(|p| self.nearby.lists(p));
@@ -1295,14 +1330,11 @@ impl Inner {
         let Ok((receive, offered)) = begun else {
             return refuse(DeclineReason::Busy);
         };
-        let direct = contact.as_ref().filter(|_| offer.token.is_none()).map(|c| {
-            let scope = crate::transfer::held_receive::scope(c, &self.node.device_id());
-            let key = crate::transfer::held_receive::delivery_key(
-                &scope,
-                &offer.delivery_id,
-                heard.plain,
-            );
-            (scope, self.held_receives.mark(&key), key)
+        let direct = self.direct(contact.as_ref(), &offer, &heard);
+        // What a no is kept under, so that it covers a holder's copy too.
+        let no = &direct.as_ref().map(|(scope, ..)| {
+            let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
+            (scope.clone(), attempt.clone())
         });
         let id = &receive.id.clone();
         // A token opens one folder, whoever says yes.
@@ -1358,12 +1390,12 @@ impl Inner {
             let sink = match sink {
                 Ok(sink) => sink,
                 Err(declined) => {
-                    if declined && let Some((scope, ..)) = &direct {
-                        let attempt = heard.attempt.as_ref().unwrap_or(&offer.delivery_id);
-                        if let Err(e) = inner.sync_decline(scope, attempt).await {
-                            let _ = answer.try_send(Err(DeclineReason::Internal));
-                            return End::Failed(e);
-                        }
+                    if declined
+                        && let Some((scope, attempt)) = no
+                        && let Err(e) = inner.sync_decline(scope, attempt).await
+                    {
+                        let _ = answer.try_send(Err(DeclineReason::Internal));
+                        return End::Failed(e);
                     }
                     // Another of my person's devices took it (#309): no row here.
                     if lock(told).taken.contains(&offer.delivery_id) {
@@ -1382,68 +1414,63 @@ impl Inner {
                 None => sink,
             };
             let leg = |report: Reporter| async move {
-                // A holder can bring the same send at this very moment.
-                let saving = match &direct {
-                    Some((_, _, key)) => {
-                        let claim = async { Ok(inner.held_receives.save_direct(key).await) };
-                        let saving = until_cancelled(cancel.clone(), claim).await?;
-                        if saving.is_none() {
+                let mut following = inner.paused_receives.follow(offer, contact.is_some());
+                let part = Part {
+                    id,
+                    sink: &sink,
+                    offered,
+                    prior: offer.already_here,
+                    cancel: &cancel,
+                    report: &report,
+                };
+                let mut stop = cancel.clone();
+                let mut taken = inner
+                    .take_part(&part, offer, answer, outcome, direct)
+                    .await?;
+                while let Some((place, mut stopped)) = taken {
+                    report.report(Step::Waiting);
+                    let again = tokio::select! {
+                        biased;
+                        () = cancelled(&mut stop) => {
+                            following.stop();
+                            if let Some((scope, attempt)) = no
+                                && let Err(e) = inner.sync_decline(scope, attempt).await
+                            {
+                                log::warn!("could not keep a cancel for a holder's copy: {e}");
+                            }
+                            place.destination().discard_partials().await;
+                            stopped.cancelled = true;
+                            None
+                        }
+                        again = following.next() => Some(again),
+                        // As long as an offer waits for a person here.
+                        () = n0_future::time::sleep(inner.transfers.prompt_wait()) => None,
+                    };
+                    let attempt = match again {
+                        Some(Again::Offer(attempt)) => *attempt,
+                        Some(Again::Saved) => {
                             // The other one has the row.
                             inner.history.forget(id);
-                            let _ = answer.try_send(Err(DeclineReason::DeliveryConflict));
                             return Err(End::Cancelled);
                         }
-                        saving
-                    }
-                    None => None,
-                };
-                let check_existing = contact.is_some() && offer.token.is_none();
-                let place = inner.place(
-                    &sink,
-                    &offer.peer,
-                    &offer.delivery_id,
-                    offer.items.len(),
-                    check_existing,
-                );
-                let place = match place.await {
-                    Ok(place) => place,
-                    Err(e) => {
-                        let _ = answer.try_send(Err(DeclineReason::Internal));
-                        return Err(e.into());
-                    }
-                };
-                if matches!(place, Place::Host(_)) {
-                    // One file is written at a time: the others that are on
-                    // their way must not fill the connection meanwhile.
-                    conn.set_receive_window(net::ALL_STREAMS.into());
+                        None => {
+                            let prior = offer.already_here;
+                            return inner
+                                .ended(id, &place, stopped, offered, prior, &report)
+                                .await;
+                        }
+                    };
+                    let Attempt {
+                        offer,
+                        answer,
+                        outcome,
+                        heard,
+                    } = attempt;
+                    let direct = inner.direct(contact.as_ref(), &offer, &heard);
+                    taken = inner
+                        .take_part(&part, &offer, &answer, outcome, direct)
+                        .await?;
                 }
-                let canceller = Canceller::default();
-                let total = offered.iter().map(|o| o.size).sum();
-                let mut accepted = Accepted::new(place.destination(), canceller.token());
-                accepted.events = events(report.clone(), total);
-                if answer.try_send(Ok(accepted)).is_err() {
-                    return Err(End::Cancelled);
-                }
-                // Only an offer's sender can restart it. Keep receiving with
-                // the Android service rather than stranding an incoming push.
-                let (outcome, _) = inner
-                    .with_route(conn, &report, canceller, &cancel, false, outcome)
-                    .await;
-                let received = match outcome {
-                    Ok(Ok(received)) => received,
-                    Ok(Err(reason)) => {
-                        let e = place.room_error().unwrap_or_else(|| no_room(reason));
-                        return Err(e.into());
-                    }
-                    Err(_) => return Err(CoreError::network("the sender left").into()),
-                };
-                inner
-                    .ended(id, &place, received, offered, offer.already_here, &report)
-                    .await?;
-                if let Some((_, guard, _)) = &direct {
-                    inner.sync_save(guard.got_direct()?).await;
-                }
-                drop(saving);
                 Ok(End::Done)
             };
             inner.transfers.run_leg(id, recipient, leg).await
@@ -1452,6 +1479,112 @@ impl Inner {
             .run_receive(receive, consent, answer.closed(), carry)
             .await;
         drop(auto);
+    }
+
+    /// Marks a Contact's own offer as being received, so a holder's copy of it
+    /// is not taken beside it.
+    fn direct(
+        &self,
+        contact: Option<&crate::Contact>,
+        offer: &Incoming,
+        heard: &Heard,
+    ) -> Option<Direct<'_>> {
+        use crate::transfer::held_receive::{delivery_key, scope};
+        let contact = contact.filter(|_| offer.token.is_none())?;
+        let scope = scope(contact, &self.node.device_id());
+        let key = delivery_key(&scope, &offer.delivery_id, heard.plain);
+        Some((scope, self.held_receives.mark(&key), key))
+    }
+
+    /// Takes the files of `offer` that aren't here yet. `Some`: its sender
+    /// paused, and the transfer waits for it with what this returns. No mark
+    /// is kept meanwhile, so a holder can bring the files.
+    async fn take_part(
+        self: &Arc<Self>,
+        part: &Part<'_>,
+        offer: &Incoming,
+        answer: &mpsc::Sender<std::result::Result<Accepted, DeclineReason>>,
+        outcome: oneshot::Receiver<Outcome>,
+        direct: Option<Direct<'_>>,
+    ) -> Ended<Option<(Place, ReceiveReport)>> {
+        let Part {
+            id,
+            sink,
+            offered,
+            prior,
+            cancel,
+            report,
+        } = *part;
+        let Some(conn) = offer.conn.iroh() else {
+            let _ = answer.try_send(Err(DeclineReason::Unsupported));
+            return Err(CoreError::network("the sender left").into());
+        };
+        // A holder can bring the same send at this very moment.
+        let saving = match &direct {
+            Some((_, _, key)) => {
+                let claim = async { Ok(self.held_receives.save_direct(key).await) };
+                let saving = until_cancelled(cancel.clone(), claim).await?;
+                if saving.is_none() {
+                    // The other one has the row.
+                    self.history.forget(id);
+                    let _ = answer.try_send(Err(DeclineReason::DeliveryConflict));
+                    return Err(End::Cancelled);
+                }
+                saving
+            }
+            None => None,
+        };
+        let check_existing = self.waft_contact(&offer.peer).is_some() && offer.token.is_none();
+        let place = self.place(
+            sink,
+            &offer.peer,
+            &offer.delivery_id,
+            offer.items.len(),
+            check_existing,
+        );
+        let place = match place.await {
+            Ok(place) => place,
+            Err(e) => {
+                let _ = answer.try_send(Err(DeclineReason::Internal));
+                return Err(e.into());
+            }
+        };
+        if matches!(place, Place::Host(_)) {
+            // One file is written at a time: the others that are on
+            // their way must not fill the connection meanwhile.
+            conn.set_receive_window(net::ALL_STREAMS.into());
+        }
+        let canceller = Canceller::default();
+        let total: u64 = offered.iter().map(|o| o.size).sum();
+        let left: u64 = offer.items.iter().filter_map(|i| i.size).sum();
+        let mut accepted = Accepted::new(place.destination(), canceller.token());
+        accepted.events = events_after(report.clone(), total, total.saturating_sub(left));
+        if answer.try_send(Ok(accepted)).is_err() {
+            return Err(End::Cancelled);
+        }
+        // Only an offer's sender can restart it. Keep receiving with
+        // the Android service rather than stranding an incoming push.
+        let (outcome, _) = self
+            .with_route(conn, report, canceller, cancel, false, outcome)
+            .await;
+        let received = match outcome {
+            Ok(Ok(received)) => received,
+            Ok(Err(reason)) => {
+                let e = place.room_error().unwrap_or_else(|| no_room(reason));
+                return Err(e.into());
+            }
+            Err(_) => return Err(CoreError::network("the sender left").into()),
+        };
+        if paused::is_paused(&received) {
+            return Ok(Some((place, received)));
+        }
+        self.ended(id, &place, received, offered, prior, report)
+            .await?;
+        if let Some((_, guard, _)) = &direct {
+            self.sync_save(guard.got_direct()?).await;
+        }
+        drop(saving);
+        Ok(None)
     }
 
     /// Fetches what a PeerDrop link shares. Opening it is the consent.

@@ -393,7 +393,7 @@ describe('Settings → Notifications', () => {
 		vi.stubGlobal('Notification', { permission: 'denied' })
 		await open({})
 		expect(
-			screen.getByRole('button', { name: /Notifications Blocked/ })
+			screen.getByRole('button', { name: /Notifications\s*Blocked/ })
 		).toBeTruthy()
 		expect(screen.queryByText(/Sara|Beach.jpg/)).toBeNull()
 		expect(
