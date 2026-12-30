@@ -341,7 +341,8 @@ async fn an_ask_to_join_that_crosses_a_pairing_is_kept() {
     let id = save();
     std::thread::scope(|s| {
         let asks = s.spawn(|| {
-            for round in 0..100 {
+            // Fewer rounds often miss the overlap: 100 did in 14 of 40 runs.
+            for round in 0..3000 {
                 let (before, now) = match round % 2 {
                     0 => (None, Some(MyDeviceRequest::Received)),
                     _ => (Some(MyDeviceRequest::Received), None),
