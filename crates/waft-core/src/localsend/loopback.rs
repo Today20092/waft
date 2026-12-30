@@ -809,14 +809,18 @@ async fn a_cancel_while_the_person_there_chooses_ends_their_question() {
     assert_eq!(b.finished(&offer.id).await, TransferOutcome::Cancelled);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sender_that_trickles_is_cut_off() {
-    let (mut b, port) = visible("Bravo").await;
-    let server = fingerprint(&b);
-    let file = json!({ "id": "f", "fileName": "a", "size": 1 << 20, "fileType": "text/plain" });
+/// Offers `b` a file of `size` bytes, which it accepts, and sends the head of
+/// the upload.
+async fn start_upload(
+    b: &mut Device,
+    port: u16,
+    size: usize,
+) -> (IncomingOffer, tokio_rustls::client::TlsStream<TcpStream>) {
+    let server = fingerprint(b);
+    let file = json!({ "id": "f", "fileName": "a", "size": size, "fileType": "text/plain" });
     let body = json!({ "info": sender_info(), "files": { "f": file } });
-    let asked = post_later(&b, port, PREPARE, body.to_string());
-    let offer = next_offer(&mut b).await;
+    let asked = post_later(b, port, PREPARE, body.to_string());
+    let offer = next_offer(b).await;
     b.core.respond_to_offer(&offer.id, true).unwrap();
     let session: Value = serde_json::from_slice(&asked.await.unwrap().1).unwrap();
 
@@ -829,12 +833,36 @@ async fn a_sender_that_trickles_is_cut_off() {
         .unwrap();
     let head = format!(
         "POST /api/localsend/v2/upload?sessionId={}&fileId=f&token={} HTTP/1.1\r\n\
-         Host: localhost\r\nContent-Length: {}\r\n\r\n",
+         Host: localhost\r\nContent-Length: {size}\r\n\r\n",
         session["sessionId"].as_str().unwrap(),
         session["files"]["f"].as_str().unwrap(),
-        1 << 20
     );
     tls.write_all(head.as_bytes()).await.unwrap();
+    (offer, tls)
+}
+
+/// It outlasts the time that a connection without a session gets.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_on_its_way_arrives_though_the_device_is_hidden() {
+    for hidden in [Discoverability::Off, Discoverability::ContactsOnly] {
+        let (mut b, port) = visible("Bravo").await;
+        let (offer, mut tls) = start_upload(&mut b, port, 18 * 20_000).await;
+        for part in 0..18 {
+            tls.write_all(&[7; 20_000]).await.unwrap();
+            tls.flush().await.unwrap();
+            if part == 1 {
+                b.core.set_discoverability(hidden).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert_eq!(b.finished(&offer.id).await, TransferOutcome::Completed);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_trickles_is_cut_off() {
+    let (mut b, port) = visible("Bravo").await;
+    let (offer, tls) = start_upload(&mut b, port, 1 << 20).await;
     let (mut read, mut write) = tokio::io::split(tls);
     // Never silent for a whole idle period.
     let trickling = tokio::spawn(async move {

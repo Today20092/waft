@@ -133,17 +133,18 @@ fn own_v4(inner: &Inner) -> Vec<Ipv4Addr> {
         .collect()
 }
 
-/// Sends on each of this device's networks; on the default route only while it
-/// knows none of its addresses, as just after a start.
+/// Sends on each of this device's networks; on the default route only if that
+/// worked on none, as when its addresses are not known yet or just changed.
 async fn announce(socket: &UdpSocket, ours: &[Ipv4Addr], message: &[u8]) {
     let group = SocketAddr::from((GROUP, PORT));
     let sock = socket2::SockRef::from(socket);
+    let mut sent = false;
     for ip in ours {
         if sock.set_multicast_if_v4(ip).is_ok() {
-            let _ = socket.send_to(message, group).await;
+            sent |= socket.send_to(message, group).await.is_ok();
         }
     }
-    if ours.is_empty() {
+    if !sent {
         let _ = sock.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
         let _ = socket.send_to(message, group).await;
     }

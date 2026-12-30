@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -143,9 +144,16 @@ pub(super) async fn serve(
                 .and_then(|certs| certs.first())
                 .map(|cert| tls::fingerprint_of(cert));
             let ours = inner.clone();
-            let service = hyper::service::service_fn(move |req| {
-                let (inner, client) = (ours.clone(), client.clone());
-                async move { Ok::<_, std::convert::Infallible>(handle(inner, ip, client, req).await) }
+            let uploading = Arc::new(AtomicBool::new(false));
+            let busy = uploading.clone();
+            let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                let (inner, client, busy) = (ours.clone(), client.clone(), busy.clone());
+                async move {
+                    busy.store(req.uri().path().ends_with("/upload"), Ordering::Relaxed);
+                    let reply = handle(inner, ip, client, req).await;
+                    busy.store(false, Ordering::Relaxed);
+                    Ok::<_, std::convert::Infallible>(reply)
+                }
             });
             // Kept open between requests: a sender reuses it for the next file.
             let serving = hyper::server::conn::http1::Builder::new()
@@ -153,7 +161,8 @@ pub(super) async fn serve(
                 .header_read_timeout(HEADER_TIMEOUT)
                 .serve_connection(TokioIo::new(stream), service);
             // Unless the session is this address's, a connection lasts one idle
-            // period, and one more to finish what it is at.
+            // period, and one more to finish what it is at. A file on its way
+            // goes on when hiding this device ends the session: `LEAST` bounds it.
             let mut serving = std::pin::pin!(serving);
             let mut closing = false;
             loop {
@@ -161,7 +170,7 @@ pub(super) async fn serve(
                     _ = &mut serving => break,
                     () = tokio::time::sleep(BODY_IDLE) => {}
                 }
-                if !in_session(&inner, ip) {
+                if !uploading.load(Ordering::Relaxed) && !in_session(&inner, ip) {
                     if closing {
                         break;
                     }
