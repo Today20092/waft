@@ -67,8 +67,14 @@ export function Drawer({
 	// Waft: back closes the sheet (not part of the coss registry component).
 	const actions = useRef<DrawerPrimitive.Root.Actions | null>(null)
 	useBackToClose(open, actions)
+	// Waft: a sheet inside comes back a render after this one, so back and focus
+	// find it on top. They hide together.
+	const [settled, setSettled] = useState(false)
+	useEffect(() => setSettled(!!open), [open])
 	return (
-		<DrawerContext.Provider value={{ position, wanted, showing: !!open }}>
+		<DrawerContext.Provider
+			value={{ position, wanted, showing: !!open && settled }}
+		>
 			<DrawerPrimitive.Root
 				actionsRef={actions}
 				swipeDirection={swipeDirection ?? directionMap[position]}

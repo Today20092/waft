@@ -71,8 +71,8 @@ it('a sheet whose content changes step moves to its new height', async () => {
 
 /** What History and CorePrompts do: two sheets that know nothing of each other. */
 function Two({ result, question }: { result: boolean; question: boolean }) {
-	const [shown, setShown] = useState({ result, question })
-	const sheet = (name: 'result' | 'question') => ({
+	const [shown, setShown] = useState({ result, question, detail: true })
+	const sheet = (name: keyof typeof shown) => ({
 		open: shown[name],
 		onOpenChange: (open: boolean) => setShown((s) => ({ ...s, [name]: open })),
 	})
@@ -80,7 +80,9 @@ function Two({ result, question }: { result: boolean; question: boolean }) {
 		<>
 			<button
 				type="button"
-				onClick={() => setShown({ result: true, question: true })}
+				onClick={() =>
+					setShown((s) => ({ ...s, result: true, question: true }))
+				}
 			>
 				both
 			</button>
@@ -94,7 +96,7 @@ function Two({ result, question }: { result: boolean; question: boolean }) {
 				<DrawerPopup>
 					<DrawerTitle>result</DrawerTitle>
 					<input aria-label="note" />
-					<Drawer open>
+					<Drawer {...sheet('detail')}>
 						<DrawerPopup>
 							<DrawerTitle>detail</DrawerTitle>
 						</DrawerPopup>
@@ -137,14 +139,23 @@ it.each([
 	}
 )
 
-it('back puts off the question in front and leaves the sheet under it', async () => {
+it('back puts off the question, then closes the sheets under it from the top', async () => {
+	const settle = () => act(() => new Promise((r) => setTimeout(r, 700)))
+	await settle() // an earlier test's back
+	const base = history.state?.waftSheet ?? 0
 	render(<Two result question={false} />)
-	await screen.findAllByRole('dialog')
+	await waitFor(() => expect(reachable()).toEqual([titled('detail')]))
 	both()
 	await waitFor(() => expect(reachable()).toEqual([titled('question')]))
 	// Let the covered sheets' own back entries go first.
-	await act(() => new Promise((r) => setTimeout(r, 700)))
+	await settle()
+	expect(history.state?.waftSheet).toBe(base + 1)
 	act(() => history.back())
 	await waitFor(() => expect(screen.queryByText('question')).toBeNull())
-	await waitFor(() => expect(reachable()).toContain(titled('detail')))
+	await waitFor(() => expect(reachable()).toEqual([titled('detail')]))
+
+	await settle()
+	act(() => history.back())
+	await waitFor(() => expect(screen.queryByText('detail')).toBeNull())
+	expect(reachable()).toEqual([titled('result')])
 })
