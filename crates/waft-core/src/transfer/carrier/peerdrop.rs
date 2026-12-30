@@ -1219,7 +1219,7 @@ struct Offered {
 
 /// Where `item` goes, as a person may read it: the name it is saved under, so
 /// no hidden character can disguise what it is.
-pub(super) fn shown_path(item: &Item) -> String {
+fn shown_path(item: &Item) -> String {
     let path = item.path.as_deref().unwrap_or("message.txt");
     let parts: Vec<_> = path.split('/').map(crate::text::safe_name).collect();
     parts.join("/")

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use iroh_blobs::Hash;
 use iroh_blobs::api::{Store, TempTag};
 use iroh_blobs::format::collection::Collection;
 use n0_future::boxed::BoxFuture;
@@ -21,10 +22,11 @@ use tokio::task::JoinHandle;
 
 use super::iroh::not_saved;
 use super::peerdrop::blob_source;
-use super::{End, Ended, Reporter, Step, cancelled};
+use super::{End, Ended, Reporter, Step, cancelled, until_cancelled};
+use crate::blobs::{Blobs, Lease};
 use crate::error::{CoreError, Result};
 use crate::platform::lock;
-use crate::text::safe_name;
+use crate::text::{safe_name, safe_relative_path};
 use crate::transfer::content::add_chunks;
 use crate::transfer::{
     Consent, Content, ItemSummary, OfferAnswer, ReceiveSink, Recipient, Room, Route, TransferId,
@@ -93,7 +95,8 @@ impl Inner {
         report: &Reporter,
     ) -> Ended {
         let store = self.node.blobs.serving();
-        let files = self.stored_files(content).await?.into_iter();
+        let files = async { Ended::Ok(self.stored_files(content).await?) };
+        let files = until_cancelled(cancel.clone(), files).await?.into_iter();
         let files = files.map(|(name, hash, size)| Outgoing {
             item: Item {
                 id: name.clone(),
@@ -159,12 +162,12 @@ impl Inner {
             })?;
         // Every early return below drops `incoming`, which turns the offer down.
         let (name, total, staging) = match &incoming.listing {
-            Listing::File { name, size } => (safe_name(name), *size, None),
+            Listing::File { name, size } => (name_here(name), *size, None),
             Listing::Folder { name, bytes, .. } => {
                 let root = (self.staging_dir())
                     .ok_or_else(|| CoreError::storage("there is nowhere to unpack a folder"))?;
                 let staging = Staging::new(root, *bytes, MAX_FILES);
-                (safe_name(name), *bytes, Some(staging))
+                (name_here(name), *bytes, Some(staging))
             }
             _ => {
                 return Err(CoreError::invalid(
@@ -195,7 +198,7 @@ impl Inner {
                 };
                 let cancel = &cancel;
                 let leg = |report: Reporter| async move {
-                    let arriving = ToStore::new(inner.node.blobs.inbox(), room, needed);
+                    let arriving = ToStore::new(&inner.node.blobs, room, needed);
                     let accepting =
                         inner.accept_wormhole(incoming, staging, &arriving, &canceller, &report);
                     telling(&canceller, cancel, accepting).await?;
@@ -280,6 +283,15 @@ async fn telling<T>(
     work.await
 }
 
+/// The name a file or folder of a sender gets here: its own where that is safe.
+fn name_here(path: &str) -> String {
+    let part = |part: &str| match safe_relative_path(part) {
+        Ok(_) => part.to_owned(),
+        Err(_) => safe_name(part),
+    };
+    path.split('/').map(part).collect::<Vec<_>>().join("/")
+}
+
 /// How a send that failed ends.
 fn send_error(error: Error) -> End {
     match error {
@@ -328,19 +340,23 @@ struct Arriving {
     needed: u64,
     staged: u64,
     stored: u64,
-    files: Vec<(String, TempTag)>,
+    files: Vec<(String, Hash)>,
+    /// Each file's from the moment it is stored: another receive that saves
+    /// the same bytes would delete them otherwise.
+    lease: Lease,
 }
 
 impl ToStore {
-    fn new(store: &Store, room: Room, needed: u64) -> Self {
+    fn new(blobs: &Blobs, room: Room, needed: u64) -> Self {
         Self {
-            store: store.clone(),
+            store: blobs.inbox().clone(),
             arriving: Arc::new(Mutex::new(Arriving {
                 room,
                 needed,
                 staged: 0,
                 stored: 0,
                 files: Vec::new(),
+                lease: blobs.receive_lease(),
             })),
         }
     }
@@ -356,11 +372,11 @@ impl ToStore {
     }
 
     /// The files that arrived, for the save.
-    fn take(&self, blobs: &crate::blobs::Blobs) -> (Collection, crate::blobs::Lease) {
-        let mut lease = blobs.receive_lease();
-        let files = std::mem::take(&mut lock(&self.arriving).files).into_iter();
-        let files = files.map(|(name, tag)| (name, lease.add(tag)));
-        (files.collect(), lease)
+    fn take(&self, blobs: &Blobs) -> (Collection, Lease) {
+        let mut arriving = lock(&self.arriving);
+        let files = std::mem::take(&mut arriving.files);
+        let lease = std::mem::replace(&mut arriving.lease, blobs.receive_lease());
+        (files.into_iter().collect(), lease)
     }
 }
 
@@ -379,7 +395,7 @@ impl Destination for ToStore {
         item: &Item,
         _: u64,
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
-        let name = super::peerdrop::shown_path(item);
+        let name = name_here(item.path.as_deref().unwrap_or_default());
         let to = self.clone();
         Box::pin(async move {
             let (chunks, rx) = mpsc::channel(8);
@@ -439,7 +455,9 @@ impl ItemWriter for Writer {
         Box::pin(async move {
             match adding.await {
                 Ok(Ok(tag)) => {
-                    lock(&to.arriving).files.push((name, tag));
+                    let mut arriving = lock(&to.arriving);
+                    let hash = arriving.lease.add(tag);
+                    arriving.files.push((name, hash));
                     ItemResult::new("", Status::Received)
                 }
                 _ => ItemResult::failed("", FailReason::NotSaved),
@@ -457,5 +475,56 @@ impl ItemWriter for Writer {
             let _ = self.chunks.send(Err(cut)).await;
             let _ = self.adding.await;
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests_network::Device;
+
+    #[test]
+    fn a_long_name_keeps_its_ending() {
+        let long = format!("{}.pdf", "x".repeat(244));
+        assert_eq!(name_here(&long), long);
+        assert_eq!(name_here(&format!("d/{long}")), format!("d/{long}"));
+        assert_eq!(name_here("d/what?.pdf"), "d/what_.pdf");
+        for bad in ["..", "CON", "\u{202E}x", &"x".repeat(300)] {
+            assert!(safe_relative_path(&name_here(bad)).is_ok(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_of_a_folder_outlives_another_receive_of_the_same_bytes() {
+        let device = Device::start("A").await;
+        let inner = &device.core.inner;
+        let blobs = &inner.node.blobs;
+        let room = inner.check_room(&ReceiveSink::DownloadDir, 1, 1, false);
+        let to = ToStore::new(blobs, room.unwrap(), 1);
+        let bytes = vec![7; 100_000];
+        let item = Item {
+            path: Some("d/a.bin".into()),
+            ..Item::default()
+        };
+        let mut writer = to.open(&item, 0).await.unwrap();
+        writer.write(bytes.clone().into()).await.unwrap();
+        assert!(writer.commit(Intent::default()).await.arrived());
+
+        // While the folder's next file arrives, another receive saves the same bytes.
+        let mut other = blobs.receive_lease();
+        let same = other.add(blobs.inbox().add_bytes(bytes).temp_tag().await.unwrap());
+        let out = tempfile::tempdir().unwrap();
+        let retiring = blobs.retiring();
+        (retiring.move_out(same, &out.path().join("a.bin")))
+            .await
+            .unwrap();
+        drop(other);
+        // Waits for the delete, if nothing else holds the bytes.
+        retiring.finish().await;
+
+        let (files, _lease) = to.take(blobs);
+        let (name, hash) = files.iter().next().unwrap();
+        assert_eq!((name.as_str(), *hash), ("d/a.bin", same));
+        assert!(blobs.inbox().blobs().has(*hash).await.unwrap());
     }
 }
