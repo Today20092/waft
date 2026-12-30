@@ -1,13 +1,26 @@
-//! The LocalSend adapter: sends with a LocalSend device's upload API. Its
-//! receives arrive through LocalSend's server as pushed files.
+//! The LocalSend adapter: files to and from LocalSend devices. The protocol is
+//! PeerDrop's adapter crate `peerdrop-localsend` (ADR 0026), which `localsend`
+//! runs. Files are saved as those of a PeerDrop app are, so a sender hears "OK"
+//! once its file is in the folder.
 
-use tokio::sync::watch;
+use std::collections::HashMap;
+use std::sync::Arc;
 
-use super::{End, Ended, Reporter, Step, cancelled};
+use peerdrop::wire::{DeclineReason, FailReason};
+use peerdrop::{Accepted, Canceller, Event, Events, SendEnd};
+use peerdrop_localsend::{Error, Offer, Peer, ReceiveReport};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::iroh::not_saved;
+use super::peerdrop::{Results, events, no_room};
+use super::wormhole::{outgoing, telling};
+use super::{End, Ended, Reporter, Step};
 use crate::Inner;
-use crate::localsend::{OutFile, Peer};
-use crate::platform::lock;
-use crate::transfer::{Content, Route, cut_short, item_of_each, stopped_short};
+use crate::error::CoreError;
+use crate::transfer::{
+    Consent, Content, OfferAnswer, OfferSender, Recipient, Route, cut_short, item_of_each,
+    stopped_short,
+};
 
 impl Inner {
     /// Sends `content` to a LocalSend device.
@@ -18,48 +31,138 @@ impl Inner {
         cancel: &watch::Receiver<bool>,
         report: &Reporter,
     ) -> Ended {
-        use crate::localsend::Step as Upload;
         report.report(Step::Connecting);
         let files = self.stored_files(content).await?;
         let items = item_of_each(files.iter().map(|(name, ..)| name.as_str()));
-        // The files their device said it has: a cancel doesn't take those back.
-        let taken = std::sync::Mutex::new(Vec::new());
-        let files = files
-            .into_iter()
-            .map(|(name, hash, size)| OutFile { name, hash, size })
-            .collect();
-        let me = self.localsend_info(None);
-        let upload =
-            self.localsend.upload(
-                &me,
-                &peer,
-                self.node.blobs.serving(),
-                files,
-                |step| match step {
-                    Upload::Waiting => report.report(Step::Waiting),
-                    Upload::Sending => {
-                        report.report(Step::Transferring);
-                        report.report(Step::Route(Route::Local));
-                    }
-                    Upload::Progress { done, total } => {
-                        report.report(Step::Progress { done, total })
-                    }
-                    Upload::Taken(file) => lock(&taken).push(file),
-                },
-            );
-        let mut cancel = cancel.clone();
-        tokio::select! {
-            biased;
-            delivered = upload => match delivered {
-                Ok(true) => Ok(End::Done),
-                Ok(false) => Ok(End::Declined),
-                // What it had taken by then is said to be there.
-                Err(error) => Err(cut_short(error, &items, &lock(&taken))),
-            },
-            // Dropping the upload tells the device.
-            () = cancelled(&mut cancel) => {
-                report.unless_all_sent(Err(stopped_short(&items, &lock(&taken))))
+        let files = outgoing(self.node.blobs.serving(), files);
+        let telling_app = report.clone();
+        let events = Events::new(move |event| match event {
+            Event::Offered => telling_app.report(Step::Waiting),
+            Event::Accepted => {
+                telling_app.report(Step::Transferring);
+                telling_app.report(Step::Route(Route::Local));
             }
+            Event::Progress { done, total } => {
+                let total = total.unwrap_or(done);
+                telling_app.report(Step::Progress { done, total });
+            }
+            _ => {}
+        });
+        let (me, canceller) = (self.localsend_profile(), Canceller::default());
+        let device = &self.localsend.device;
+        let sending = device.send(&me, &peer, None, files, canceller.token(), events);
+        let sent = telling(&canceller, cancel, sending).await;
+        if sent.declined.is_some() {
+            return Ok(End::Declined);
         }
+        // The files their device said it has: a cancel doesn't take those back.
+        let ends = || sent.items.iter().map(|item| item.end);
+        let taken: Vec<usize> = ends()
+            .enumerate()
+            .filter(|(_, end)| matches!(end, SendEnd::Received | SendEnd::Skipped))
+            .map(|(file, _)| file)
+            .collect();
+        if taken.len() == items.len() {
+            return Ok(End::Done);
+        }
+        if *cancel.borrow() {
+            return report.unless_all_sent(Err(stopped_short(&items, &taken)));
+        }
+        let damaged = SendEnd::Failed(FailReason::HashMismatch);
+        let why = match sent.error {
+            _ if ends().any(|end| end == SendEnd::Unconfirmed) => CoreError::Unconfirmed,
+            _ if ends().any(|end| end == damaged) => {
+                CoreError::network("a file arrived damaged on the device")
+            }
+            Some(Error::PinRequired) => CoreError::PinRequired,
+            Some(Error::Busy) => CoreError::Busy,
+            Some(Error::Source) => CoreError::storage("a file to send could not be read"),
+            // The crate's errors hold no name, address or token.
+            Some(error) => CoreError::network(error.to_string()),
+            None if sent.cancelled => CoreError::network("the device stopped the transfer"),
+            None => not_saved(),
+        };
+        Err(cut_short(why, &items, &taken))
+    }
+
+    /// Takes an offer of a LocalSend device. Asks the user (always: such a
+    /// device can't be a contact), answers on `answer`, and follows the receive
+    /// to its `report`. Dropping `answer`'s receiver means the question is over.
+    pub(crate) async fn receive_localsend(
+        self: Arc<Self>,
+        offer: Offer,
+        answer: mpsc::Sender<Result<Accepted, DeclineReason>>,
+        report: oneshot::Receiver<ReceiveReport>,
+    ) {
+        // Listed first, so the question can name the sender.
+        let from = self.nearby.saw_localsend(&offer.sender);
+        let Some(slot) = self.transfers.reserve_offer(&from) else {
+            let _ = answer.try_send(Err(DeclineReason::Busy));
+            return;
+        };
+        let listed = self.nearby.list().into_iter().find(|d| d.id == from);
+        let sender = listed.map(|d| OfferSender {
+            name: d.name,
+            photo: d.photo,
+            known: false,
+            app: None,
+        });
+        let recipient = Recipient::Nearby {
+            device_id: from.clone(),
+        };
+        let begun = self.begin_peerdrop(recipient.clone(), "", &offer.items, &HashMap::new());
+        let Ok((receive, offered)) = begun else {
+            let _ = answer.try_send(Err(DeclineReason::Internal));
+            return;
+        };
+        let id = &receive.id.clone();
+        let (inner, answer, recipient) = (&self, &answer, &recipient);
+        let (offer, offered, from) = (&offer, &offered, &from);
+        let carry = |sink: OfferAnswer, cancel: watch::Receiver<bool>| async move {
+            let Ok(sink) = sink else {
+                let _ = answer.try_send(Err(DeclineReason::UserDeclined));
+                return End::Cancelled;
+            };
+            let leg = |progress: Reporter| async move {
+                progress.report(Step::Route(Route::Local));
+                let place = inner.place(&sink, from, &offer.id, offered.len(), false);
+                let place = match place.await {
+                    Ok(place) => place,
+                    Err(error) => {
+                        let _ = answer.try_send(Err(DeclineReason::Internal));
+                        return Err(error.into());
+                    }
+                };
+                let canceller = Canceller::default();
+                let mut accepted = Accepted::new(place.destination(), canceller.token());
+                accepted.events = events(progress.clone(), 0);
+                if answer.try_send(Ok(accepted)).is_err() {
+                    return Err(End::Cancelled);
+                }
+                // None comes if the question ended just before the yes.
+                let received = telling(&canceller, &cancel, report).await;
+                let received = received.map_err(|_| End::Cancelled)?;
+                if let Some(Error::Refused(reason)) = received.error {
+                    let error = place.room_error().unwrap_or_else(|| no_room(reason));
+                    return Err(error.into());
+                }
+                let results = Results {
+                    items: received.items.into_iter().map(|i| i.result).collect(),
+                    cancelled: received.cancelled,
+                    error: None,
+                };
+                (inner.ended(id, &place, results, offered, 0, &progress)).await
+            };
+            inner.transfers.run_leg(id, recipient, leg).await
+        };
+        let consent = Consent::Ask {
+            slot,
+            sender,
+            instead_of: None,
+            drop_folder: None,
+        };
+        (self.transfers)
+            .run_receive(receive, consent, answer.closed(), carry)
+            .await;
     }
 }

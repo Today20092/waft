@@ -68,7 +68,7 @@ const MOST_FOLDERS: usize = 100;
 /// already-here skipping (#400), atomic non-overwriting renames, and crash-safe
 /// durability while avoiding per-file lock convoys and final-commit fsync stalls.
 #[derive(Clone)]
-pub(super) struct WaftFolder(Arc<FolderState>);
+pub(in crate::transfer::carrier) struct WaftFolder(Arc<FolderState>);
 
 struct FolderState {
     delivery: peerdrop::FolderDelivery,

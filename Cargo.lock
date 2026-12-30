@@ -4812,6 +4812,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "peerdrop-localsend"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ff683cdef2878be68c44f075283a7e6ac8e8c6b9b6bb57b3b3a2577b18ba487"
+dependencies = [
+ "blake3",
+ "bytes",
+ "data-encoding",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "n0-future",
+ "peerdrop",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "socket2",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "peerdrop-wormhole"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7803,18 +7828,15 @@ dependencies = [
  "n0-watcher",
  "noq-udp",
  "peerdrop",
+ "peerdrop-localsend",
  "peerdrop-wormhole",
- "rcgen",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "socket2",
  "specta",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
- "tokio-rustls",
  "tokio-websockets",
  "tracing",
  "tracing-subscriber",

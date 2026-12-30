@@ -52,7 +52,7 @@ jobs:
           filters: |
             peerdrop:
               - 'crates/waft-core/src/transfer/carrier{.rs,/**}'
-              - 'crates/waft-core/src/localsend/**'
+              - 'crates/waft-core/src/localsend{.rs,/**}'
               - 'Cargo.lock'
               - 'crates/waft-core/src/app_tokens.rs'
               - 'crates/waft-core/Cargo.toml'

@@ -418,7 +418,7 @@ impl Core {
     pub async fn shutdown(&self) {
         #[cfg(not(target_family = "wasm"))]
         {
-            self.inner.localsend.set_enabled(false);
+            self.inner.localsend.shutdown();
             self.inner.peer_links.shutdown();
         }
         self.inner.node.shutdown().await;
