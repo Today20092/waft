@@ -82,7 +82,13 @@ async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
     r.core.respond_to_offer(&offer.id, true).unwrap();
     r.progress(&offer.id).await;
     a.core.set_backgrounded(true);
-    assert_ne!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    r.until(|core| {
+        let list = core.transfers();
+        let direct = list.iter().find(|t| t.id == offer.id).unwrap();
+        let mut states = direct.states.values();
+        states.any(|s| *s == RecipientState::Waiting)
+    })
+    .await;
 
     let store = &h.core.inner.held;
     let copy = &store.list()[0].id;
@@ -91,6 +97,10 @@ async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
     let held = r.asked().await;
     r.core.respond_to_offer(&held.id, true).unwrap();
     assert_eq!(r.finished(&held.id).await, TransferOutcome::Completed);
+    r.until(|core| !core.inner.transfers.is_running(&offer.id))
+        .await;
+    let rows: Vec<_> = r.core.history().into_iter().map(|h| h.id).collect();
+    assert_eq!(rows, [held.id], "the holder's copy has the row");
 
     a.core.set_backgrounded(false);
     assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);

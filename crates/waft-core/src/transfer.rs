@@ -53,7 +53,7 @@ use carrier::iroh::not_saved;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 pub(crate) use carrier::peerdrop::Handler as PeerDrop;
 pub(crate) use carrier::peerdrop::{
-    WAFT_EXPERIMENTS, host as peerdrop_host, profile as peerdrop_profile,
+    PausedReceives, WAFT_EXPERIMENTS, host as peerdrop_host, profile as peerdrop_profile,
 };
 use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
