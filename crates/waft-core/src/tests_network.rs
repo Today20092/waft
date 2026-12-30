@@ -13,6 +13,7 @@ use crate::pairing::Flow;
 use crate::*;
 
 mod bench;
+mod codes;
 mod devices;
 mod discovery;
 mod drop_folders;

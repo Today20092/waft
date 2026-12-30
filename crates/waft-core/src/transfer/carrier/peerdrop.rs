@@ -649,6 +649,44 @@ fn on_event(report: &Reporter, total: u64, resumed: &AtomicU64, event: Event) {
     }
 }
 
+/// A stored blob to send.
+pub(super) fn blob_source(store: &iroh_blobs::api::Store, hash: iroh_blobs::Hash) -> Source {
+    let store = store.clone();
+    Source::new(move || {
+        // Whole chunk groups: `blobs().reader` reads 1 KiB at a time, which
+        // held a hand-off to about 5 MiB/s (#325). A short store ends the pipe
+        // early and the item fails.
+        #[cfg(not(target_family = "wasm"))]
+        let reader = {
+            use n0_future::StreamExt;
+            use tokio::io::AsyncWriteExt;
+            let (pipe, mut writer) = tokio::io::duplex(1024 * 1024);
+            let chunks = crate::transfer::blob_bytes(&store, hash);
+            n0_future::task::spawn(async move {
+                let mut chunks = std::pin::pin!(chunks);
+                while let Some(Ok(chunk)) = chunks.next().await {
+                    if writer.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            pipe
+        };
+        // A browser blob reader is local to its task. Only the bounded pipe
+        // crosses PeerDrop's Send boundary there.
+        #[cfg(target_family = "wasm")]
+        let reader = {
+            let (pipe, mut writer) = tokio::io::duplex(64 * 1024);
+            let mut reader = store.blobs().reader(hash);
+            n0_future::task::spawn(async move {
+                let _ = tokio::io::copy(&mut reader, &mut writer).await;
+            });
+            pipe
+        };
+        Box::pin(async move { Ok(Box::pin(reader) as SourceReader) })
+    })
+}
+
 /// An item's id: a later attempt at only some of the files names them the same.
 fn item_id(name: &str) -> String {
     blake3::hash(name.as_bytes()).to_hex()[..16].to_owned()
@@ -1181,7 +1219,7 @@ struct Offered {
 
 /// Where `item` goes, as a person may read it: the name it is saved under, so
 /// no hidden character can disguise what it is.
-fn shown_path(item: &Item) -> String {
+pub(super) fn shown_path(item: &Item) -> String {
     let path = item.path.as_deref().unwrap_or("message.txt");
     let parts: Vec<_> = path.split('/').map(crate::text::safe_name).collect();
     parts.join("/")

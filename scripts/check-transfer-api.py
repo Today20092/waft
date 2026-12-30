@@ -10,7 +10,8 @@ CORE = ROOT / "crates/waft-core"
 # Retire each exception with the corresponding migration in #843.
 CARRIERS = {"peerdrop", "iroh", "localsend", "wormhole"}
 LEGACY = {"iroh", "iroh-blobs", "iroh-mdns-address-lookup", "iroh-dns", "iroh-base"}
-UPSTREAM = "https://github.com/Today20092/peerdrop"
+# The SDK and its adapter crates that Waft uses, all as released on crates.io.
+UPSTREAM = {"peerdrop", "peerdrop-wormhole"}
 
 
 def carriers(source):
@@ -28,10 +29,9 @@ def dependencies(manifest):
 
 
 def check_dependency(name, spec, core):
-    if name == "peerdrop":
-        if not (core and spec.get("git") == UPSTREAM
-                and re.fullmatch(r"v\d+\.\d+\.\d+", spec.get("tag", ""))):
-            return "Use the public PeerDrop release tag in waft-core"
+    if name in UPSTREAM:
+        if not core or {"git", "path", "registry"} & spec.keys():
+            return f"Use the {name} release from crates.io, in waft-core"
     elif name.startswith(("iroh", "localsend", "local-send", "wormhole", "magic-wormhole", "sendme", "peerdrop-")):
         if not core or name not in LEGACY:
             return f"Route {name} through PeerDrop (ADR 0026)"
@@ -48,7 +48,7 @@ class TransferAPI(unittest.TestCase):
         for patches in workspace.get("patch", {}).values():
             for alias, spec in patches.items():
                 name = spec.get("package", alias) if isinstance(spec, dict) else alias
-                self.assertNotEqual(name, "peerdrop", "Do not patch the released SDK")
+                self.assertNotIn(name, UPSTREAM, "Do not patch the released SDK")
         for pattern in workspace["workspace"]["members"]:
             for member in ROOT.glob(pattern):
                 manifest = tomllib.loads((member / "Cargo.toml").read_text("utf-8"))
@@ -66,7 +66,10 @@ class TransferAPI(unittest.TestCase):
         self.assertTrue(check_dependency(name, spec, True))
         self.assertTrue(check_dependency("peerdrop", {"path": "../peerdrop"}, True))
         self.assertTrue(check_dependency("iroh", {}, False))
-        self.assertIsNone(check_dependency("peerdrop", {"git": UPSTREAM, "tag": "v1.2.3"}, True))
+        self.assertTrue(check_dependency("peerdrop", {"git": "https://github.com/Today20092/peerdrop"}, True))
+        self.assertTrue(check_dependency("peerdrop-new", {}, True))
+        self.assertTrue(check_dependency("peerdrop-wormhole", {}, False))
+        self.assertIsNone(check_dependency("peerdrop-wormhole", {"version": "0.1.0"}, True))
 
 
 if __name__ == "__main__":

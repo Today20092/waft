@@ -1748,11 +1748,7 @@ impl Inner {
                     self.send_localsend(content, peer, cancel, report).await
                 }
                 #[cfg(not(target_family = "wasm"))]
-                Some((_, Carrier::Wormhole)) => {
-                    let sent = self.send_wormhole(content, report);
-                    let ended = until_cancelled(cancel.clone(), sent).await;
-                    report.unless_all_sent(ended)
-                }
+                Some((_, Carrier::Wormhole)) => self.send_wormhole(content, cancel, report).await,
             }
         };
         match work.await {
@@ -1795,62 +1791,6 @@ impl Inner {
                 self.receive_collection(ticket, sink).await
             }
         }
-    }
-
-    /// Receives from a Wormhole sender. The code is the consent, as a link is:
-    /// nothing asks. A wrong code fails here with [`CoreError::WrongCode`].
-    #[cfg(not(target_family = "wasm"))]
-    async fn receive_wormhole(
-        self: &Arc<Self>,
-        code: crate::wormhole::Code,
-        sink: ReceiveSink,
-    ) -> Result<TransferId> {
-        // TODO(waft): begin the transfer before joining, so a receive can be
-        // cancelled while it waits for the sender (up to a minute). Today the
-        // call returns the join's error, such as a wrong code, and items come
-        // from the offer, so this needs a Started without items.
-        let incoming = self.wormhole.receive(code).await?;
-        // Every early return below drops `incoming`, which turns the offer down.
-        let listing = incoming.listing();
-        let (items, total) =
-            top_level(listing.iter().map(|(name, size)| (name.as_str(), *size)))
-                .ok_or_else(|| CoreError::invalid("the sender's sizes don't add up"))?;
-        let room = self.check_room(&sink, incoming.room(), incoming.room(), false)?;
-        let folders = folder_names(listing.iter().map(|(name, _)| name.as_str()));
-        let receive = self.begin_receive(Recipient::Wormhole, items, folders)?;
-        let id = receive.id.clone();
-        let (inner, task_id) = (self.clone(), id.clone());
-        n0_future::task::spawn(async move {
-            let expected = (total, incoming.count());
-            let (inner, task_id) = (&inner, &task_id);
-            let carry = |sink: OfferAnswer, cancel| async move {
-                let Ok(sink) = sink else {
-                    return End::Cancelled;
-                };
-                let cancel = &cancel;
-                let leg = |report: Reporter| async move {
-                    let (to, mut pushed) = mpsc::channel(16);
-                    let receiving = inner.accept_wormhole(incoming, to, &report);
-                    // Saving ends the receive, once it has every file.
-                    let into = (sink, room);
-                    let saving =
-                        inner.save_pushed(task_id, expected, &mut pushed, into, cancel, &report);
-                    tokio::select! {
-                        ended = saving => ended,
-                        () = receiving => unreachable!("receiving never ends by itself"),
-                    }
-                };
-                let from = Recipient::Wormhole;
-                inner.transfers.run_leg(task_id, &from, leg).await
-            };
-            let given = Consent::Given(sink);
-            let gone = std::future::pending::<()>();
-            inner
-                .transfers
-                .run_receive(receive, given, gone, carry)
-                .await;
-        });
-        Ok(id)
     }
 
     /// Opens a sealed send's header (ADR 0012) and checks it describes the
@@ -2128,7 +2068,7 @@ impl Inner {
             .await;
     }
 
-    /// A pushed receive's leg (LocalSend, Wormhole): collects `count` pushed
+    /// A pushed receive's leg (LocalSend): collects `count` pushed
     /// files into the store, then saves them.
     #[cfg(not(target_family = "wasm"))]
     async fn save_pushed(
@@ -2142,11 +2082,7 @@ impl Inner {
     ) -> Ended {
         report.report(Step::Transferring);
         let progress = |done| report.report(Step::Progress { done, total });
-        let mut items = Vec::new();
-        let of_each = &mut items;
-        let landed = &target::Landed::default();
-        let work = async {
-            let store = self.node.blobs.inbox();
+        let collecting = async {
             let mut collection = Collection::default();
             // Held through the save, which drops each entry it moves out.
             let mut lease = self.node.blobs.receive_lease();
@@ -2173,11 +2109,35 @@ impl Inner {
                     Some(Pushed::Stopped) | None => return Err(End::Cancelled),
                 }
             }
-            progress(total);
+            Ok((collection, lease))
+        };
+        self.save_stored(id, total, collecting, &sink, cancel, report)
+            .await
+    }
+
+    /// Saves the files `collecting` puts in the store, once it has them all.
+    /// The caller holds their room until this ends.
+    #[cfg(not(target_family = "wasm"))]
+    async fn save_stored(
+        &self,
+        id: &TransferId,
+        total: u64,
+        collecting: impl Future<Output = Ended<(Collection, crate::blobs::Lease)>>,
+        sink: &ReceiveSink,
+        cancel: &watch::Receiver<bool>,
+        report: &Reporter,
+    ) -> Ended {
+        let mut items = Vec::new();
+        let of_each = &mut items;
+        let landed = &target::Landed::default();
+        let work = async {
+            let store = self.node.blobs.inbox();
+            let (collection, mut lease) = collecting.await?;
+            report.report(Step::Progress { done: total, total });
             let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
             let files = self.collection_files(root).await?;
             *of_each = item_of_each(files.iter().map(|(name, _)| name.as_str()));
-            let target = self.target(&sink, files.len()).await?;
+            let target = self.target(sink, files.len()).await?;
             let cancel = cancel.clone();
             let saved = self
                 .save(id, &target, files, Some(total), None, cancel, landed)
@@ -2967,7 +2927,7 @@ fn link_expired() -> CoreError {
 enum ReceiveSource<'a> {
     PeerDrop(&'a str),
     #[cfg(not(target_family = "wasm"))]
-    Wormhole(crate::wormhole::Code),
+    Wormhole(peerdrop_wormhole::Code),
     LinkShare(BlobTicket),
     BareTicket(BlobTicket),
 }
@@ -2982,7 +2942,7 @@ impl<'a> ReceiveSource<'a> {
             return Ok(Self::PeerDrop(ticket));
         }
         #[cfg(not(target_family = "wasm"))]
-        if let Some(code) = crate::wormhole::parse_code(ticket) {
+        if let Some(code) = carrier::wormhole::parse_code(ticket) {
             return code.map(Self::Wormhole);
         }
         // TODO(waft): Wormhole in the browser needs the mailbox and the transit

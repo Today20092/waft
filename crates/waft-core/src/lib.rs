@@ -36,8 +36,6 @@ mod text;
 mod transfer;
 mod usage;
 mod waft_profile;
-#[cfg(not(target_family = "wasm"))]
-mod wormhole;
 
 use std::sync::Arc;
 
@@ -133,8 +131,9 @@ pub(crate) struct Inner {
     intent_batcher: Arc<app_tokens::IntentBatcher>,
     #[cfg(not(target_family = "wasm"))]
     localsend: localsend::LocalSend,
-    #[cfg(not(target_family = "wasm"))]
-    wormhole: wormhole::Wormhole,
+    /// Tests: the servers Wormhole codes use.
+    #[cfg(test)]
+    wormhole: std::sync::Mutex<peerdrop_wormhole::Options>,
     outbox: outbox::Outbox,
     drop_folders: Arc<drop_folder::DropFolders>,
     usage: usage::Usage,
@@ -211,8 +210,8 @@ impl Core {
             peer_links: peer_link::PeerLinks::new(platform.peer_link()),
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref(), platform.as_ref())?,
-            #[cfg(not(target_family = "wasm"))]
-            wormhole: wormhole::Wormhole::new(),
+            #[cfg(test)]
+            wormhole: Default::default(),
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
@@ -250,6 +249,7 @@ impl Core {
         {
             // A crash leaves the part files it was writing; a day is past any live receive.
             let day = std::time::Duration::from_secs(24 * 60 * 60);
+            inner.sweep_staging();
             let dirs = inner.save_folders();
             tokio::task::spawn_blocking(move || {
                 dirs.iter().for_each(|dir| transfer::sweep_parts(dir, day))

@@ -1100,16 +1100,6 @@ dependencies = [
 
 [[package]]
 name = "core-foundation"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e195e091a93c46f7102ec7818a2aa394e1e1771c3ab4825963fa03e45afb8f"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
-
-[[package]]
-name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
@@ -1131,7 +1121,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "064badf302c3194842cf2c5d61f56cc88e54a759313879cdf03abdd27d0c3b97"
 dependencies = [
  "bitflags",
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-graphics-types",
  "foreign-types",
  "libc",
@@ -1144,7 +1134,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d44a101f213f6c4cdc1853d4b78aef6db6bdfa3468798cc1d9912f4735013eb"
 dependencies = [
  "bitflags",
- "core-foundation 0.10.1",
+ "core-foundation",
  "libc",
 ]
 
@@ -2710,9 +2700,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.21"
+version = "0.1.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
+checksum = "3ed6bc133d1596e01ed1c7cffec4c4e3cf6de9ff0e22bd3e805c89977614a2a7"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2727,7 +2717,8 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
- "system-configuration 0.7.0",
+ "sync_wrapper",
+ "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
@@ -3916,7 +3907,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "simple-dns",
- "system-configuration 0.8.0",
+ "system-configuration",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -4839,8 +4830,9 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.3.0"
-source = "git+https://github.com/Today20092/peerdrop?tag=v0.3.0#0ffdb9f5632e2b2e2462efa9c4f5e267a1ab2ba7"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b6d97a50a67f202ecc8df5907efe198f6d06ce3094df92cbb48b1c5d7c54621"
 dependencies = [
  "acto",
  "blake3",
@@ -4852,6 +4844,7 @@ dependencies = [
  "hickory-proto",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "hyper-util",
  "icu_normalizer",
  "iroh",
  "iroh-base",
@@ -4875,6 +4868,35 @@ dependencies = [
  "windows-sys 0.101.0",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "peerdrop-wormhole"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13212cd400df2e8353e42ae894f9c93d73b19a2ce9c91d349ea5dfd2abb28971"
+dependencies = [
+ "blake3",
+ "bytes",
+ "crc32fast",
+ "crypto_secretbox",
+ "data-encoding",
+ "flate2",
+ "getrandom 0.4.3",
+ "hkdf 0.12.4",
+ "http",
+ "n0-future",
+ "peerdrop",
+ "percent-encoding",
+ "rustls",
+ "serde_json",
+ "sha2 0.10.9",
+ "spake2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-websockets",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -5662,7 +5684,7 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
 dependencies = [
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "jni 0.22.4",
  "log",
@@ -5844,7 +5866,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
  "bitflags",
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "libc",
  "security-framework-sys",
@@ -6599,23 +6621,12 @@ dependencies = [
 
 [[package]]
 name = "system-configuration"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
-dependencies = [
- "bitflags",
- "core-foundation 0.9.4",
- "system-configuration-sys",
-]
-
-[[package]]
-name = "system-configuration"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "501336eb7ba9e417300a6a0fa985721065467aa83a6dcf0422a8e43e4c0328fa"
 dependencies = [
  "bitflags",
- "core-foundation 0.10.1",
+ "core-foundation",
  "system-configuration-sys",
 ]
 
@@ -6664,7 +6675,7 @@ dependencies = [
  "async-channel",
  "bitflags",
  "block2",
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-graphics",
  "crossbeam-channel",
  "dbus",
@@ -7856,11 +7867,8 @@ dependencies = [
  "blake3",
  "bytes",
  "chacha20poly1305",
- "crc32fast",
- "crypto_secretbox",
  "curve25519-dalek 5.1.0",
  "data-encoding",
- "flate2",
  "getrandom 0.3.4",
  "hkdf 0.12.4",
  "http-body-util",
@@ -7879,13 +7887,13 @@ dependencies = [
  "noq-proto",
  "noq-udp",
  "peerdrop",
+ "peerdrop-wormhole",
  "rcgen",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "socket2",
- "spake2",
  "specta",
  "tempfile",
  "thiserror 2.0.21",
@@ -7895,7 +7903,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "web-time",
- "webpki-roots",
  "windows-sys 0.61.2",
 ]
 
