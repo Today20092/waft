@@ -95,9 +95,14 @@ const where = () =>
 	evaluate(
 		`location.pathname + (document.querySelector('[role=dialog]') ? ' + sheet' : '')`
 	)
+/** A page opened under a sheet is on the screen once Back closes the sheet there. */
+const ready = `!document.querySelector('[role=dialog]') || !!history.state?.waftSheet`
 
 /** The window that takes the keys. A system dialog can, while Waft still counts as in front. */
 const focus = () => adb('shell', 'dumpsys window | grep mCurrentFocus || true')
+
+/** Android's dialog over an app that stopped answering (#941). It takes every later key, so those Backs say nothing. */
+const frozen = () => focus().match(/Application Not Responding[^}]*/)?.[0]
 
 /** Where Waft is, for a miss: also which sheet is open and which window takes the keys. */
 const state = async () =>
@@ -170,7 +175,9 @@ async function checkBack(when) {
 			// Again until the page answers: a slow emulator can lose the call.
 			const tap = `!!${control} && (${control}.click(), true)`
 			await until(async () => (await where()) === shows || evaluate(tap), 15)
-			if (!(await until(async () => (await where()) === shows, 15)))
+			const there = async () =>
+				(await where()) === shows && (await evaluate(ready))
+			if (!(await until(there, 15)))
 				throw new Error(`no ${shows}, but ${await state()}`)
 			// Back closes the sheet, then shows the page under it.
 			if (/sheet$/.test(been.at(-1)))
@@ -182,6 +189,7 @@ async function checkBack(when) {
 			adb('shell', 'input keyevent KEYCODE_BACK')
 			const back = await until(async () => (await where()) === been.at(-1), 15)
 			const stayed = inFront()
+			if (!back && frozen()) throw new Error(`Back from ${from} froze`)
 			check(
 				`${when}: Back from ${from} to ${been.at(-1)}`,
 				back && stayed,
@@ -195,6 +203,7 @@ async function checkBack(when) {
 	if (!inFront()) await open()
 	adb('shell', 'input keyevent KEYCODE_BACK')
 	const left = await windowGone()
+	if (!left && frozen()) throw new Error('Back on Send froze')
 	check(`${when}: Back on Send leaves Waft`, left, left ? '' : await state())
 }
 
@@ -225,8 +234,8 @@ async function round(when, prepare) {
 			)
 			why = error.message
 			// Final: a fresh start would take the dialog away and hide it.
-			const [stuck] = focus().match(/Application Not Responding[^}]*/) ?? []
-			if (stuck) return check(when, false, stuck)
+			const dialog = frozen()
+			if (dialog) return check(`${when}: ${dialog}`, false, why)
 		}
 	}
 	check(when, false, `could not be driven: ${why}\n${lastEnds()}`)
