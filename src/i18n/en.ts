@@ -17,6 +17,12 @@ export const en = {
 	// Send
 	'sendScreen.title': 'Send',
 	'sendScreen.sendTo': 'Send to',
+	'sendScreen.who': 'Send to who?',
+	'sendScreen.edit': 'Add or remove',
+	'sendScreen.editDone': 'Done',
+	'sendScreen.nobodyTitle': 'No one here yet',
+	'sendScreen.nobodyBody':
+		'Send it with a link they open in any browser, or add them so next time takes a tap.',
 	'sendScreen.add': 'Add',
 	'sendScreen.addContact': 'Add a contact',
 	'sendScreen.emptyLink': 'Or send with a link',
@@ -53,11 +59,12 @@ export const en = {
 	'sendScreen.choose': 'Choose what to send',
 	'sendScreen.pickWho': 'Pick who to send to',
 	'sendScreen.sendToOne': 'Send to {name}',
+	'sendScreen.sendToTwo': 'Send to {first} and {second}',
 	'sendScreen.sendToMany': {
 		one: 'Send to {name} and {count} other',
 		other: 'Send to {name} and {count} others',
 	},
-	'sendScreen.shareLink': 'Share a link',
+	'sendScreen.shareLink': 'Share a link or QR code',
 	'sendScreen.share': 'Share',
 	'sendScreen.tabLink': 'Link',
 	'sendScreen.tabCode': 'Wormhole code',

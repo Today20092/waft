@@ -112,7 +112,7 @@ Want a script, an app or an AI agent to exchange files with Waft? Start with [Pe
 
 ## Build from source
 
-Waft is a [Tauri 2](https://tauri.app) app. A React interface sits over one Rust core, which also runs in the browser as WebAssembly and, with no screen at all, as [`waft-holder`](crates/waft-holder) on an always-on machine.
+Waft is a [Tauri 2](https://tauri.app) app. A React interface sits over one Rust core, which also runs in the browser as WebAssembly and, with no screen at all, as [`waft-holder`](docs/headless-holder.md) on an always-on machine.
 
 <p align="center">
   <picture>

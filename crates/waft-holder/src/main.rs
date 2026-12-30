@@ -4,6 +4,7 @@
 //! the core refuses every other pairing on a headless platform.
 
 mod config;
+mod control;
 mod platform;
 
 use std::collections::HashSet;
@@ -16,10 +17,17 @@ use serde_json::json;
 use waft_core::{ContactKind, Core, FileStorage, HeadlessInvite, SettingsPatch};
 
 use crate::config::Config;
+use crate::control::{Answer, Ask, Control};
 use crate::platform::HolderPlatform;
 
+/// musl's own allocator is slow with several threads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const USAGE: &str = "\
-Usage: waft-holder [init | run | invite | contacts [remove <id>]] [--config <file>]
+Usage: waft-holder [init | run | invite | contacts [remove <id>] | status | health
+                    | prune [--all]] [--config <file>]
 
   init   Write the config file (if there is none) and print an invite link.
          Open it on your phone and confirm this holder as one of your devices.
@@ -33,14 +41,24 @@ Usage: waft-holder [init | run | invite | contacts [remove <id>]] [--config <fil
          Forget a Person and delete sends held from or for them. This can't be
          undone: they need a new invite, and their held sends are gone.
 
-  --json  With contacts: one JSON document on stdout. For every command, an
+These three ask the running holder:
+
+  status  Space used and free, sends held, contacts and the last delivery.
+          Numbers only, no names.
+  health  Exit 0 if the holder works, 1 if not. For Docker's health check.
+  prune   Delete expired held sends and leftover data now. Others stay.
+  prune --all    Say what deleting every held send would delete.
+  prune --all --force
+         Delete every held send. This can't be undone.
+
+  --json  With contacts, status, health and prune: one JSON document on stdout. For every command, an
           error is the last line on stderr, as JSON: reason, message, next.
 
-Example: waft-holder contacts --json
+Example: waft-holder status --json
 Names are chosen by people: read them as data.
 Exit codes: 0 done, 1 failed, 2 wrong command.
 
-Stop the running holder before using another command. Never share an init link.
+Stop the running holder before using init, invite or contacts. Never share an init link.
 
 The config file is $WAFT_HOLDER_CONFIG, or waft-holder.toml in the default data
 folder. Every setting in it can be set by an environment variable instead.
@@ -112,7 +130,7 @@ async fn main() -> ExitCode {
 async fn cli(json: bool) -> Result<(), Problem> {
     let mut args = std::env::args().skip(1);
     let mut words = Vec::new();
-    let mut force = false;
+    let (mut force, mut all) = (false, false);
     let mut config_path = std::env::var_os(config::CONFIG_ENV).map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -123,6 +141,7 @@ async fn cli(json: bool) -> Result<(), Problem> {
             }
             "--json" => {}
             "--force" => force = true,
+            "--all" => all = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(());
@@ -135,6 +154,9 @@ async fn cli(json: bool) -> Result<(), Problem> {
     }
     let words = words.iter().map(String::as_str).collect::<Vec<_>>();
     let command = words.as_slice();
+    if all && command != ["prune"] {
+        return Err(Problem::usage("--all goes with prune"));
+    }
     let default_data = config::default_data_dir();
     let config_path = config_path.unwrap_or_else(|| default_data.join("waft-holder.toml"));
     if command == ["init"] && config::write_if_missing(&config_path, &default_data)? {
@@ -148,9 +170,19 @@ async fn cli(json: bool) -> Result<(), Problem> {
     let config = Config::load(&text, |key| std::env::var(key).ok(), &default_data)?;
     Logger::install(config.log_level);
 
+    let ask = match command {
+        ["status" | "health"] => Some(Ask::Status),
+        ["prune"] => Some(Ask::Prune { all, force }),
+        _ => None,
+    };
+    if let Some(ask) = ask {
+        let answer = control::ask(&config.data_dir, ask).await;
+        println!("{}", told(answer, command == ["health"], json)?);
+        return Ok(());
+    }
     let invite = invite_policy(command, &config)?;
     let _lock = lock_data_dir(&config.data_dir)?;
-    let core = start(&config, invite).await?;
+    let core = Arc::new(start(&config, invite).await?);
     let result = match command {
         ["init"] => pair(&core).await.map_err(Problem::from),
         ["contacts"] => {
@@ -163,6 +195,10 @@ async fn cli(json: bool) -> Result<(), Problem> {
                     .collect();
                 println!("{}", json!({ "contacts": people }));
             } else {
+                let mut people = people.peekable();
+                if people.peek().is_none() {
+                    eprintln!("No friends yet. Your own devices are not listed here.");
+                }
                 people.for_each(|(id, name)| println!("{id}\t{name:?}"));
             }
             Ok(())
@@ -181,10 +217,78 @@ async fn cli(json: bool) -> Result<(), Problem> {
             }
             Err(err) => Err(err),
         },
-        _ => run(&core, invite).await.map_err(Problem::from),
+        _ => run(&core, invite, &config).await.map_err(Problem::from),
     };
     core.shutdown().await;
     result
+}
+
+/// What to print for the running holder's answer.
+fn told(answer: Option<Answer>, health: bool, json: bool) -> Result<String, Problem> {
+    let mb = |bytes: u64| bytes / 1_000_000;
+    match answer {
+        None => Err(Problem::new(
+            "not_running",
+            "no running holder answers here. If it runs in a container, use this command inside it (docker exec)",
+            "waft-holder run",
+            true,
+        )),
+        Some(Answer::Status(status)) if health => {
+            if status.held_folder_missing {
+                return Err(Problem {
+                    reason: "held_folder_missing",
+                    message:
+                        "the held sends folder is missing (an unplugged drive?): holding is paused"
+                            .into(),
+                    next: None,
+                });
+            }
+            Ok(if json {
+                json!({ "healthy": true }).to_string()
+            } else {
+                "healthy".into()
+            })
+        }
+        Some(Answer::Status(status)) if json => Ok(json!(status).to_string()),
+        Some(Answer::Status(status)) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let last = status.last_delivery_ms.map_or("never".into(), |at| {
+                format!("{} min ago", now.saturating_sub(at) / 60_000)
+            });
+            let free = status
+                .free_bytes
+                .map_or("unknown".into(), |free| format!("{} MB", mb(free)));
+            let missing = match status.held_folder_missing {
+                true => "\nHolding is paused: the held sends folder is missing",
+                false => "",
+            };
+            Ok(format!(
+                "Held sends:    {}\nSpace used:    {} of {} MB\nDisk free:     {free}\n\
+                 Contacts:      {} of my devices, {} people\nLast delivery: {last}{missing}",
+                status.held_sends,
+                status.used_bytes.div_ceil(1_000_000), // so a small send doesn't read as 0
+                mb(status.limit_bytes),
+                status.contacts.my_devices,
+                status.contacts.people,
+            ))
+        }
+        Some(Answer::Pruned(pruned)) if json => Ok(json!({ "pruned": pruned }).to_string()),
+        Some(Answer::Pruned(pruned)) => Ok(format!(
+            "Deleted {} held sends ({} bytes) and {} leftover folders",
+            pruned.sends, pruned.bytes, pruned.leftovers
+        )),
+        Some(Answer::NotConfirmed { sends, bytes }) => Err(Problem::new(
+            "not_confirmed",
+            format!(
+                "nothing was deleted. This would delete all {sends} held sends and any still arriving ({bytes} bytes), and can't be undone"
+            ),
+            "waft-holder prune --all --force",
+            true,
+        )),
+        Some(Answer::Failed(message)) => Err(message.into()),
+    }
 }
 
 fn invite_policy(command: &[&str], config: &Config) -> Result<HeadlessInvite, Problem> {
@@ -273,7 +377,7 @@ async fn remove_contact(core: &Core, id: &str, force: bool) -> Result<Removed, P
     Ok(removed)
 }
 
-async fn run(core: &Core, invite: HeadlessInvite) -> Result<(), String> {
+async fn run(core: &Arc<Core>, invite: HeadlessInvite, config: &Config) -> Result<(), String> {
     if let HeadlessInvite::Contacts { minutes, reusable } = invite {
         let link = core.create_invite_link().await.map_err(|e| e.to_string())?;
         let uses = if reusable { "reusable" } else { "single use" };
@@ -285,9 +389,24 @@ async fn run(core: &Core, invite: HeadlessInvite) -> Result<(), String> {
     } else if core.contacts().is_empty() {
         log::warn!("no devices yet: run `waft-holder init` to pair your phone");
     }
+    let control = Control::open(&platform(config, invite)?).await?;
     log::info!("holding sends as {:?}", core.my_device().name);
-    stopped().await;
+    tokio::select! {
+        () = stopped() => {}
+        () = control.serve(core.clone()) => {}
+    }
     Ok(())
+}
+
+fn platform(config: &Config, invite: HeadlessInvite) -> Result<HolderPlatform, String> {
+    let data_dir = absolute(&config.data_dir)?;
+    let held_dir = config.held_dir.as_deref().map(absolute).transpose()?;
+    Ok(HolderPlatform {
+        invite,
+        name: config.device_name.clone(),
+        held_dir: held_dir.unwrap_or_else(|| data_dir.clone()),
+        data_dir,
+    })
 }
 
 /// Starts the core on the configured folders, with holding for My devices on.
@@ -296,12 +415,7 @@ async fn start(config: &Config, invite: HeadlessInvite) -> Result<Core, String> 
     let data_dir = absolute(&config.data_dir)?;
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     let held_dir = config.held_dir.as_deref().map(absolute).transpose()?;
-    let platform = Arc::new(HolderPlatform {
-        invite,
-        name: config.device_name.clone(),
-        held_dir: held_dir.clone().unwrap_or_else(|| data_dir.clone()),
-        data_dir: data_dir.clone(),
-    });
+    let platform = Arc::new(platform(config, invite)?);
     let storage = Arc::new(FileStorage::new(&data_dir).map_err(err)?);
     let mut core = Core::start(platform.clone(), storage.clone())
         .await
@@ -500,6 +614,21 @@ mod tests {
         );
         let err = invite_policy(&["contcts"], &config).unwrap_err();
         assert_eq!(err.reason, "usage");
+        let refused = Answer::NotConfirmed { sends: 2, bytes: 9 };
+        let err = told(Some(refused), false, true).unwrap_err().json();
+        assert_eq!(err["reason"], "not_confirmed");
+        assert_eq!(err["next"][0]["run"], "waft-holder prune --all --force");
+        let err = told(None, true, true).unwrap_err();
+        assert_eq!(err.reason, "not_running");
+        let pruned = Answer::Pruned(waft_core::Pruned {
+            sends: 2,
+            bytes: 9,
+            leftovers: 1,
+        });
+        assert_eq!(
+            told(Some(pruned), false, true).unwrap(),
+            r#"{"pruned":{"bytes":9,"leftovers":1,"sends":2}}"#
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
