@@ -1,11 +1,11 @@
 // Measures Waft's size, connection counts and speed (#268, #269).
 //   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>]
 //     [--same-code] [--json]
-// Groups: web, wasm, desktop, android are sizes, shown against bench/budgets.json and never
+// Groups: web, wasm, desktop, android, holder are sizes, shown against bench/budgets.json and never
 // failing; counts are held to it (over budget exits 1); net, wan and start are timings, shown as a
 // trend and never failing, though one with a ceiling in bench/budgets.json says `over` past it.
 // With no group
-// it runs every group whose build output exists, except the slow net, wan and start; a named
+// it runs every group whose build output exists, except the slow net, wan, start and holder; a named
 // group must have its output. --compare measures web, counts, net and wan at <ref> too, in a
 // temporary worktree, and shows each change. For net and wan the two builds take turns, and a
 // change counts only when their runs separate (`verdict`). They are skipped when the core is the
@@ -46,7 +46,7 @@ const CORE = [
 	'.cargo',
 	'rust-toolchain.toml',
 ]
-const SLOW = ['net', 'wan', 'start']
+const SLOW = ['net', 'wan', 'start', 'holder']
 
 /** Compares measured values with their budgets; pure, so bench.test.mjs can check it. */
 export function compare(budgets, measured) {
@@ -251,6 +251,21 @@ const groups = {
 		ready: () => Object.keys(androidFiles()).length > 0,
 		measure: () => ofFiles(androidFiles()),
 	},
+	holder: {
+		build:
+			'docker build -f crates/waft-holder/Dockerfile -t waft-holder . (with Docker running)',
+		explain:
+			'cargo bloat --release -p waft-holder --crates -n 20 (cargo install cargo-bloat) shows which crates take the space.',
+		ready: () => {
+			try {
+				docker('image', 'inspect', HOLDER)
+				return true
+			} catch {
+				return false
+			}
+		},
+		measure: holderImage,
+	},
 	counts: {
 		build: 'cargo (it runs the bench_counts test in crates/waft-core)',
 		explain:
@@ -292,6 +307,38 @@ const groups = {
 			return out
 		},
 	},
+}
+
+const HOLDER = 'waft-holder'
+const docker = (...args) =>
+	execFileSync('docker', args, {
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+	}).trim()
+
+/** The image's files, unpacked, and the resident memory of a holder with nothing to do. */
+async function holderImage() {
+	const arch = docker('image', 'inspect', '-f', '{{.Architecture}}', HOLDER)
+	const id = docker('run', '-d', '--read-only', HOLDER)
+	try {
+		// The image's own size field differs between Docker's two image stores.
+		const size = Number(
+			execSync(`docker export ${id} | wc -c`, { encoding: 'utf8' })
+		)
+		await new Promise((r) => setTimeout(r, 20_000))
+		const samples = []
+		for (let i = 0; i < 5; i++) {
+			const [, row] = docker('top', id, '-o', 'pid,rss').split('\n')
+			samples.push(Number(row.trim().split(/\s+/)[1]) * 1024)
+			await new Promise((r) => setTimeout(r, 1000))
+		}
+		return {
+			[`holder.image.${arch}`]: bytes(size),
+			[`holder.idle.${arch}`]: bytes(median(samples)),
+		}
+	} finally {
+		docker('rm', '-fv', id)
+	}
 }
 
 const webReady = () =>

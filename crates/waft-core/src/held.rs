@@ -86,6 +86,7 @@ impl HeldOutcome {
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
 const COPY_NOTICES: &str = "held_copy_notices";
+const LAST_DELIVERY: &str = "held_last_delivery";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The outer deadline shared by all copies, even on different holders.
@@ -148,6 +149,16 @@ pub struct Holding {
     pub folder_missing: bool,
 }
 
+/// What [`crate::Core::prune_held`] deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pruned {
+    pub sends: usize,
+    pub bytes: u64,
+    /// Data folders on disk that belonged to no held send.
+    pub leftovers: usize,
+}
+
 /// A held send and its sealed header, which the recipient needs to open it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
@@ -207,6 +218,8 @@ pub(crate) enum Which<'a> {
     MyDevices,
     /// Everything past its expiry at this time, in ms.
     ExpiredBy(u64),
+    /// Everything, also what is still arriving.
+    All,
 }
 
 /// Metadata reserved along with the ciphertext. None of it may lag behind
@@ -728,8 +741,11 @@ impl HeldStore {
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
             Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
             Which::MyDevices => self.remove(|h| h.group == HeldFor::MyDevices),
-            Which::ExpiredBy(now) => self.remove(|h| {
-                let expired = h.expires_at_ms <= now;
+            Which::ExpiredBy(_) | Which::All => self.remove(|h| {
+                let expired = match which {
+                    Which::ExpiredBy(now) => h.expires_at_ms <= now,
+                    _ => true,
+                };
                 if expired {
                     // Mark before removal wakes an open offer. Expiry
                     // withdraws the question without claiming delivery.
@@ -759,6 +775,36 @@ impl HeldStore {
             .await
         {
             tracing::warn!("held sweep: {e}");
+        }
+    }
+
+    /// Deletes what expired, or everything with `all`, and the data folders
+    /// that belong to no held send. Safe beside running holds and deliveries.
+    pub(crate) async fn prune(&self, all: bool) -> Result<Pruned> {
+        // Its records are all that is known of the sends on that drive.
+        if all && self.blobs.held_missing() {
+            return Err(CoreError::invalid("the held sends folder is missing"));
+        }
+        let (which, outcome) = match all {
+            true => (Which::All, HeldOutcome::Removed),
+            false => (Which::ExpiredBy(now_ms()), HeldOutcome::Expired),
+        };
+        let gone = self.end(which, Some(outcome)).await?;
+        Ok(Pruned {
+            sends: gone.len(),
+            bytes: gone.iter().map(|h| h.size).sum(),
+            leftovers: self.sweep_files(),
+        })
+    }
+
+    /// When this holder last delivered a held send, in ms.
+    pub(crate) fn last_delivery(&self) -> Option<u64> {
+        load_json(self.storage.as_ref(), LAST_DELIVERY)
+    }
+
+    pub(crate) fn delivered_now(&self) {
+        if let Err(e) = save_json(self.storage.as_ref(), LAST_DELIVERY, &Some(now_ms())) {
+            tracing::warn!("the last delivery's time wasn't saved: {e}");
         }
     }
 
@@ -826,8 +872,8 @@ impl HeldStore {
         // A missing folder's sends are all incomplete; they are dropped by a move.
         if !self.blobs.held_missing() {
             let mut broken = std::collections::HashSet::new();
+            self.sweep_files();
             let records = lock(&self.items).clone();
-            self.sweep_files(&records);
             for record in records {
                 let held = record.send;
                 let whole = record.files.as_ref().is_some_and(|f| self.whole(f));
@@ -1179,6 +1225,64 @@ mod tests {
                 .unwrap();
             s.blobs.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn prune_spares_what_is_live_unless_told_to_delete_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, whole) = holding_data(dir.path()).await;
+        // A second send is still arriving, and an old one left its folder behind.
+        let files = Files::new();
+        let arriving = s.directory(&files).unwrap();
+        let hand_off = HandOff {
+            expires_at_ms: None,
+            files: files.clone(),
+            standby: false,
+            relay: None,
+            push: None,
+            contact: None,
+        };
+        s.admit_record(
+            "b".into(),
+            "phone".into(),
+            "laptop".into(),
+            4,
+            HeldFor::MyDevices,
+            7,
+            10 * GB,
+            None,
+            Vec::new(),
+            Some(hand_off),
+        )
+        .unwrap();
+        let orphan = s.directory(&Files::new()).unwrap();
+        for dir in [&arriving, &orphan] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("0"), b"part").unwrap();
+        }
+
+        let leftovers = Pruned {
+            leftovers: 1,
+            ..Pruned::default()
+        };
+        assert_eq!(s.prune(false).await.unwrap(), leftovers);
+        assert!(whole.exists() && arriving.exists() && !orphan.exists());
+        assert_eq!(s.used(), 10);
+
+        let held = s.list().remove(0);
+        s.set_deadline(&held, now_ms());
+        let expired = s.prune(false).await.unwrap();
+        assert_eq!((expired.sends, expired.bytes, expired.leftovers), (1, 6, 0));
+        assert!(!whole.exists() && arriving.exists());
+
+        let all = s.prune(true).await.unwrap();
+        assert_eq!((all.sends, all.bytes, all.leftovers), (1, 4, 0));
+        assert!(!arriving.exists());
+        // The send that was arriving can't come back.
+        assert!(s.publish(&files, vec![4]).is_err());
+        let told: Vec<_> = s.notices().into_iter().map(|n| n.outcome).collect();
+        assert_eq!(told, [HeldOutcome::Expired, HeldOutcome::Removed]);
+        s.blobs.shutdown().await;
     }
 
     #[tokio::test]

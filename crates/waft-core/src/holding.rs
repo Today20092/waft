@@ -321,7 +321,10 @@ impl Inner {
             Ok((outcome, receipt)) => {
                 let which = Which::For(&held.id, &held.for_device);
                 let _ = match outcome {
-                    HeldOutcome::Delivered => self.held.end_delivered(which, receipt).await,
+                    HeldOutcome::Delivered => {
+                        self.held.delivered_now();
+                        self.held.end_delivered(which, receipt).await
+                    }
                     _ => self.held.end(which, Some(outcome)).await,
                 };
                 true
