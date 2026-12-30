@@ -47,15 +47,24 @@ const KEEP_BEFORE_CONSENT: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
 
 /// How long a fetch waits for the peer's next bytes (#483): QUIC keep-alives
 /// hold a connection open while a peer sends nothing.
-pub(crate) const STALL: Duration = if cfg!(test) {
-    Duration::from_secs(5)
-} else {
-    Duration::from_secs(60)
-};
+const STALL: Duration = Duration::from_secs(60);
+#[cfg(test)]
+thread_local! {
+    /// A test's own [`STALL`] for the fetches it awaits itself.
+    pub(crate) static TEST_STALL: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(STALL) };
+}
+
+fn stall() -> Duration {
+    #[cfg(test)]
+    return TEST_STALL.get();
+    #[cfg(not(test))]
+    STALL
+}
 
 /// Waits for `next` from the peer, failing once [`STALL`] passes without it.
 async fn within<T>(next: impl Future<Output = T>) -> Result<T> {
-    timeout(STALL, next)
+    timeout(stall(), next)
         .await
         .map_err(|_| CoreError::network("the sender stopped sending"))
 }
