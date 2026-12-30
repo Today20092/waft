@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { paths } from '@/components/layouts/AppNav'
 import { DropOverlay } from '@/components/sections/DropOverlay'
 import { useFileDrop } from '@/hooks/useFileDrop'
 import { type UseSenderReturn, useSender } from '@/hooks/useSender'
@@ -13,8 +14,9 @@ const SenderContext = createContext<Sender | null>(null)
 export function SenderProvider({ children }: { children: React.ReactNode }) {
 	// The core retries Outbox sends itself; the UI no longer runs them.
 	const navigate = useNavigate()
-	// Shared or dropped files open the Send screen, wherever the app was.
-	const sender = useSender(() => navigate('/'))
+	// Shared or dropped files open the Send screen, wherever the app was. Straight
+	// there: the web's redirect from / would drop who was picked on it.
+	const sender = useSender(() => navigate(paths.send))
 	const dragging = useFileDrop((items) =>
 		sender.receive({ items, to: null, unreadable: 0 })
 	)

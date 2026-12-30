@@ -15,12 +15,15 @@ import { Button } from '@/components/ui/button'
 import { type ActivityCounts, activityText } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
 import { spring } from '@/lib/motion'
+import { IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 export type NavKey = 'send' | 'receive' | 'contacts' | 'history' | 'settings'
 
-const paths: Record<NavKey, string> = {
-	send: '/',
+/** Where each tab lives. */
+export const paths: Record<NavKey, string> = {
+	// On the web, / is the website's home page.
+	send: IS_WEB ? '/send' : '/',
 	receive: '/receive',
 	history: '/history',
 	contacts: '/contacts',

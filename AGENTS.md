@@ -4,7 +4,12 @@ Peer-to-peer file sending: Tauri 2 shell, React UI, one Rust core on iroh. Terms
 
 ## PeerDrop first
 
-Waft is PeerDrop’s reference application. Before claiming transfer work, apply [ADR 0026](docs/adr/0026-peerdrop-first.md). Build reusable capabilities and compatibility adapters in PeerDrop first, prove them with an independent consumer and adopt a released public interface here. Keep product policy and UI in Waft. Maintain the [remaining direct paths](docs/plans/peerdrop-first.md) only through parity. Never add a new direct Carrier.
+Waft is the reference application for PeerDrop Protocol v2: the user interface and the wrapper around it. The protocol and the library that moves files live in [`Today20092/peerdrop`](https://github.com/Today20092/peerdrop). Before scoping or claiming transfer work, apply [ADR 0026](docs/adr/0026-peerdrop-first.md):
+
+- **Look upstream first.** `git fetch` PeerDrop and read [the v2 specification](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md) and its open issues; its `main` is ahead of the release tag Waft pins. Streaming, resuming, ranges and room checks are already there: use them, and don't build a second version here.
+- **Change the protocol there.** Anything that affects the protocol, or that another app would need to transfer a file, is made, tested without Waft and released in PeerDrop. Waft then adopts the release.
+- **Keep here** the screens and product policy: whom to trust, where to save, which device holds a send, when to notify. Waft's own messages (`x-waft-…`) and experiments such as [`x-hold`](docs/protocol/x-hold.md) also stay, under PeerDrop's [extension rules](https://github.com/Today20092/peerdrop/blob/main/docs/extensions.md).
+- **Existing exceptions:** maintain the [remaining direct paths](docs/plans/peerdrop-first.md) only through parity. Never add a new direct Carrier.
 
 ## Licence
 
@@ -50,7 +55,7 @@ A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `
 - `skills/send-with-waft`: the skill for agents that send with the `waft` command, which prints it (`waft skill`). Change it with the command.
 - `packaging/raycast`: the Raycast extension, an npm package of its own (Raycast's store requires npm) that runs the `cli` command. Its tests run with `pnpm test`; `npm run build` and `npm run lint` there.
 - `vendor/`: patched forks of `iroh-blobs` and `swarm-discovery` (see the root `Cargo.toml`). Change them only to carry an upstream fix.
-- `site`: usewaft.app, its own Astro package. Adding or moving its components: read `docs/site-structure.md`. `pnpm deploy` there builds the web app (`pnpm build:web`, so set `WASM_BINDGEN` as under Build and test), adds it at `/receive` and `/pair`, and deploys to Cloudflare. Deploy only from an up-to-date `main` (`git fetch` and a worktree at `origin/main`), with Wrangler logged in (`pnpm -C site exec wrangler whoami`).
+- `site`: usewaft.app, its own Astro package. Adding or moving its components: read `docs/site-structure.md`. `pnpm deploy` there builds the web app (`pnpm build:web`, so set `WASM_BINDGEN` as under Build and test), adds it at the addresses in `site/scripts/app-pages.json` (one per screen; `src/routes/routes.test.ts` checks them and their security headers), and deploys to Cloudflare. Deploy only from an up-to-date `main` (`git fetch` and a worktree at `origin/main`), with Wrangler logged in (`pnpm -C site exec wrangler whoami`).
 
 ## Writing and reviewing code
 
