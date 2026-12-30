@@ -53,6 +53,8 @@ async function open() {
 		const socket = new WebSocket(page.webSocketDebuggerUrl)
 		try {
 			return await new Promise((done) => {
+				// A window that is closing takes the call and never answers.
+				setTimeout(done, 2000)
 				socket.onerror = socket.onclose = () => done(undefined)
 				socket.onmessage = ({ data }) =>
 					done(JSON.parse(data).result?.result?.value)
@@ -116,6 +118,9 @@ function check(what, ok, detail = '') {
 	console.log(ok ? 'ok  ' : 'FAIL', what, ok ? '' : detail)
 }
 
+/** Reopened before that, the old page and the new one both answer. */
+const windowGone = () => until(() => !HIST.test(activities()), 15)
+
 /** Follows each trail in, then goes Back along it, and at last out of Waft. */
 async function checkBack(when) {
 	for (const trail of TRAILS) {
@@ -143,7 +148,7 @@ async function checkBack(when) {
 	}
 	if (!inFront()) await open()
 	adb('shell', 'input keyevent KEYCODE_BACK')
-	check(`${when}: Back on Send leaves Waft`, await until(() => !inFront()))
+	check(`${when}: Back on Send leaves Waft`, await windowGone())
 }
 
 /** As a person does: Home, then swipe Waft's card away. */
@@ -159,12 +164,11 @@ try {
 	await closeSheets()
 	const first = pid()
 	await checkBack('cold start')
-	check('the window closed', await until(() => !HIST.test(activities())))
 	await open()
 	await checkBack('reopened after Back')
 	await open()
 	swipeAway()
-	check('the window closed', await until(() => !HIST.test(activities())))
+	check('a swipe in Recents closes the window', await windowGone())
 	await open()
 	await checkBack('reopened after Recents')
 	// Else the last rounds were cold starts too, and proved nothing.
