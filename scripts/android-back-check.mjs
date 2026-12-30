@@ -95,6 +95,8 @@ const where = () =>
 	evaluate(
 		`location.pathname + (document.querySelector('[role=dialog]') ? ' + sheet' : '')`
 	)
+/** A page opened under a sheet is on the screen once Back closes the sheet there. */
+const ready = `!document.querySelector('[role=dialog]') || !!history.state?.waftSheet`
 
 const link = (path) => `document.querySelector('nav a[href="${path}"]')`
 const button = (text) =>
@@ -152,7 +154,9 @@ async function checkBack(when) {
 			// Again until the page answers: a slow emulator can lose the call.
 			const tap = `!!${control} && (${control}.click(), true)`
 			await until(async () => (await where()) === shows || evaluate(tap), 15)
-			if (!(await until(async () => (await where()) === shows, 15)))
+			const there = async () =>
+				(await where()) === shows && (await evaluate(ready))
+			if (!(await until(there, 15)))
 				throw new Error(`no ${shows}, but ${await where()}`)
 			// Back closes the sheet, then shows the page under it.
 			if (/sheet$/.test(been.at(-1)))

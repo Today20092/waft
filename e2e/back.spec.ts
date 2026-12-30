@@ -152,6 +152,27 @@ test('Back closes the question first when a page opened under it', async ({
 	await at(page, '/')
 })
 
+// History moves on before the screen does; on a slow phone, by long enough to press Back.
+test('Back closes the question when the page under it is not on the screen yet', async ({
+	page,
+}) => {
+	await openSettings(page)
+	await ask(page)
+	await page.waitForTimeout(400)
+	await page.evaluate(async () => {
+		window.tell('external-link', { url: 'waft://history', serial: 99 })
+		while (location.pathname !== '/history')
+			await new Promise((next) => setTimeout(next))
+		if (history.state.waftSheet)
+			throw new Error('too late: it is on the screen')
+		history.back()
+	})
+	await expect(question(page)).toBeHidden()
+	await at(page, '/settings')
+	await back(page)
+	await at(page, '/')
+})
+
 test('two pages opened under it: still one Back for each', async ({ page }) => {
 	await openSettings(page)
 	await ask(page)

@@ -56,9 +56,14 @@ let shown = 'default'
 // A page opened over a sheet leaves the sheet's entry under it. Back to an older
 // page lands on that entry first: go on to the page itself.
 window.addEventListener('popstate', () => {
-	const { state } = history
-	if (!settling && depthOf(state) && pageOf(state) !== shown)
-		goBack(depthOf(state))
+	const depth = depthOf(history.state)
+	if (settling || !depth) return
+	const page = pageOf(history.state)
+	if (page !== shown) return goBack(depth)
+	// Back on the front sheet's own entry: this undid a page that opened under it
+	// but was not on the screen yet. The person saw the sheet, so close it too.
+	const open = [...entries].filter((entry) => entry.page === page)
+	if (depth === Math.max(...open.map((entry) => entry.depth))) history.back()
 })
 
 /**
