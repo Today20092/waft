@@ -451,7 +451,7 @@ async fn send_on(
     out.flush().await?;
     (out.on)(Step::Progress { done: total, total });
     let sent = HEXLOWER.encode(&out.hash.finalize());
-    let ack: Value = serde_json::from_slice(&out.pipe.read().await?)
+    let ack: Value = serde_json::from_slice(&out.pipe.read_ack().await?)
         .map_err(|_| CoreError::network("the receiver's acknowledgement is malformed"))?;
     out.pipe.shutdown().await;
     if ack["ack"] != "ok" || ack["sha256"] != sent.as_str() {
