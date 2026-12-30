@@ -355,10 +355,30 @@ Waft at `3ebf9bc0` in debug builds, against the `peerdrop` 0.3.0 command from it
 | Emulator ↔ command               | `WAFT_DEV=1 node scripts/peerdrop-android-check.mjs` with 20 MB and with 100 MB                              | pass (7 of 7) both times; Nearby skipped                                                   |
 | Windows app ↔ emulator, Contacts | Paired by invite link. 3 MB and an empty file to the phone, 3.1 MB back, then an offer declined on the phone | pass; the sender saw Declined and nothing was saved                                        |
 | The phone's app killed midway    | `am force-stop` at 8.7 of 67.1 MB, then started again                                                        | pass: it asked again, one identical file                                                   |
-| Physical phone                   | Wi-Fi discovery, background, network change                                                                  | **not run** with 0.3.0                                                                     |
+| Physical phone                   | See the table below                                                                                          | pass bar the link beside this VPN; VPN off, network change, relay **not run**              |
 | Mac, Linux, iOS and browsers     | by hand                                                                                                      | **not run** with 0.3.0                                                                     |
 
 One more case from the kill test: an interrupted receive was still unfinished when a second send of the same file completed. Accepting the first send again saved it as `name (2)`, beside the identical file. From the code, a kept part is carried on before Waft looks for the same file (`reuse` in `carrier/peerdrop.rs`). No data was lost.
+
+#### A physical phone (2026-12-30)
+
+Waft Dev on an Android 17 phone, built from main at `0f96208f` plus #882, #896 and #897, against the `peerdrop` 0.3.0 command on Windows 11. Both were on one Wi-Fi and one Tailscale network. **The phone's VPN was on, and it also had a route to the home network.** Run with a script of its own, not `peerdrop-android-check.mjs`.
+
+| What was run                                                   | Size  | Result                                                   | Route         |
+| -------------------------------------------------------------- | ----- | -------------------------------------------------------- | ------------- |
+| Phone fetches a shared folder                                  | 10 MB | pass                                                     | direct        |
+| Phone sends to the command                                     | 10 MB | pass                                                     | direct        |
+| Phone receives by its App access link                          | 10 MB | **fail** with this VPN: timeout, nothing connects        | none          |
+| The same with `--local`                                        | 5 MB  | **fail** with this VPN: timeout                          | none          |
+| The same, link cut down to the Tailscale address and the relay | 10 MB | pass                                                     | direct        |
+| The same send id again, and a retry                            | 10 MB | pass (cut-down link): one copy                           | direct        |
+| The same file as a new send                                    | 10 MB | pass (cut-down link): two copies, as meant for a program | not read      |
+| Receive in the background, and after swiping Waft away         | 5 MB  | pass (cut-down link)                                     | not read      |
+| A removed app is refused                                       | none  | pass (cut-down link)                                     | none          |
+| The command sees the phone in Nearby                           | none  | pass, 2 of 2                                             | local network |
+| VPN off or without that route, network change, relay           | none  | **not run**                                              | none          |
+
+The failure is not "a PC can't send to a phone". It was seen with a VPN that also routes the network both devices are on, and no setup without that route was tried. It is [PeerDrop #358](https://github.com/Today20092/peerdrop/issues/358). "Direct" is what History says, which doesn't tell Wi-Fi from Tailscale. A link with only the relay in it timed out too, so no transfer over the relay was seen.
 
 ## Findings
 
