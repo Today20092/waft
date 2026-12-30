@@ -112,6 +112,8 @@ const state = async () =>
 const link = (path) => `document.querySelector('nav a[href="${path}"]')`
 const button = (text) =>
 	`[...document.querySelectorAll('button')].find((b) => /${text}/.test(b.ariaLabel || b.innerText))`
+// In a folded part of Settings, where innerText is empty.
+const feedback = `[...document.querySelectorAll('button')].find((b) => /^Send feedback/.test(b.textContent))`
 /** Ways into the app from Send: what to tap, and what then shows. */
 const TRAILS = [
 	[[link('/history'), '/history']],
@@ -125,6 +127,12 @@ const TRAILS = [
 	[
 		[button('^Settings$'), '/settings'],
 		[button('^App access'), '/settings/apps'],
+	],
+	// A page opened under a sheet, as a tapped notification does (#925).
+	[
+		[button('^Settings$'), '/settings'],
+		[feedback, '/settings + sheet'],
+		[link('/history'), '/history + sheet'],
 	],
 ]
 
@@ -164,6 +172,9 @@ async function checkBack(when) {
 			await until(async () => (await where()) === shows || evaluate(tap), 15)
 			if (!(await until(async () => (await where()) === shows, 15)))
 				throw new Error(`no ${shows}, but ${await state()}`)
+			// Back closes the sheet, then shows the page under it.
+			if (/sheet$/.test(been.at(-1)))
+				been.splice(-1, 1, shows.replace(' + sheet', ''))
 			been.push(shows)
 		}
 		while (been.length > 1) {

@@ -183,6 +183,7 @@ impl Told {
                 inner.held_receives.confirmed(&key)
             };
             if arrived(Some(root)) || arrived(None) {
+                inner.paused_receives.settle(peer, delivery);
                 return Some(Map::from_iter([("saved".into(), true.into())]));
             }
         }

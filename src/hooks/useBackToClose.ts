@@ -1,17 +1,35 @@
-import { type RefObject, useEffect, useRef } from 'react'
+import { type RefObject, useContext, useEffect, useRef } from 'react'
+import { UNSAFE_LocationContext as LocationContext } from 'react-router-dom'
 
 type Closable = { close: () => void }
 
 /** How many sheets deep the current history entry is (0 = none open). */
 const depthOf = (state: unknown) =>
 	((state as { waftSheet?: number } | null)?.waftSheet ?? 0) as number
+/** The page the current history entry belongs to; its sheets' entries share it. */
+const pageOf = (state: unknown) =>
+	(state as { key?: string } | null)?.key ?? 'default'
 
-// A closing sheet's `history.back()` lands a moment later. A sheet opened in
-// the meantime waits for it, or that back would pop the new sheet's entry and
-// close it at once (opening one sheet from another).
+/** An open sheet's history entry: on which page, and how deep (0 = none yet). */
+type Entry = { page: string; depth: number }
+const entries = new Set<Entry>()
+const here = (entry: Entry) =>
+	entry.page === pageOf(history.state) && entry.depth <= depthOf(history.state)
+
+function place(entry: Entry) {
+	if (entry.depth && here(entry)) return
+	entry.page = pageOf(history.state)
+	entry.depth = depthOf(history.state) + 1
+	history.pushState({ ...history.state, waftSheet: entry.depth }, '')
+}
+
+// A move the app makes itself lands a moment later. A sheet opened in the
+// meantime waits for it, or that move would pop the new sheet's entry and close
+// it at once (opening one sheet from another).
 let settling: Promise<void> | null = null
 
-function goBack() {
+/** Goes back `steps` entries for the app, not the person: it closes no sheet. */
+export function goBack(steps = 1) {
 	const done = new Promise<void>((resolve) => {
 		const finish = () => {
 			window.removeEventListener('popstate', finish)
@@ -24,7 +42,7 @@ function goBack() {
 		window.addEventListener('popstate', finish)
 	})
 	settling = done
-	history.back()
+	history.go(-steps)
 }
 
 /** Runs `go` once a closing sheet's back has landed, or it would undo a
@@ -33,11 +51,22 @@ export const afterSheets = (go: () => void): void =>
 	// Asks again: another sheet's back may have started meanwhile.
 	settling ? void settling.then(() => afterSheets(go)) : go()
 
+// The page on the screen.
+let shown = 'default'
+// A page opened over a sheet leaves the sheet's entry under it. Back to an older
+// page lands on that entry first: go on to the page itself.
+window.addEventListener('popstate', () => {
+	const { state } = history
+	if (!settling && depthOf(state) && pageOf(state) !== shown)
+		goBack(depthOf(state))
+})
+
 /**
  * Back (Android's swipe or button, the browser's back) closes the open sheet
  * instead of leaving the screen: an open sheet adds a history entry with the
  * same URL, and going back past it closes the sheet. Sheets opened on top of
- * one another close one per back.
+ * one another close one per back. When a page opens under them, they add their
+ * entries again on top of it, so back still closes them first.
  */
 export function useBackToClose(
 	open: boolean | undefined,
@@ -48,32 +77,46 @@ export function useBackToClose(
 
 	useEffect(() => {
 		if (!open) return
-		let depth = 0
-		let closed = false
+		const entry: Entry = { page: '', depth: 0 }
 		let retry: ReturnType<typeof setTimeout> | undefined
-		const push = () => {
-			if (closed) return
-			depth = depthOf(history.state) + 1
-			history.pushState({ ...history.state, waftSheet: depth }, '')
-		}
-		afterSheets(push)
+		entries.add(entry)
+		afterSheets(() => {
+			if (entries.has(entry)) place(entry)
+		})
 		const onPop = () => {
-			if (depth === 0 || depthOf(history.state) >= depth) return
+			if (settling || !entry.depth || here(entry)) return
 			actions.current?.close()
 			// A sheet that refuses to close (busy) keeps its entry for the next back.
-			retry = setTimeout(() => openRef.current && push(), 0)
+			retry = setTimeout(() => openRef.current && place(entry), 0)
 		}
 		window.addEventListener('popstate', onPop)
 		return () => {
-			closed = true
+			entries.delete(entry)
 			window.removeEventListener('popstate', onPop)
 			clearTimeout(retry)
 			// Closed some other way (button, swipe down, Escape): drop our entry,
 			// unless the app already navigated on top of it. A sheet inside this
 			// one, closing with it, drops its own first.
 			afterSheets(() => {
-				if (depth > 0 && depthOf(history.state) === depth) goBack()
+				if (here(entry) && depthOf(history.state) === entry.depth) goBack()
 			})
 		}
 	}, [open, actions])
+
+	// Read this way because sheets also render without a router, as in tests.
+	const page = useContext(LocationContext)?.location?.key
+	useEffect(() => {
+		// A task later, and only for the page history is on: it moves on before the
+		// screen does, and a page opened by a link first replaces its own entry. A
+		// sheet's entry added before that would keep the old one, link and all.
+		setTimeout(() =>
+			afterSheets(() => {
+				if (page !== pageOf(history.state)) return
+				shown = page
+				// All of them, lowest first: whichever sheet's comes first does it.
+				for (const entry of [...entries].sort((a, b) => a.depth - b.depth))
+					if (entry.depth) place(entry)
+			})
+		)
+	}, [page])
 }
