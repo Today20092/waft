@@ -104,8 +104,9 @@ The sender answers once it has the end. A holder that gets no answer tells it ag
 
 ## What a holder does
 
-- It holds only for peers it knows and chose to hold for, and only up to the room it set aside. A full holder refuses new sends; it never drops one it holds to make room.
+- It holds only for peers it knows and chose to hold for, unless its owner volunteers to hold for strangers, and only up to the room it set aside. A full holder refuses new sends; it never drops one it holds to make room.
 - One contact's sends, from all their devices together, take at most half of that room and half of the number of sends it keeps. More is refused as full.
+- A volunteer gives strangers room of their own, which never takes from the room for peers it knows. It refuses while it is off, paused, outside its hours or told to refuse that peer, and declines the offer with `storage_full` when any limit on space, size, data or people would be passed. It checks every limit before it accepts a byte. It keeps the only copy: it ignores a stranger's `x-hold-copies` and `push`.
 - It stops offering and copying a send at its local expiry or the shared deadline, whichever comes first, and reports `expired`.
 - It never learns file names or contents: it keeps the header and the ciphertext as they came.
 
