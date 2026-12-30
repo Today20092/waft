@@ -159,3 +159,31 @@ it('back puts off the question, then closes the sheets under it from the top', a
 	await waitFor(() => expect(screen.queryByText('detail')).toBeNull())
 	expect(reachable()).toEqual([titled('result')])
 })
+
+it('back before a page that opened under two sheets shows closes only the upper one', async () => {
+	const settle = () => act(() => new Promise((r) => setTimeout(r, 700)))
+	await settle() // an earlier test's back
+	render(<Two result question={false} />)
+	await waitFor(() => expect(reachable()).toEqual([titled('detail')]))
+	history.pushState({ key: 'new' }, '')
+	act(() => history.back())
+	await waitFor(() => expect(screen.queryByText('detail')).toBeNull())
+	await settle()
+	expect(reachable()).toEqual([titled('result')])
+})
+
+it('a sheet closed by its button on a slow phone leaves the one under it open', async () => {
+	const wait = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)))
+	await wait(700) // an earlier test's back
+	render(<Two result question={false} />)
+	await waitFor(() => expect(reachable()).toEqual([titled('detail')]))
+	// The back lands after the app has stopped waiting for it.
+	const go = history.go.bind(history)
+	vi.spyOn(history, 'go').mockImplementationOnce((steps) => {
+		setTimeout(() => go(steps), 400)
+	})
+	fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' })
+	await waitFor(() => expect(screen.queryByText('detail')).toBeNull())
+	await wait(700)
+	expect(reachable()).toEqual([titled('result')])
+})

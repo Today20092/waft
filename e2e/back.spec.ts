@@ -134,6 +134,13 @@ const openSettings = async (page: Page) => {
 	await page.getByRole('button', { name: 'Settings' }).click()
 	await at(page, '/settings')
 }
+const openFeedback = async (page: Page) => {
+	await page.getByRole('heading', { name: 'Help & feedback' }).click()
+	await page.getByRole('button', { name: /^Send feedback/ }).click()
+	const feedback = page.getByRole('dialog', { name: 'Send feedback' })
+	await expect(feedback).toBeVisible()
+	return feedback
+}
 
 test('Back closes the question first when a page opened under it', async ({
 	page,
@@ -147,6 +154,48 @@ test('Back closes the question first when a page opened under it', async ({
 	await expect(question(page)).toBeHidden()
 	await at(page, '/history')
 	await back(page)
+	await at(page, '/settings')
+	await back(page)
+	await at(page, '/')
+})
+
+// History moves on before the screen does; on a slow phone, by long enough to press Back.
+const backBeforeShown = async (page: Page) => {
+	await page.waitForTimeout(400)
+	await page.evaluate(async () => {
+		window.tell('external-link', { url: 'waft://history', serial: 99 })
+		while (location.pathname !== '/history')
+			await new Promise((next) => setTimeout(next))
+		if (history.state.waftSheet)
+			throw new Error('too late: it is on the screen')
+		history.back()
+	})
+}
+test('Back closes the question when the page under it is not on the screen yet', async ({
+	page,
+}) => {
+	await openSettings(page)
+	await ask(page)
+	await backBeforeShown(page)
+	await expect(question(page)).toBeHidden()
+	await at(page, '/settings')
+	await back(page)
+	await at(page, '/')
+})
+
+test('the same with another sheet waiting behind: only the question closes', async ({
+	page,
+}) => {
+	await openSettings(page)
+	const feedback = await openFeedback(page)
+	await ask(page)
+	await expect(feedback).toBeHidden()
+	await backBeforeShown(page)
+	await expect(question(page)).toBeHidden()
+	await expect(feedback).toBeVisible()
+	await at(page, '/settings')
+	await back(page)
+	await expect(feedback).toBeHidden()
 	await at(page, '/settings')
 	await back(page)
 	await at(page, '/')
@@ -198,10 +247,7 @@ for (const [url, path, sheet] of [
 
 test('two sheets: one Back for each, then the old page', async ({ page }) => {
 	await openSettings(page)
-	await page.getByRole('heading', { name: 'Help & feedback' }).click()
-	await page.getByRole('button', { name: /^Send feedback/ }).click()
-	const feedback = page.getByRole('dialog', { name: 'Send feedback' })
-	await expect(feedback).toBeVisible()
+	const feedback = await openFeedback(page)
 	await ask(page)
 	await expect(feedback).toBeHidden()
 	await tapped(page, 'history')
