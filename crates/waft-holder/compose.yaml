@@ -1,0 +1,17 @@
+# Runs waft-holder. Read docs/headless-holder.md: pair it with `init` before `up`.
+name: waft-holder
+services:
+  waft-holder:
+    image: waft-holder
+    build:
+      context: ../..
+      dockerfile: crates/waft-holder/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - data:/data
+    # Your settings go in compose.override.yaml, which Git ignores.
+volumes:
+  data:

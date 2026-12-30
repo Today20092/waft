@@ -11,9 +11,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        rev=$(sed -nE 's|^source = "git\+https://github.com/Today20092/peerdrop\?[^#]+#([0-9a-f]{40})"$|\1|p' Cargo.lock)
-        [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
-        cargo install --locked --debug --git https://github.com/Today20092/peerdrop --rev "$rev" --root "$RUNNER_TEMP/peer" --target-dir target peerdrop-cli
+        version=$(sed -n '/^name = "peerdrop"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        cargo install --locked --debug --version "=$version" --root "$RUNNER_TEMP/peer" --target-dir target peerdrop-cli
         exe="$RUNNER_TEMP/peer/bin/peerdrop"
         if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
         test -f "$exe"

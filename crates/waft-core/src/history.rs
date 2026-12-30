@@ -939,10 +939,13 @@ impl History {
         id: &TransferId,
         to: &Recipient,
     ) -> Option<(HistoryEntry, Recipient)> {
-        let row = self.get(id)?;
+        // Both rows under one lock: `confirm` settles them together (#827).
+        let doc = lock(&self.document);
+        let get = |id: &TransferId| doc.entries.iter().find(|e| e.id == *id).cloned();
+        let row = get(id)?;
         let attempt = (row.retries.attempts.get(&recipient_key(to)))
             .and_then(|a| a.ended.clone())
-            .and_then(|(id, by)| Some((self.get(&id)?, by)));
+            .and_then(|(id, by)| Some((get(&id)?, by)));
         let unknown = |(row, to): &(HistoryEntry, Recipient)| {
             (row.results.get(&recipient_key(to))).is_some_and(|r| r.unconfirmed())
         };
@@ -2247,6 +2250,29 @@ mod tests {
         let (attempt, by) = h.unconfirmed(&id, to).unwrap();
         h.confirm(&attempt.id, &by, got_whole(), None).unwrap();
         assert_eq!(h.get(&id).unwrap().results[&recipient_key(to)], got_whole());
+    }
+
+    /// Waft checks a send by itself when its Contact comes online. A check the
+    /// user asks for at that moment must not ask about the first attempt (#827).
+    #[test]
+    fn a_retry_settled_during_a_check_leaves_nothing_to_ask() {
+        for _ in 0..500 {
+            let (h, storage) = history();
+            sent(&h, "s", "s", &[("c", failed())]);
+            let id = TransferId("s".into());
+            h.claim_failed(&id, None).unwrap();
+            sending(&h, "retry", "s", &[("c", RecipientState::Waiting)]);
+            let h = History::load(storage, EventBus::new());
+            let to = &h.get(&id).unwrap().recipients[0];
+            let (attempt, by) = h.unconfirmed(&id, to).unwrap();
+            assert_eq!(attempt.id.0, "retry");
+            std::thread::scope(|s| {
+                s.spawn(|| h.confirm(&attempt.id, &by, got_whole(), None));
+                while let Some((asked, _)) = h.unconfirmed(&id, to) {
+                    assert_eq!(asked.id, attempt.id);
+                }
+            });
+        }
     }
 
     #[derive(Default)]

@@ -1,7 +1,10 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Drawer, DrawerPopup, DrawerTitle } from '@/components/ui/drawer'
+
+// A sheet left open by one test would wait behind the next test's.
+afterEach(cleanup)
 
 function Sheet({ busy = false }: { busy?: boolean }) {
 	const [open, setOpen] = useState(true)
@@ -60,7 +63,7 @@ describe('back closes the open sheet', () => {
 	it('a sheet opened as another closes stays open', async () => {
 		// Browsers land a back a moment later, after any pushState made meanwhile;
 		// jsdom drops it, so play the browser's part.
-		const back = vi.spyOn(history, 'back').mockImplementation(() => {
+		const back = vi.spyOn(history, 'go').mockImplementation(() => {
 			setTimeout(() => {
 				const state = { waftSheet: (history.state?.waftSheet ?? 1) - 1 }
 				history.replaceState(state, '')

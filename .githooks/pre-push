@@ -26,9 +26,9 @@ if touches '^site/'; then
 	pnpm -C site build
 fi
 
-# Types that cross the bridge derive specta; their doc comments reach bindings.ts too.
+# Bridge types derive specta and commands are tauri::command; their doc comments reach bindings.ts too.
 for file in $(echo "$changed" | grep -E '^(crates|src-tauri)/.*\.rs$'); do
-	if [ ! -f "$file" ] || grep -q specta "$file"; then
+	if [ ! -f "$file" ] || grep -qE 'specta|tauri::command' "$file"; then
 		# The shared target dir (AGENTS.md), when the shell didn't set one.
 		shared=C:/Users/User/.cache/waft-target
 		if [ -z "$CARGO_TARGET_DIR" ] && [ -d "$shared" ]; then export CARGO_TARGET_DIR=$shared; fi

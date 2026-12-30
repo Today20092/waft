@@ -1,0 +1,14 @@
+[
+	"receive",
+	"pair",
+	"request",
+	"send",
+	"history",
+	"contacts",
+	"devices",
+	"me",
+	"outbox",
+	"settings",
+	"settings/holding",
+	"settings/apps"
+]

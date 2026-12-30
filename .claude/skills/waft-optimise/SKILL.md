@@ -27,5 +27,5 @@ metric measures and how much a timing swings.
    `pnpm bench <group> --accept "<what changed>"`: a lower budget needs no person. Done when the
    table shows the gain, or when you have dropped the fix and written why on the issue.
 6. **Ship it.** `pnpm check:all` green, then a PR titled `perf(<area>): <metric> <before> →
-   <after>` with the compare table and the cause in two sentences. Turn on auto-merge:
-   `gh pr merge <n> --auto --squash`.
+   <after>` with the compare table and the cause in two sentences. When
+   `ponytail-review` has passed, turn on auto-merge: `gh pr merge <n> --auto --squash`.

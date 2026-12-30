@@ -3,7 +3,14 @@ import type { Contact } from '@/core'
 import { groupPeople, inSendOrder, onePerPerson } from './people'
 
 const contact = (id: string, person = id, extra: Partial<Contact> = {}) =>
-	({ id, person, others: [], online: false, ...extra }) as Contact
+	({
+		id,
+		person,
+		others: [],
+		online: false,
+		favorite: false,
+		...extra,
+	}) as Contact
 
 describe('people', () => {
 	// Who is one person is the core's rule (`my_devices::people`).
@@ -28,6 +35,35 @@ describe('people', () => {
 		expect(inSendOrder([offline, nearby])).toEqual([nearby, offline])
 		expect(onePerPerson([offline, nearby])[0]?.to).toBe(nearby)
 		expect(onePerPerson([offline, nearby, online])[0]?.to).toBe(online)
+	})
+
+	it('puts who is sent to most first, after favourites (#910)', () => {
+		const contacts = [
+			contact('mine', 'me', { kind: 'myDevice' }),
+			contact('omar'),
+			contact('sara-phone', 'sara'),
+			contact('sara-laptop', 'sara'),
+			contact('mum', 'mum', { favorite: true }),
+		]
+		const row = (id: string, direction: 'send' | 'receive' = 'send') => ({
+			direction,
+			recipients: [{ kind: 'contact' as const, id }],
+		})
+		const history = [
+			row('omar'),
+			row('omar', 'receive'),
+			row('omar', 'receive'),
+			row('sara-phone'),
+			row('sara-laptop'),
+			row('forgotten'),
+		]
+		expect(inSendOrder(contacts, history).map((c) => c.id)).toEqual([
+			'mum',
+			'sara-phone',
+			'sara-laptop',
+			'omar',
+			'mine',
+		])
 	})
 
 	it('lists a person once, addressed to a device that is online', () => {

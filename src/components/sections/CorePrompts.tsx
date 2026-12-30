@@ -31,13 +31,22 @@ export function CorePrompts() {
 	const nearby = useNearby().data ?? []
 	const settings = useSettings().data
 
+	// The accepted offer to show, once nothing is asked: a page opened under a
+	// question would take its Back.
+	const [accepted, setAccepted] = useState<string>()
+	const asking = !!(prompts.offer || prompts.pair || prompts.conflict)
+	useEffect(() => {
+		if (!accepted || asking) return
+		setAccepted(undefined)
+		afterSheets(() => navigate('/history', { state: { row: accepted } }))
+	}, [accepted, asking, navigate])
 	/** Shows how the accepted offer goes, unless another one waits to be asked.
 	 * A browser shows its own downloads. */
 	const follow = (answer: Promise<null> | null, id?: string) => {
 		if (IS_WEB || !id || prompts.more) return answer
 		return (
 			answer?.then((done) => {
-				afterSheets(() => navigate('/history', { state: { row: id } }))
+				setAccepted(id)
 				return done
 			}) ?? null
 		)

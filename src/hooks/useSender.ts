@@ -17,7 +17,7 @@ import {
 import { useTranslation } from '@/i18n'
 import { type Following, follow } from '@/lib/activity'
 import { pickBrowserFiles, releaseBrowserFiles } from '@/lib/browser-files'
-import { IS_TAURI } from '@/lib/platform'
+import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 import { wasTaken } from '@/lib/send-lifecycle'
 
 /**
@@ -38,11 +38,27 @@ export const isFilesGone = (error: unknown) =>
 	error instanceof WaftError &&
 	(error.error.kind === 'filesGone' || error.error.kind === 'filesChanged')
 
-/** The selection, the sends started from it, and the link and code shares. */
-export function useSender(onExternal?: () => void) {
+const nothing: SendItem[] = []
+
+/** The selection, the sends started from it, and the link and code shares.
+ * `onExternal` hears of items from outside, and whether another app shared them. */
+export function useSender(onExternal?: (shared: boolean) => void) {
 	const client = useClient()
 	const { t } = useTranslation()
-	const [items, setItems] = useState<SendItem[]>([])
+	// The selection on screen, then those a share set aside unsent, newest first.
+	const [selections, setSelections] = useState<SendItem[][]>([])
+	const items = selections[0] ?? nothing
+	const setItems = useCallback(
+		(change: (current: SendItem[]) => SendItem[]) =>
+			setSelections(([current = nothing, ...aside]) => [
+				change(current),
+				...aside,
+			]),
+		[]
+	)
+	// Bumped when another selection takes the screen, which then forgets who the
+	// one before was for.
+	const [turn, setTurn] = useState(0)
 	// What the core gave for each recipient when its send started.
 	const [started, setAttempts] = useState<SendAttempt[] | null>(null)
 	const [link, setLink] = useState<SendAttempt | null>(null)
@@ -61,8 +77,11 @@ export function useSender(onExternal?: () => void) {
 	// A browser holds each picked File in memory until nothing can send it any more (#482).
 	useEffect(() => {
 		if (IS_TAURI || !outbox) return
-		releaseBrowserFiles([...items, ...outbox.flatMap((e) => e.items)])
-	}, [items, outbox])
+		releaseBrowserFiles([
+			...selections.flat(),
+			...outbox.flatMap((e) => e.items),
+		])
+	}, [selections, outbox])
 	// An offline contact's send follows its Outbox entry: a try at delivering
 	// is its own transfer, which a failure puts back in the queue. Once the
 	// entry goes, its last try says how it ended. The core follows it, and
@@ -73,18 +92,47 @@ export function useSender(onExternal?: () => void) {
 		[started, placed]
 	)
 
-	// Bumped by Stop, reset and a grown selection, so a share still starting is
-	// cancelled, not shown.
+	// Bumped by Stop, reset and a grown or new selection, so a share still
+	// starting is cancelled, not shown, and a send still starting stays off the
+	// next selection's screen.
 	const stops = useRef(0)
 	/**
 	 * Adds to the selection. A link or code made before serves only what it
 	 * started with: it stays live, and the next one has everything.
 	 */
-	const append = useCallback((more: SendItem[]) => {
+	const append = useCallback(
+		(more: SendItem[]) => {
+			stops.current++
+			setLink(null)
+			setCode(null)
+			setItems((current) => [...current, ...more])
+		},
+		[setItems]
+	)
+
+	/** Starts a selection of its own. One not sent yet comes back after it. */
+	const begin = useCallback((next: SendItem[]) => {
 		stops.current++
+		const done = sent.current
+		sent.current = false
+		// Cancel was for the send before.
+		setStopping(false)
+		setAttempts(null)
 		setLink(null)
 		setCode(null)
-		setItems((current) => [...current, ...more])
+		setSelections(([current = nothing, ...aside]) =>
+			done || !current.length ? [next, ...aside] : [next, current, ...aside]
+		)
+	}, [])
+
+	/** Leaves the selection for the one set aside before it, or an empty screen. */
+	const reset = useCallback(() => {
+		stops.current++
+		setTurn((n) => n + 1)
+		setSelections(([, ...aside]) => aside)
+		setAttempts(null)
+		setLink(null)
+		setCode(null)
 	}, [])
 
 	const pick = useCallback(
@@ -105,62 +153,67 @@ export function useSender(onExternal?: () => void) {
 			}
 			if (picked.length) {
 				if (add) append(picked)
-				else setItems(picked)
+				else begin(picked)
 			}
 			return picked
 		},
-		[client, append]
+		[client, append, begin]
 	)
 
-	// Items dropped on the window or shared from another app.
-	// After a send, they start a new selection instead of joining the sent one
-	// (which keeps going in the background).
+	// Items dropped on the window join the selection. Those another app shared
+	// are a send of their own (#910), and so is a drop after a send (which keeps
+	// going in the background).
 	const receive = useCallback(
-		({ items: more, to, unreadable }: ExternalItems) => {
+		({ items: more, to, unreadable }: ExternalItems, shared = false) => {
 			if (unreadable)
 				toastManager.add({
 					title: t('sendScreen.unreadable', { count: unreadable }),
 					type: 'error',
 				})
 			if (!more.length) return
-			const fresh = sent.current
-			if (fresh || to) {
-				setAttempts(null)
-				setLink(null)
-				setCode(null)
-			}
+			if (shared || to || sent.current) begin(more)
+			else append(more)
+			if (shared) setTurn((n) => n + 1)
 			// Shared to one of my devices from the share sheet: send it now.
 			if (to) {
-				setItems(more)
 				const recipient: Recipient = { kind: 'contact', id: to }
+				// The next share can come before this renders.
+				sent.current = true
 				setAttempts([{ recipient }])
+				const stop = stops.current
 				client.send(more, [recipient]).then(
 					({ transfer, queued }) => {
+						if (stop !== stops.current) return
 						if (transfer) return setAttempts([{ recipient, transfer }])
 						// Offline: the core queued it in the Outbox. Its row shows the
 						// wake and "Hand to…", as a send from this screen does.
 						const outbox = queued[0]?.id
 						if (outbox) return setAttempts([{ recipient, outbox }])
-						setAttempts(null)
-						setItems([])
+						reset()
 						toastManager.add({
 							title: t('sendScreen.queuedOffline'),
 							type: 'info',
 						})
 					},
-					(error) => setAttempts([{ recipient, error: errorMessage(error) }])
+					(error) => {
+						const message = errorMessage(error)
+						if (stop === stops.current)
+							setAttempts([{ recipient, error: message }])
+						else toastManager.add({ title: message, type: 'error' })
+					}
 				)
-			} else if (fresh) setItems(more)
-			else append(more)
-			external.current?.()
+			}
+			external.current?.(shared)
 		},
-		[client, t, append]
+		[client, t, append, begin, reset]
 	)
 	// Includes a share that launched the app before this listened.
 	useEffect(() => {
-		const stop = client.onExternalItems(receive)
+		// A phone's come from its share menu, a desktop's from a drop.
+		const take = (items: ExternalItems) => receive(items, IS_MOBILE)
+		const stop = client.onExternalItems(take)
 		void client.takeExternalItems().then(
-			(shares) => shares.forEach(receive),
+			(waiting) => waiting.forEach(take),
 			() => {}
 		)
 		return stop
@@ -187,8 +240,10 @@ export function useSender(onExternal?: () => void) {
 	const send = useCallback(
 		async (recipients: Recipient[]): Promise<OutboxEntry[]> => {
 			setAttempts(recipients.map((recipient) => ({ recipient })))
+			const stop = stops.current
 			try {
 				const { transfer, queued } = await client.send(items, recipients)
+				if (stop !== stops.current) return queued
 				const waiting = new Map(
 					queued.map((entry) => [entry.contact, entry.id])
 				)
@@ -208,9 +263,12 @@ export function useSender(onExternal?: () => void) {
 				return queued
 			} catch (error) {
 				const message = errorMessage(error)
-				setAttempts(
-					recipients.map((recipient) => ({ recipient, error: message }))
-				)
+				if (stop !== stops.current)
+					toastManager.add({ title: message, type: 'error' })
+				else
+					setAttempts(
+						recipients.map((recipient) => ({ recipient, error: message }))
+					)
 				return []
 			}
 		},
@@ -397,24 +455,19 @@ export function useSender(onExternal?: () => void) {
 		})
 	}, [stopping, attempts, transfers, outbox, cancel, t])
 
-	/** Back to an empty Send screen. */
-	const reset = useCallback(() => {
-		stops.current++
-		setItems([])
-		setAttempts(null)
-		setLink(null)
-		setCode(null)
-	}, [])
-
 	return {
 		items,
+		/** What `reset` brings back: the selection a share set aside. */
+		aside: selections[1] ?? nothing,
+		turn,
 		attempts,
 		link,
 		code,
 		pickFiles: (add = false) => pick('files', add),
 		pickMedia: (add = false) => pick('media', add),
 		pickFolder: (add = false) => pick('folder', add),
-		addItems: append,
+		/** Puts items on screen as a selection of their own. */
+		begin,
 		/** Takes items dropped on the window or shared from another app. */
 		receive,
 		/** Adds pasted text, sent as a text file the receiver can copy (#142). */

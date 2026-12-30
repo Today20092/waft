@@ -970,7 +970,9 @@ async fn an_app_sends_a_folder_over_v2_with_its_token() {
         ("scan.pdf".to_owned(), b"one".to_vec()),
     ];
     assert_eq!(files_in(&inbox), expected);
-    let row = row(&waft, &waft.core.history()[0].id).await;
+    // The app hears that its files arrived before the row is written.
+    waft.until(|core| !core.history().is_empty()).await;
+    let row = waft.core.history().remove(0);
     assert_eq!(row.outcome, TransferOutcome::Completed);
     assert_eq!(row.direction, Direction::Receive);
     assert_eq!(waft.core.app_tokens().unwrap()[0].uses, 1);

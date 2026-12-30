@@ -50,7 +50,7 @@ async fn a_fetch_from_a_silent_peer_times_out() {
         .unwrap();
     let root = iroh_blobs::Hash::new(b"never sent");
     let fetch = inner.fetch_files(inner.node.blobs.inbox(), &conn, root);
-    // Tests stall after 5 s.
+    crate::transfer::TEST_STALL.set(Duration::from_secs(5));
     let ended = tokio::time::timeout(Duration::from_secs(20), fetch).await;
     let error = ended.expect("it hung on").unwrap_err();
     assert!(error.to_string().contains("stopped sending"), "{error}");

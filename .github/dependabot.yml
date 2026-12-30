@@ -1,4 +1,4 @@
-# Follows the releases of PeerDrop, the protocol Waft runs on (ADR 0022): a PR for each new tag, which CI
+# Follows the releases of PeerDrop, the protocol Waft runs on (ADR 0022): a PR for each new version, which CI
 # then tries against the `peerdrop` command of that release. The iroh crates have iroh-updates.yml.
 # `allow` holds for security updates too: for the other crates, licences.yml checks the advisories.
 version: 2
@@ -9,6 +9,7 @@ updates:
       interval: daily
     allow:
       - dependency-name: peerdrop
+      - dependency-name: peerdrop-wormhole
     commit-message:
       prefix: chore
       include: scope

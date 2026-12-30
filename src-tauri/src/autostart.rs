@@ -35,7 +35,6 @@ fn failed(error: impl std::fmt::Display) -> CoreError {
 
 /// Whether Waft opens when the user signs in. Always false on phones.
 #[tauri::command]
-#[specta::specta]
 pub fn open_at_login(app: tauri::AppHandle) -> Result<bool> {
     #[cfg(desktop)]
     {
@@ -56,7 +55,6 @@ pub fn open_at_login(app: tauri::AppHandle) -> Result<bool> {
 /// On macOS only the user can undo a "no" in System Settings, so turning it on
 /// then returns `false` and opens the page where they can.
 #[tauri::command]
-#[specta::specta]
 pub fn set_open_at_login(app: tauri::AppHandle, on: bool) -> Result<bool> {
     #[cfg(desktop)]
     {

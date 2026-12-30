@@ -16,7 +16,6 @@ const SHARED: usize = 32 * 1024;
 
 /// The recent log, redacted, under a line naming this version and system.
 #[tauri::command]
-#[specta::specta]
 pub async fn recent_log(app: tauri::AppHandle) -> Result<String, CoreError> {
     let failed = |e: &dyn std::fmt::Display| CoreError::Platform {
         reason: e.to_string(),
@@ -50,7 +49,7 @@ fn tail(path: &Path) -> std::io::Result<String> {
 }
 
 /// The newest [`SHARED`] bytes of `log` that may leave the device: no Debug or
-/// Trace entry (a debug build logs whole events, with names, files and links),
+/// Trace entry (a debug build logs much more, and an older one logged whole events),
 /// no path, user name, address or key, and a repeated entry once, with its count.
 fn shareable(log: &str, home: Option<&str>) -> String {
     let mut lines: Vec<String> = Vec::new();

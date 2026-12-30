@@ -53,6 +53,18 @@ impl AppPlatform {
         })
     }
 
+    /// See [`SecretStore::key_is_gone`].
+    #[cfg(target_os = "android")]
+    pub fn key_is_gone(&self) -> bool {
+        self.secrets.key_is_gone()
+    }
+
+    /// See [`SecretStore::start_over`].
+    #[cfg(target_os = "android")]
+    pub fn start_over(&self) -> waft_core::Result<()> {
+        self.secrets.start_over()
+    }
+
     /// A push wake arrived: stay reachable for the wake lock’s lifetime. False when
     /// Android refused the background service. `WakeService` holds a wake lock
     /// for the same window, so this sleep isn't frozen by Doze.
@@ -88,12 +100,21 @@ impl AppPlatform {
         // Desktop keeps running in the tray, so it needs nothing here.
         #[cfg(desktop)]
         let apply = |_| true;
-        self.background.update(apply)
+        let up = self.background.update(apply);
+        #[cfg(target_os = "android")]
+        mobile::pause_if_uncovered(self);
+        up
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn transfer_uncovered(&self) -> bool {
+        self.background.transfer_uncovered()
     }
 
     #[cfg(target_os = "android")]
     pub(crate) fn promotion_refused(&self) {
         self.background.promotion_refused();
+        mobile::pause_if_uncovered(self);
     }
 
     /// Android dropped the service's `dataSync` type (its daily budget ran out,
@@ -102,6 +123,8 @@ impl AppPlatform {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) fn transfer_dropped(&self) {
         self.background.transfer_dropped();
+        #[cfg(target_os = "android")]
+        mobile::pause_if_uncovered(self);
     }
 }
 
