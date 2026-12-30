@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
+import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
@@ -93,6 +94,10 @@ import { cn } from '@/lib/utils'
 
 const UNDO_SECONDS = 5
 
+/** A long name shortened, so a button that names two people shows both. */
+const clip = (name: string) =>
+	name.length > 11 ? `${name.slice(0, 10).trimEnd()}…` : name
+
 const isLinkExpired = (error: CoreError | string | undefined) =>
 	typeof error === 'object' && error.kind === 'linkExpired'
 const isNoAnswer = (error: CoreError | string | undefined) =>
@@ -154,7 +159,7 @@ export function SendPage() {
 	// The app-wide sender, so a send keeps going while you visit other screens.
 	const sender = useSenderContext()
 	const delivery = useDeliveryCheck()
-	const records = useHistory().data
+	const { data: records, error: noRecords } = useHistory()
 	// Someone who may have some of it: says so before everything goes again.
 	const [copies, setCopies] = useState<{ to: Recipient; name: string }>()
 	const { items, attempts, link, code } = sender
@@ -162,9 +167,13 @@ export function SendPage() {
 	const share = useShare()
 	const outbox = useOutbox().data ?? []
 
-	// Favourites first, then my own devices, then online contacts.
 	const allContacts = useContacts().data
-	const devices = useMemo(() => inSendOrder(allContacts ?? []), [allContacts])
+	// History says who is sent to most: without it, the faces would swap places.
+	const loaded = !!allContacts && (!!records || !!noRecords)
+	const devices = useMemo(
+		() => (loaded ? inSendOrder(allContacts, records) : []),
+		[loaded, allContacts, records]
+	)
 	// "Send to <contact>" arrives with that contact's id in route state;
 	// "Pick again" from History with the ids it was sent to, files picked;
 	// a request link with the link.
@@ -238,6 +247,7 @@ export function SendPage() {
 	)
 	const [linkOpen, setLinkOpen] = useState(false)
 	const [textOpen, setTextOpen] = useState(false)
+	const [adding, setAdding] = useState(false)
 	const [stopOpen, setStopOpen] = useState(false)
 	const [turnOnFailed, setTurnOnFailed] = useState('')
 	const [shareTab, setShareTab] = useState<'link' | 'code'>('link')
@@ -255,6 +265,7 @@ export function SendPage() {
 		navigate(location.pathname, { replace: true, state: null })
 	}, [asked])
 	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
+	const linkNext = useRef(false)
 
 	const send = async (ids: string[]) => {
 		if (!ids.length || !items.length) return
@@ -270,6 +281,18 @@ export function SendPage() {
 			)
 		)
 	}
+
+	// A share is its own send: whoever was picked for the files before it, or is
+	// counting down to get them, doesn't get this one.
+	const seen = useRef(sender.turn)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once per selection
+	useEffect(() => {
+		if (seen.current === sender.turn) return
+		seen.current = sender.turn
+		linkNext.current = false
+		setPicked(request ? [request] : [])
+		setUndo(null)
+	}, [sender.turn])
 
 	// Face-first: picking files after a face sends after a short Undo window.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: re-running per render would reset the timer
@@ -317,10 +340,10 @@ export function SendPage() {
 	}
 
 	// Undo after a new selection would mix the old files into it, so a new one retires the toast.
-	const cleared = useRef<string | null>(null)
+	const cleared = useRef<{ id: string; left: SendItem[] } | null>(null)
 	useEffect(() => {
-		if (!items.length || !cleared.current) return
-		toastManager.close(cleared.current)
+		if (!cleared.current || items === cleared.current.left) return
+		toastManager.close(cleared.current.id)
 		cleared.current = null
 	}, [items])
 
@@ -339,7 +362,7 @@ export function SendPage() {
 
 	/** Empties the selection, with a toast to bring it back. */
 	const clear = () => {
-		const before = { items, picked }
+		const before = { items, picked, left: sender.aside }
 		stopShares()
 		setUndo(null)
 		finish()
@@ -348,17 +371,19 @@ export function SendPage() {
 			actionProps: {
 				children: t('sendScreen.undoClear'),
 				onClick: () => {
-					if (cleared.current !== id) return
+					if (cleared.current?.id !== id) return
 					cleared.current = null
 					toastManager.close(id)
-					sender.addItems(before.items)
+					sender.begin(before.items)
 					setPicked(before.picked)
 				},
 			},
 		})
-		cleared.current = id
+		cleared.current = { id, left: before.left }
 		requestAnimationFrame(() =>
-			document.querySelector<HTMLElement>('[data-pick-files]')?.focus()
+			document
+				.querySelector<HTMLElement>('[data-pick-files], [data-edit-files]')
+				?.focus()
 		)
 	}
 
@@ -388,7 +413,6 @@ export function SendPage() {
 	}
 
 	// "Send with a link" from the empty screen: the link opens once the picked files land.
-	const linkNext = useRef(false)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when the picked files land, with this render's sender
 	useEffect(() => {
 		if (!linkNext.current || !items.length) return
@@ -1065,17 +1089,25 @@ export function SendPage() {
 
 	// ---------- idle / picked ----------
 	const hasFiles = items.length > 0
-	const first = picked.map(byId).find(Boolean)
+	// Picked files ask one question: who gets them (#910). A countdown has its answer.
+	const asking = hasFiles && !undo && !request
+	const names = [...new Set(picked.map(byId))].flatMap((d) => d?.name ?? [])
+	const [first, second] = names
 	const total = items.reduce((sum, item) => sum + item.size, 0)
 	const rows = items.map((item) => toItem(item, t))
 	const sendLabel = !first
 		? t('sendScreen.pickWho')
-		: picked.length > 1
-			? t('sendScreen.sendToMany', {
-					name: first.name,
-					count: picked.length - 1,
-				})
-			: t('sendScreen.sendToOne', { name: first.name })
+		: !second
+			? t('sendScreen.sendToOne', { name: first })
+			: names.length === 2
+				? t('sendScreen.sendToTwo', {
+						first: clip(first),
+						second: clip(second),
+					})
+				: t('sendScreen.sendToMany', {
+						name: clip(first),
+						count: names.length - 1,
+					})
 	const faceFirstDevice = faceFirst ? byId(faceFirst) : undefined
 	const undoDevice = undo ? byId(undo.id) : undefined
 	const pickers: [string, Icon, () => Promise<SendItem[]>][] = [
@@ -1087,24 +1119,32 @@ export function SendPage() {
 	return (
 		<>
 			<ScreenShell
-				title={t('sendScreen.title')}
+				title={t(asking ? 'sendScreen.who' : 'sendScreen.title')}
 				action={
-					hasFiles && !undo ? (
-						<>
+					hasFiles && !undo && (targets.length || !loaded) ? (
+						<div className="flex min-w-0 flex-col gap-1 *:rounded-full">
+							{/* For someone who isn't in the list, however long it is. */}
 							{!request && (
-								<Button size="lg" variant="ghost" onClick={openLink}>
+								<Button
+									variant="ghost"
+									className="text-muted-foreground"
+									onClick={openLink}
+								>
+									<LinkIcon aria-hidden />
 									{t('sendScreen.shareLink')}
 								</Button>
 							)}
 							<Button
 								size="lg"
-								disabled={!picked.length}
+								disabled={!first}
 								data-tap
 								onClick={() => send(picked)}
 							>
-								<TextMorph as="span">{sendLabel}</TextMorph>
+								<TextMorph as="span" className="min-w-0 truncate">
+									{sendLabel}
+								</TextMorph>
 							</Button>
-						</>
+						</div>
 					) : undefined
 				}
 			>
@@ -1120,8 +1160,9 @@ export function SendPage() {
 							: t('sendScreen.requestIntro', { name: targets[0]?.name ?? '' })}
 					</p>
 				)}
-				{hasFiles && (
+				{hasFiles ? (
 					<SelectionCard
+						key={sender.turn}
 						title={t('sendScreen.items', {
 							count: rows.length,
 						})}
@@ -1129,16 +1170,34 @@ export function SendPage() {
 						items={rows}
 						onClear={clear}
 						onRemove={remove}
+					>
+						<DropTarget
+							compact
+							dragging={sender.dragging}
+							onFiles={() => void sender.pickFiles(true)}
+							onFolder={() => void sender.pickFolder(true)}
+							onText={() => setTextOpen(true)}
+						/>
+					</SelectionCard>
+				) : (
+					<DropTarget
+						dragging={sender.dragging}
+						onFiles={() => void sender.pickFiles()}
+						onFolder={() => void sender.pickFolder()}
+						onText={() => setTextOpen(true)}
 					/>
 				)}
-				<DropTarget
-					compact={hasFiles}
-					dragging={sender.dragging}
-					onFiles={() => void sender.pickFiles(hasFiles)}
-					onFolder={() => void sender.pickFolder(hasFiles)}
-					onText={() => setTextOpen(true)}
-				/>
-				{targets.length ? (
+				{targets.length && hasFiles ? (
+					<FaceRow
+						large
+						label={request && t('sendScreen.sendTo')}
+						contacts={targets.map((d) => d.face)}
+						selected={picked}
+						add={request ? undefined : t('sendScreen.add')}
+						onSelect={(i) => onFace(targets[i])}
+						onAdd={() => setAdding(true)}
+					/>
+				) : targets.length ? (
 					<>
 						{mine.length > 0 && (
 							<FaceRow
@@ -1157,7 +1216,7 @@ export function SendPage() {
 							onAdd={() => navigate('/contacts')}
 						/>
 					</>
-				) : allContacts || request ? (
+				) : loaded || request ? (
 					<section className="flex flex-col items-center gap-3 py-6 text-center">
 						<div className="flex -space-x-3">
 							{/* The faces bob out of step, like seeds drifting: the screen feels alive while it waits. */}
@@ -1177,20 +1236,34 @@ export function SendPage() {
 							))}
 						</div>
 						<h2 className="font-semibold text-lg">
-							{t('sendScreen.emptyTitle')}
+							{t(hasFiles ? 'sendScreen.nobodyTitle' : 'sendScreen.emptyTitle')}
 						</h2>
 						<p className="max-w-xs text-muted-foreground text-sm">
-							{t('sendScreen.emptyBody')}
+							{t(hasFiles ? 'sendScreen.nobodyBody' : 'sendScreen.emptyBody')}
 						</p>
-						<Button
-							className="rounded-full"
-							onClick={() => navigate('/contacts')}
-						>
-							{t('sendScreen.addContact')}
-						</Button>
-						{/* Once files are picked, the header's Share a link takes over. */}
-						{!hasFiles && (
+						{hasFiles ? (
+							// With files in hand, a link sends them now; adding someone comes after.
+							<div className="flex flex-col gap-2 *:rounded-full">
+								<Button size="lg" onClick={openLink}>
+									<LinkIcon aria-hidden />
+									{t('sendScreen.shareLink')}
+								</Button>
+								<Button
+									size="lg"
+									variant="secondary"
+									onClick={() => setAdding(true)}
+								>
+									{t('sendScreen.addContact')}
+								</Button>
+							</div>
+						) : (
 							<>
+								<Button
+									className="rounded-full"
+									onClick={() => navigate('/contacts')}
+								>
+									{t('sendScreen.addContact')}
+								</Button>
 								<Button
 									variant="ghost"
 									className="rounded-full"
@@ -1216,6 +1289,8 @@ export function SendPage() {
 
 				{/* Last: it arrives after the screen does. */}
 				{!request && !hasFiles && <OpenAtLoginCard />}
+				{/* Here, not on People: the files stay in sight, and who is added joins the list. */}
+				<AddContactSheet open={adding} onOpenChange={setAdding} />
 				<TextSheet
 					open={textOpen}
 					onOpenChange={setTextOpen}

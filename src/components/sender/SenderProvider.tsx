@@ -7,14 +7,27 @@ import { type UseSenderReturn, useSender } from '@/hooks/useSender'
 /** The app-wide sender, and whether files are being dragged over the window. */
 type Sender = UseSenderReturn & { dragging: boolean }
 
+// Not in TypeScript's DOM types yet; jsdom and older browsers lack it.
+const { navigation } = window as {
+	navigation?: { currentEntry: { index: number } | null }
+}
+
 const SenderContext = createContext<Sender | null>(null)
 
 /** Keeps the share lifecycle alive across routes (e.g. settings) so completions and progress are not dropped. */
 export function SenderProvider({ children }: { children: React.ReactNode }) {
 	// The core retries Outbox sends itself; the UI no longer runs them.
 	const navigate = useNavigate()
-	// Shared or dropped files open the Send screen, wherever the app was.
-	const sender = useSender(() => navigate('/'))
+	// Shared or dropped files open the Send screen, wherever the app was. A share
+	// leaves nothing behind it, so Back returns to the app the person came from.
+	const sender = useSender((shared) => {
+		if (!shared) return navigate('/')
+		const home = () => navigate('/', { replace: true })
+		const behind = navigation?.currentEntry?.index ?? 0
+		if (!behind) return home()
+		window.addEventListener('popstate', home, { once: true })
+		history.go(-behind)
+	})
 	const dragging = useFileDrop((items) =>
 		sender.receive({ items, to: null, unreadable: 0 })
 	)

@@ -220,7 +220,7 @@ describe('picking a recipient before the files', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
 		await wait(6000)
 		expect(send).not.toHaveBeenCalled()
-		expect(button('Remove b.txt')).toBeTruthy()
+		expect(screen.getByText('b.txt')).toBeTruthy()
 		expect(button('Send to Sam')).toBeTruthy()
 	})
 })
@@ -1336,7 +1336,9 @@ describe('a Wormhole code share', () => {
 			</MemoryRouter>
 		)
 		await act(async () => {})
-		fireEvent.click(screen.getByRole('button', { name: 'Share a link' }))
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Share a link or QR code' })
+		)
 		await act(async () => {})
 		fireEvent.click(screen.getByRole('button', { name: 'Wormhole code' }))
 		await act(async () => {})
@@ -1412,7 +1414,9 @@ describe('a link share', () => {
 			</MemoryRouter>
 		)
 		await act(async () => {})
-		fireEvent.click(screen.getByRole('button', { name: 'Share a link' }))
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Share a link or QR code' })
+		)
 		await act(async () => {})
 		const publish = (change: Partial<TransferStatus>) =>
 			act(() => {
@@ -1537,7 +1541,10 @@ describe('changing what to send', () => {
 			</MemoryRouter>
 		)
 		await screen.findByText('4 items')
+		await act(async () => {})
 	}
+	const edit = () =>
+		fireEvent.click(screen.getByRole('button', { name: 'Add or remove' }))
 
 	it('stops a live link share, which would still serve a removed file', async () => {
 		const cancelTransfer = vi.fn(async (_id: string) => null)
@@ -1545,7 +1552,10 @@ describe('changing what to send', () => {
 			send: async () => ({ transfer: 'link1', queued: [], missing: [] }),
 			cancelTransfer,
 		} as Partial<WaftClient>)
-		fireEvent.click(screen.getByRole('button', { name: 'Share a link' }))
+		edit()
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Share a link or QR code' })
+		)
 		await act(async () => {})
 		// Closing the drawer (a swipe, or Escape) leaves the link live.
 		fireEvent.keyDown(document.activeElement ?? document.body, {
@@ -1558,6 +1568,7 @@ describe('changing what to send', () => {
 
 	it('removes one item, including those under "more"', async () => {
 		await choosing()
+		edit()
 		expect(button('Remove d.txt')).toBeNull()
 		fireEvent.click(screen.getByRole('button', { name: '+ 1 more' }))
 		fireEvent.click(screen.getByRole('button', { name: 'Remove b.txt' }))
@@ -1570,6 +1581,7 @@ describe('changing what to send', () => {
 		const { toastManager } = await import('@/components/ui/toast')
 		const add = vi.spyOn(toastManager, 'add').mockReturnValue('toast')
 		await choosing()
+		edit()
 		fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
 		expect(text(/items$/)).toBeNull()
 		const toast = add.mock.calls[0]?.[0]
