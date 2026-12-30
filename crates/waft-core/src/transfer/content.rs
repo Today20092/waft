@@ -904,14 +904,12 @@ async fn add_open_file(store: &iroh_blobs::api::Store, mut file: std::fs::File) 
 }
 
 /// Adds a stream of chunks to the store as one blob.
-async fn add_chunks(
+pub(super) async fn add_chunks(
     store: &iroh_blobs::api::Store,
-    rx: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    rx: tokio::sync::mpsc::Receiver<std::io::Result<impl Into<bytes::Bytes> + Send + 'static>>,
 ) -> Result<TempTag> {
     let chunks = n0_future::stream::unfold(rx, |mut rx| async move {
-        rx.recv()
-            .await
-            .map(|chunk| (chunk.map(bytes::Bytes::from), rx))
+        rx.recv().await.map(|chunk| (chunk.map(Into::into), rx))
     });
     store
         .add_stream(chunks)

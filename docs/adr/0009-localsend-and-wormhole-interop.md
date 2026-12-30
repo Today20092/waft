@@ -27,7 +27,7 @@ The `Core` interface barely grows. The protocol choice lives inside the modules 
 - **Wormhole receive** reuses `receive(Offer { ticket })`: Transfer recognises a code as well as a Waft link or a bare iroh ticket.
 - **Discoverability** governs LocalSend too. With `everyone`, Waft announces itself to LocalSend and accepts its sends. With `contactsOnly` or `off`, the LocalSend listener is off. No new setting.
 
-Code: the LocalSend and Wormhole adapters are our own, written from the specs. Crypto comes from RustCrypto crates (MIT/Apache): `spake2`, `crypto_secretbox`, `hkdf`.
+Code: the LocalSend adapter is our own, written from the spec. The Wormhole protocol was too, until #843 moved it to PeerDrop's [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) crate (MIT OR Apache-2.0, also written from the protocol documents). `transfer::carrier::wormhole` gives that crate Waft's files and turns its reports into Transfer's.
 
 Tailcat is rejected: it would add a second data plane for the same job, a Go runtime, and no users to reach.
 
