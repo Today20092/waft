@@ -107,10 +107,12 @@ const phoneQr = renderSVG(`${site.url}/#download`, { border: 0, blackColor: 'cur
 		card.addEventListener('click', () => document.querySelector('[data-phone]')?.classList.add('nudge'))
 
 	// Ask for a star once a file starts downloading; links that only open a page don't count.
+	// Only in the section that was clicked, so a screen reader hears it once.
 	document.addEventListener('click', (event) => {
-		if (!(event.target as Element).closest('a[href*="/releases/download/"]')) return
-		for (const line of document.querySelectorAll<HTMLElement>('[data-star-ask]')) line.hidden = true
-		for (const line of document.querySelectorAll<HTMLElement>('[data-star-thanks]')) line.hidden = false
+		const section = (event.target as Element).closest('a[href*="/releases/download/"]')?.closest('section')
+		if (!section) return
+		for (const line of section.querySelectorAll<HTMLElement>('[data-star-ask]')) line.hidden = true
+		for (const line of section.querySelectorAll<HTMLElement>('[data-star-thanks]')) line.hidden = false
 	})
 
 	fetch(`${releasesApi}?per_page=10`)
