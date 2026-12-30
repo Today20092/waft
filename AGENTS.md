@@ -82,7 +82,7 @@ export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target RUST_TEST_THREADS=8
 
 Worktrees share that folder but build their own copy of the workspace crates. How that works, and how to free disk space: `docs/branch-workflow.md`, section 6.
 
-**Agents merge when every check is green.** Security changes and changes to the checks need another agent's review first, and releases are the owner's: `docs/branch-workflow.md`, section 4.
+**Agents merge when every check is green, the review bot's `ponytail-review` included.** It starts when a pull request is marked ready. Security changes and changes to the checks need more, and releases are the owner's: `docs/branch-workflow.md`, section 4.
 
 **Docs-only changes merge at once, without asking.** A branch that changes only Markdown files or `docs/` (never `docs/brand/`, nor `site/`, whose Markdown pages ship), such as research notes: the pre-push hook and CI run only the lint (formatting, ADR numbers, file paths named in docs) and `ci-ok` passes in about a minute, and you open the PR and run `gh pr merge <n> --squash --auto`. `main` requires `ci-ok` from everyone, admins included, so `--admin` no longer skips CI. Leave out `--delete-branch`: it can switch the shared checkout.
 

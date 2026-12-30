@@ -64,9 +64,9 @@ git push --force-with-lease
 
 Decided by the owner on 30 December 2026. It is the same rule as PeerDrop's.
 
-**An agent merges a pull request of this repository** when every check on its head commit is green. An ordinary change needs no separate review.
+**An agent merges a pull request of this repository** when every check on its head commit is green, `ponytail-review` included. The bot reviews every pull request that is ready (owner, 30 December 2026). Pull requests that change only Markdown keep their own rule in [AGENTS.md](../AGENTS.md).
 
-**Two kinds of change need a review first:** security (cryptography, saved keys and secrets, pairing, codes, who may send or read, path checks) and the checks themselves (CI workflows, hooks, `deny.toml`, `pnpm check:*`, this rule). An agent that did not write the change reviews the head commit and comments on the pull request. The comment also answers: what can a stranger now do, read or skip that they could not before? Every "must fix" is fixed before the merge.
+**Two kinds of change need more than that:** security (cryptography, saved keys and secrets, pairing, codes, who may send or read, path checks) and the checks themselves (CI workflows, hooks, `deny.toml`, `pnpm check:*`, this rule). The review of the head commit is a comment on the pull request, by the bot or another agent that did not write the change. For these the bot also asks a reviewer from another model family. The comment also answers: what can a stranger now do, read or skip that they could not before? Every "must fix" is fixed before the merge.
 
 **Only the owner** decides on a pull request from a fork, a release, a tag, publishing, a deploy, a new version number of Waft, and a change to this rule.
 
@@ -74,11 +74,16 @@ A pull request that says it waits for something, such as a test on real phones, 
 
 ### How
 
-Open the PR with `Closes #<n>`, then turn on auto-merge:
+1. **Open a draft with `Closes #<n>` while you work.** Run your checks, then mark the pull request ready (`gh pr ready <pr>`). That starts the review, so don't push small steps after it.
+2. **The review bot reviews it**, fixes what it finds and pushes to the same branch. Its result is the status `ponytail-review` on the head commit, which `gh pr checks <pr>` shows. Wait for it, also when everything else is green. The bot never merges.
+3. **You check the bot's commit**, if it made one. Undo or correct what is wrong, and say so on the pull request.
+4. **Merge** when `ponytail-review` and the required checks pass on the head commit. Auto-merge does not wait for the review, so turn it on only after it:
 
-```sh
-gh pr merge <pr> --squash --auto
-```
+   ```sh
+   gh pr merge <pr> --squash --auto
+   ```
+
+A later push is reviewed again, only for what changed. A plain merge of `main` keeps the result, after a few minutes. `ponytail-review` is not a required check on GitHub: when the bot is down (the status is missing or pending for more than 3 hours, or says "error"), an agent that did not write the change reviews it and comments.
 
 Leave out `--delete-branch` (`-d`): after the merge, gh switches the local checkout to `main`, which can be the shared one. The git guard hook blocks it.
 
