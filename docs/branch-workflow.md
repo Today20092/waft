@@ -60,6 +60,20 @@ git push --force-with-lease
 
 ## 4. Merge without switching anyone's checkout
 
+### Who merges
+
+Decided by the owner on 30 December 2026. It is the same rule as PeerDrop's.
+
+**An agent merges a pull request of this repository** when every check on its head commit is green. An ordinary change needs no separate review.
+
+**Two kinds of change need a review first:** security (cryptography, saved keys and secrets, pairing, codes, who may send or read, path checks) and the checks themselves (CI workflows, hooks, `deny.toml`, `pnpm check:*`, this rule). An agent that did not write the change reviews the head commit and comments on the pull request. The comment also answers: what can a stranger now do, read or skip that they could not before? Every "must fix" is fixed before the merge.
+
+**Only the owner** decides on a pull request from a fork, a release, a tag, publishing, a deploy, a new version number of Waft, and a change to this rule.
+
+A pull request that says it waits for something, such as a test on real phones, stays open until that is done. When two pull requests change the same lock file, update the second from `main` before you merge it: GitHub can call a merge clean and still leave the lock file incomplete.
+
+### How
+
 Open the PR with `Closes #<n>`, then turn on auto-merge:
 
 ```sh
