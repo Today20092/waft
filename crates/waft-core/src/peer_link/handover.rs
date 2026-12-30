@@ -454,6 +454,73 @@ mod tests {
         assert_eq!(initiator.answer(&answer).unwrap(), Some(Answer::Joined));
     }
 
+    /// The bytes Waft 0.19 sends: phones on different versions must still read
+    /// each other.
+    #[test]
+    fn the_bytes_stay_what_released_versions_send() {
+        let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
+        let [a, b] = [1, 2].map(|n| SecretKey::from_bytes(&[n; 32]));
+        let (secret_i, secret_r) = ([3; 32], [4; 32]);
+        let [eph_i, eph_r] =
+            [secret_i, secret_r].map(|s| MontgomeryPoint::mul_base_clamped(s).to_bytes());
+        let marked = mark(&a, b.public(), a.public(), &eph_i, &[5; 8]);
+        assert_eq!(hex(&marked), "798fc21e9a62e3cecddb8d2fa7ee634d");
+
+        let open = [[VERSION, OPEN, Intent::Handover as u8].as_slice(), &eph_i].concat();
+        assert_eq!(
+            hex(&open),
+            "0101015dfedd3b6bd47f6fa28ee15d969d5bb0ea53774d488bdaf9df1c6e0124b3ef22"
+        );
+
+        let mut channel = Channel {
+            shared: agree(secret_r, &eph_i).unwrap(),
+            eph_i,
+            eph_r,
+            said: open.clone(),
+        };
+        let plain = channel.sign(&b, OPENED, None, &serde_json::to_vec(&card()).unwrap());
+        let head = [[VERSION, OPENED].as_slice(), &eph_r].concat();
+        let opened = channel.seal(OPENED, &head, &plain).unwrap();
+        assert_eq!(
+            hex(&opened),
+            "\
+             0102ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10be7ce1bd2b26169fb\
+             f4d06c33c6b562344b8842793cda1b473be7afa448a92551dbe09473e5af306a619e7bd584d777fb8f3d\
+             af7c304568065ab0b7c8a256a6a68e865d19ec9dd3aaef3ff22875b82b471991d8c78a2deeecfacc6cb1\
+             547a38e49e2fef74cd34a087044b969863aabd161de86e2fe4a8470011ae3beae358c9a28d1505c660ce\
+             3ae4420d863bc5e3bd"
+        );
+
+        let opening = Opening {
+            secret: secret_i,
+            eph: eph_i,
+            message: open,
+        };
+        let (mut initiator, _) = opening.opened(&opened).unwrap().unwrap();
+        let message = initiator.hand_over(&a, &handover(&a)).unwrap();
+        assert_eq!(
+            hex(&message),
+            "\
+             0103ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10b467fa27697841907\
+             62dc02fe90883608f712ff68e081ada328765d26fc4606e203cc42218f890bfa03aff6ffae0fbaa453a8\
+             5c2c5375d27a0d9bb4081de5e86ed667a1487341d0470f32690c2fec3ab331b91c89ded45dc7762f5bbc\
+             116662489ffb3e3422fbf9b247bd62e0bb04849e6a7562eda7882427632f54b7ead4230416f4117c29d7\
+             97d2323e010cb11b979646aedd728f9e08eaa9680da737d68df6e5e400fc484893051d2caa98c0ab9f08\
+             66f5c65620857571bb34c21c36c8248ef5bc6923a4080b529559cd4d3e44f336f8147e4fce1dedbe09be\
+             216e2c90cf2f7132cf4965839a606890ef7965eaeb411ab5c396e3ddde17660ef18a3635ff848289b7bf\
+             8dec81522359bb901f3932df60666f79124ab7f8869c9664cec76e5c39c870e981ef12b17c6e0d6b9aa4\
+             7badff3ed1f44b7d5c4a"
+        );
+
+        let (_, _, answering) = Responder(channel).accept(b.public(), &message).unwrap();
+        let answer = answering.answer(Answer::Joined).unwrap();
+        assert_eq!(
+            hex(&answer),
+            "010451ba10ee9ad1c833fa2a0f9f02b3b817c05573f7bd1c1036"
+        );
+        assert_eq!(initiator.answer(&answer).unwrap(), Some(Answer::Joined));
+    }
+
     #[test]
     fn a_probe_carries_only_the_name_and_kind_and_opens_no_session() {
         let opening = Opening::new(Intent::Probe);

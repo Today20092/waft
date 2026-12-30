@@ -26,7 +26,6 @@ pub struct HotspotStopped;
 
 /// Returns the offline network that can be joined by QR, if one is running.
 #[tauri::command]
-#[specta::specta]
 pub async fn current_hotspot() -> Result<Option<Hotspot>> {
     #[cfg(target_os = "android")]
     return tauri::async_runtime::spawn_blocking(crate::android::current_hotspot)
@@ -38,7 +37,6 @@ pub async fn current_hotspot() -> Result<Option<Hotspot>> {
 
 /// Starts this phone's offline network, or returns the one already running.
 #[tauri::command]
-#[specta::specta]
 pub async fn start_hotspot() -> Result<Hotspot> {
     #[cfg(target_os = "android")]
     return tauri::async_runtime::spawn_blocking(crate::android::start_hotspot)
@@ -52,7 +50,6 @@ pub async fn start_hotspot() -> Result<Hotspot> {
 
 /// Stops this phone's offline network, if it runs.
 #[tauri::command]
-#[specta::specta]
 pub async fn stop_hotspot() -> Result<()> {
     #[cfg(target_os = "android")]
     return tauri::async_runtime::spawn_blocking(crate::android::stop_hotspot)
