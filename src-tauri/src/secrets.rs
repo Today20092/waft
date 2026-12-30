@@ -140,6 +140,11 @@ impl SecretStore {
         match entry()?.get_secret() {
             Ok(secret) => {
                 self.mark_in_keyring(name);
+                // A second key an earlier Waft made while the Keystore failed (#906): once
+                // the Keystore loses its key, it would pass for this device.
+                if self.rules == Rules::Android {
+                    let _ = std::fs::remove_file(self.legacy_path(name));
+                }
                 Ok(Some(secret))
             }
             // Also when it has no entry: KeePassXC says so while it is locked, and a
@@ -595,6 +600,8 @@ mod tests {
         // It is back.
         let key = f.store(Rules::Android).load("device").unwrap();
         assert_eq!(key, Some(b"kc".to_vec()));
+        // Lost for good later: the second key doesn't take over.
+        assert!(broken_keystore(&f.dir, key_missing()).key_is_gone());
     }
 
     #[test]

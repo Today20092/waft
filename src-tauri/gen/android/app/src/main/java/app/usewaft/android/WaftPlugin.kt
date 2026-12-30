@@ -205,10 +205,17 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
   fun preferencesSaved(file: String): Boolean =
     activity.getSharedPreferences(file, Context.MODE_PRIVATE).edit().commit()
 
-  /** Deletes the Keystore's key [file] and the preferences it encrypts, of the same name. */
+  /**
+   * Deletes the Keystore's key [file] and the preferences it encrypts, of the same name.
+   * Keeps them when both are there: nothing is lost, and the next start opens them.
+   */
   @Keep
   fun forgetKeystore(file: String): Boolean {
-    java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(file)
+    val keys = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    // Android 11 and older also call a key missing when the Keystore fails for a moment.
+    val saved = activity.getSharedPreferences(file, Context.MODE_PRIVATE).all.isNotEmpty()
+    if (saved && keys.containsAlias(file)) return true
+    keys.deleteEntry(file)
     return activity.deleteSharedPreferences(file)
   }
 
