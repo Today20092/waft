@@ -159,3 +159,15 @@ it('back puts off the question, then closes the sheets under it from the top', a
 	await waitFor(() => expect(screen.queryByText('detail')).toBeNull())
 	expect(reachable()).toEqual([titled('result')])
 })
+
+it('back before a page that opened under two sheets shows closes only the upper one', async () => {
+	const settle = () => act(() => new Promise((r) => setTimeout(r, 700)))
+	await settle() // an earlier test's back
+	render(<Two result question={false} />)
+	await waitFor(() => expect(reachable()).toEqual([titled('detail')]))
+	history.pushState({ key: 'new' }, '')
+	act(() => history.back())
+	await waitFor(() => expect(screen.queryByText('detail')).toBeNull())
+	await settle()
+	expect(reachable()).toEqual([titled('result')])
+})
