@@ -32,6 +32,8 @@ type Ws = WebSocketStream<Capped<MaybeTlsStream<TcpStream>>>;
 /// connecting, its welcome, a nameplate, a mailbox, the version message. The
 /// other side's PAKE has no such limit: a person is typing the code.
 const SERVER_WAIT: Duration = Duration::from_secs(30);
+/// How long saying goodbye may hold a transfer up.
+const GOODBYE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// The biggest frame the server may send. Wormhole's messages are small; an
 /// offer with a long name is a few KiB.
 const MAX_FRAME: usize = 1 << 20;
@@ -335,14 +337,18 @@ impl Mailbox {
             .map_err(|_| CoreError::network("a Wormhole message is malformed"))
     }
 
-    /// Tells the server this side is done with the mailbox; best effort.
+    /// Tells the server this side is done with the mailbox; best effort, and
+    /// never longer than [`GOODBYE_WAIT`].
     pub(super) async fn close(&mut self, mood: &str) {
         let mailbox = self.server.mailbox.take();
         let close = json!({ "type": "close", "mailbox": mailbox, "mood": mood });
-        let _ = self.server.send(close).await;
-        if let Some(mut ws) = self.server.ws.take() {
-            let _ = ws.close().await;
-        }
+        let _ = timeout(GOODBYE_WAIT, async {
+            let _ = self.server.send(close).await;
+            if let Some(mut ws) = self.server.ws.take() {
+                let _ = ws.close().await;
+            }
+        })
+        .await;
     }
 
     /// Queues one application message to go out, ahead of the close, if this
@@ -546,6 +552,30 @@ mod tests {
         });
         let joined = timeout(Duration::from_secs(5), join(&url, "1-a-b", false)).await;
         assert!(joined.expect("the answer was read on and on").is_err());
+    }
+
+    /// A server that never hangs up does not hold a finished transfer.
+    #[tokio::test]
+    async fn closing_does_not_wait_for_the_server() {
+        let (listener, url) = server().await;
+        let silent = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (_, mut ws) = ServerBuilder::new().accept(stream).await.unwrap();
+            let welcome = json!({ "type": "welcome", "welcome": {} });
+            ws.send(Message::text(welcome.to_string())).await.unwrap();
+            // Kept open, and never read.
+            std::future::pending::<()>().await;
+            drop(ws);
+        });
+        let mut mailbox = Mailbox {
+            server: Server::connect(&url, false).await.unwrap(),
+            key: [0; 32],
+            sent: 0,
+            read: 0,
+        };
+        let closed = timeout(Duration::from_secs(5), mailbox.close("happy")).await;
+        assert!(closed.is_ok(), "still waiting for the server");
+        silent.abort();
     }
 
     /// A server that pings and never reads is not read on and on, as each ping
