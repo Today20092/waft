@@ -52,7 +52,7 @@ pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use drop_folder::{AcceptedDropFolder, DropFolder, DropFolderStatus, PendingDropFile};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
-pub use held::{HeldFor, HeldSend, Holding, Pruned};
+pub use held::{HeldFor, HeldSend, Holding, Pruned, Volunteer, VolunteerState, Volunteering};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
@@ -64,12 +64,12 @@ pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeSta
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use peer_link::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
-#[cfg(not(target_family = "wasm"))]
-pub use platform::FileStorage;
 pub use platform::{
     BoxFuture, DeviceKind, Existing, FileSink, HeadlessInvite, ItemData, MemoryStorage, Platform,
     Storage,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use platform::{FileStorage, replace_file};
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Delivery, DeliveryCheck, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally,
@@ -702,17 +702,10 @@ impl Core {
             .get(id)
             .filter(|c| c.kind == ContactKind::Person);
         self.inner.leave_my_device(id)?;
-        self.inner.forget_here(id)?;
-        if let Some(c) = person.filter(|c| !c.holder_only) {
-            // Never edited: its pairing is the change the removal must beat.
-            let last = if c.changed_ms == 0 {
-                c.paired_at_ms
-            } else {
-                c.changed_ms
-            };
-            self.inner.sync_forgotten(id, last);
+        if person.is_some_and(|c| !c.holder_only) {
+            return self.inner.forget_synced(id);
         }
-        Ok(())
+        self.inner.forget_here(id)
     }
 
     // Nearby
@@ -1089,6 +1082,20 @@ impl Core {
         self.inner.held.last_delivery()
     }
 
+    /// What this device gives strangers from now on (volunteer mode, #298).
+    /// Nothing until a host sets it, at each start.
+    pub fn set_volunteer(&self, limits: Volunteer) -> Result<()> {
+        self.inner.held.volunteers.set(limits)?;
+        self.inner.held.wake.notify_one();
+        Ok(())
+    }
+
+    /// What strangers use of it.
+    pub fn volunteering(&self) -> Volunteering {
+        let limit = self.inner.settings.get().hold_limit_bytes;
+        self.inner.held.volunteering(limit)
+    }
+
     /// Moves held sends to `dir` (`None`: the app's own folder): copies them
     /// into a store there and records the folder. The shell restarts the app
     /// to use it. Refused when the drive lacks room for what is held. Returns
@@ -1170,8 +1177,13 @@ impl Core {
 impl Inner {
     /// Forgets a contact on this device: its links, held sends and Drop folders.
     fn forget_here(&self, id: &ContactId) -> Result<()> {
-        self.contacts.forget(id)?;
-        self.unpair(id);
+        self.contacts.forget(id, || self.unpair(id))?;
+        self.forgotten(id)
+    }
+
+    /// The rest of [`Inner::forget_here`], for a contact already off the list
+    /// and unpaired.
+    fn forgotten(&self, id: &ContactId) -> Result<()> {
         self.drop_peer(id);
         let removed = Some(held::HeldOutcome::Removed);
         self.held.end_soon(held::Which::Device(&id.0), removed);

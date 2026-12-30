@@ -853,8 +853,11 @@ export type HeldCopy = {
 	holderName: string,
 };
 
-/**  Whose send it is: one of the user's own devices, or a contact's. */
-export type HeldFor = "myDevices" | "contacts";
+/**
+ *  Whose send it is: one of the user's own devices, a contact's, or, in
+ *  volunteer mode, a stranger's (#298).
+ */
+export type HeldFor = "myDevices" | "contacts" | "strangers";
 
 /**  One send this device holds. It never knows file names or contents. */
 export type HeldSend = HeldSend_Serialize | HeldSend_Deserialize;
@@ -2150,6 +2153,9 @@ export type SettingsPatch_Deserialize = {
 	wakeByPush?: boolean | null,
 	bluetoothNearby?: boolean | null,
 	appsMaySend?: boolean | null,
+	askedSetup?: boolean | null,
+	askedOpenAtLogin?: boolean | null,
+	askedToHold?: boolean | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -2184,6 +2190,9 @@ export type SettingsPatch_Serialize = {
 	wakeByPush: boolean | null,
 	bluetoothNearby: boolean | null,
 	appsMaySend: boolean | null,
+	askedSetup: boolean | null,
+	askedOpenAtLogin: boolean | null,
+	askedToHold: boolean | null,
 };
 
 export type Settings_Deserialize = {
@@ -2270,6 +2279,13 @@ export type Settings_Deserialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby?: boolean,
+	/**
+	 *  Questions Waft asks once on this device, whatever the answer. Kept here
+	 *  because a power cut can make a web view lose its own storage (#933).
+	 */
+	askedSetup?: boolean,
+	askedOpenAtLogin?: boolean,
+	askedToHold?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -2356,6 +2372,13 @@ export type Settings_Serialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby: boolean,
+	/**
+	 *  Questions Waft asks once on this device, whatever the answer. Kept here
+	 *  because a power cut can make a web view lose its own storage (#933).
+	 */
+	askedSetup: boolean,
+	askedOpenAtLogin: boolean,
+	askedToHold: boolean,
 };
 
 /**  One device in a contact's My devices, as they shared it. */
