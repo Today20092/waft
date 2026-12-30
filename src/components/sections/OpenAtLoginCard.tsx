@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { usePermissions, useSettings } from '@/core'
+import { useClient, usePermissions, useSettings } from '@/core'
 import { useOpenAtLogin } from '@/hooks/useOpenAtLogin'
 import { useTranslation } from '@/i18n'
-import { markAnswered, OPEN_AT_LOGIN, SETUP, wasAnswered } from '@/lib/answered'
+import { markAnswered, wasAnswered } from '@/lib/answered'
 import { shouldOpen } from './SetupSheet'
 import { StatusNotice } from './StatusNotice'
 
@@ -13,17 +13,28 @@ import { StatusNotice } from './StatusNotice'
  */
 export function OpenAtLoginCard() {
 	const { t } = useTranslation()
+	const client = useClient()
 	const { on, set } = useOpenAtLogin()
 	const { permissions } = usePermissions()
-	const deviceName = useSettings().data?.deviceName
+	const settings = useSettings().data
+	const deviceName = settings?.deviceName
 	const [declined, setDeclined] = useState(false)
 
 	// A new install answers in the setup sheet instead.
 	const setupFirst =
 		!permissions ||
 		deviceName === undefined ||
-		shouldOpen({ permissions, deviceName, dismissed: wasAnswered(SETUP) })
-	if (on !== false || declined || setupFirst || wasAnswered(OPEN_AT_LOGIN))
+		shouldOpen({
+			permissions,
+			deviceName,
+			dismissed: wasAnswered('askedSetup', settings),
+		})
+	if (
+		on !== false ||
+		declined ||
+		setupFirst ||
+		wasAnswered('askedOpenAtLogin', settings)
+	)
 		return null
 	return (
 		<StatusNotice tone="info" title={t('openAtLogin.askTitle')}>
@@ -37,7 +48,7 @@ export function OpenAtLoginCard() {
 						size="sm"
 						variant="ghost"
 						onClick={() => {
-							markAnswered(OPEN_AT_LOGIN)
+							markAnswered(client, 'askedOpenAtLogin')
 							setDeclined(true)
 						}}
 					>

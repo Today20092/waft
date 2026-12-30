@@ -428,24 +428,29 @@ impl Storage for FileStorage {
                 "{key} couldn't be read at start, so it is not overwritten"
             )));
         }
-        // Write then rename so a crash never leaves a half-written file.
-        let tmp = path.with_extension("json.tmp");
-        let write = || {
-            use std::io::Write;
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(value.as_bytes())?;
-            // On disk before the rename, or a power cut can leave an empty file.
-            file.sync_all()
-        };
-        write().map_err(CoreError::storage)?;
-        std::fs::rename(&tmp, &path).map_err(CoreError::storage)?;
-        // The rename itself is durable only once the directory entry is.
-        #[cfg(unix)]
-        std::fs::File::open(&self.dir)
-            .and_then(|dir| dir.sync_all())
-            .map_err(CoreError::storage)?;
-        Ok(())
+        replace_file(&path, value.as_bytes()).map_err(CoreError::storage)
     }
+}
+
+/// Writes a JSON file whole or not at all, also through a power cut: once this
+/// returns, `bytes` are on disk.
+#[cfg(not(target_family = "wasm"))]
+pub fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // Write then rename so a crash never leaves a half-written file.
+    let tmp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    // On disk before the rename, or a power cut can leave an empty file.
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    // The rename itself is durable only once the directory entry is.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Where a document that couldn't be parsed is kept for recovery; the time in

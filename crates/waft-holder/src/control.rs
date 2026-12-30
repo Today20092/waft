@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
-use waft_core::{ContactKind, Core, Platform, Pruned};
+use waft_core::{ContactKind, Core, HeldFor, Platform, Pruned, Volunteering};
 
 use crate::platform::HolderPlatform;
 
@@ -64,6 +64,8 @@ pub struct Status {
     pub held_folder_missing: bool,
     pub contacts: Contacts,
     pub last_delivery_ms: Option<u64>,
+    /// What strangers use of each limit. The numbers above leave them out.
+    pub volunteer: Volunteering,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -162,7 +164,9 @@ async fn answer(core: &Core, ask: Ask) -> Answer {
             let count = |kind| contacts.iter().filter(|c| c.kind == kind).count();
             Answer::Status(Status {
                 version: env!("CARGO_PKG_VERSION").into(),
-                held_sends: held.items.len(),
+                held_sends: (held.items.iter())
+                    .filter(|h| h.group != HeldFor::Strangers)
+                    .count(),
                 used_bytes: held.used_bytes,
                 limit_bytes: core.settings().hold_limit_bytes,
                 free_bytes: held.max_limit_bytes,
@@ -172,6 +176,7 @@ async fn answer(core: &Core, ask: Ask) -> Answer {
                     people: count(ContactKind::Person),
                 },
                 last_delivery_ms: core.last_held_delivery(),
+                volunteer: core.volunteering(),
             })
         }
         Ask::Prune {
@@ -181,7 +186,7 @@ async fn answer(core: &Core, ask: Ask) -> Answer {
             let held = core.holding().await;
             Answer::NotConfirmed {
                 sends: held.items.len(),
-                bytes: held.used_bytes,
+                bytes: held.items.iter().map(|h| h.size).sum(),
             }
         }
         Ask::Prune { all, .. } => match core.prune_held(all).await {
@@ -262,6 +267,7 @@ mod tests {
         };
         let mut json = serde_json::to_value(&status).unwrap();
         assert!(json["freeBytes"].take().as_u64().unwrap() > 0);
+        let gb = 1_u64 << 30;
         assert_eq!(
             json,
             serde_json::json!({
@@ -273,6 +279,15 @@ mod tests {
                 "heldFolderMissing": false,
                 "contacts": { "myDevices": 0, "people": 1 },
                 "lastDeliveryMs": null,
+                "volunteer": {
+                    "state": "off",
+                    "heldSends": 0, "maxSends": 100,
+                    "usedBytes": 0, "limitBytes": 5 * gb,
+                    "dayBytes": 0, "dayLimitBytes": 10 * gb,
+                    "monthBytes": 0, "monthLimitBytes": 100 * gb,
+                    "sendersToday": 0, "sendersPerDay": 50,
+                    "transfers": 0, "maxTransfers": 4,
+                },
             })
         );
 

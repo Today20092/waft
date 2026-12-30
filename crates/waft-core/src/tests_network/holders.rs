@@ -6,6 +6,7 @@ use super::*;
 mod held_sends;
 mod receipts;
 mod standby_copies;
+mod volunteers;
 mod who_holds;
 
 /// Put real ciphertext at the holder but leave the test to offer its own header.
