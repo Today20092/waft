@@ -52,7 +52,7 @@ pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use drop_folder::{AcceptedDropFolder, DropFolder, DropFolderStatus, PendingDropFile};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
-pub use held::{HeldFor, HeldSend, Holding};
+pub use held::{HeldFor, HeldSend, Holding, Pruned};
 pub use history::HistoryEntry;
 /// The crypto of every TLS connection Waft opens itself: what iroh uses for its own.
 #[cfg(not(target_family = "wasm"))]
@@ -1076,6 +1076,17 @@ impl Core {
         let which = held::Which::For(&id, &for_device);
         self.inner.held.end(which, removed).await?;
         Ok(())
+    }
+
+    /// Deletes expired held sends and leftover data now, not on the next sweep.
+    /// `all` deletes every held send; each sender hears that the holder removed it.
+    pub async fn prune_held(&self, all: bool) -> Result<Pruned> {
+        self.inner.held.prune(all).await
+    }
+
+    /// When this device last delivered a held send, in ms since 1970.
+    pub fn last_held_delivery(&self) -> Option<u64> {
+        self.inner.held.last_delivery()
     }
 
     /// Moves held sends to `dir` (`None`: the app's own folder): copies them

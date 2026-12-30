@@ -539,6 +539,13 @@ mod tests {
         }
     }
 
+    /// The wipe is an optional feature of the crate: without it this doesn't compile.
+    #[test]
+    fn ciphers_wipe_their_key_on_drop() {
+        fn wipes<T: zeroize::ZeroizeOnDrop>() {}
+        wipes::<ChaCha20Poly1305>();
+    }
+
     /// The bytes Waft 0.19 wrote, checked against OpenSSL (Python's `cryptography`):
     /// a dependency update must not change them, or held sends stop opening.
     #[test]

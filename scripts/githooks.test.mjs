@@ -133,6 +133,11 @@ describe('pre-push', () => {
 		expect(push().status).toBe(0)
 	})
 
+	it('checks the bindings for a file with only commands', () => {
+		write('src-tauri/src/crash.rs', '#[tauri::command]')
+		expect(push()).toEqual({ status: 0, ran: [...CODE, 'pnpm bindings'] })
+	})
+
 	it('leaves the bindings alone when no bridge type changed', () => {
 		write('crates/waft-core/src/net.rs', 'fn main() {}')
 		expect(push('src/app.ts')).toEqual({ status: 0, ran: CODE })
