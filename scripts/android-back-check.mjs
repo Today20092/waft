@@ -95,7 +95,8 @@ const TRAILS = [
 	[[button('^Text$'), '/ + sheet']],
 	[
 		[link('/contacts'), '/contacts'],
-		[button('^Add a contact$'), '/contacts + sheet'],
+		// Not "Add a contact": Send has that too, and still shows when the address changes.
+		[button('^Add my device$'), '/contacts + sheet'],
 	],
 	[
 		[button('^Settings$'), '/settings'],
