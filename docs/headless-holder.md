@@ -88,7 +88,7 @@ services:
 Then run `docker compose up -d --wait` again. To see the values you set, run `docker compose config`. To see every setting with its default:
 
 ```sh
-docker run --rm -v waft-holder_data:/data:ro alpine cat /data/waft-holder.toml
+docker run --rm --network none -v waft-holder_data:/data:ro alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e cat /data/waft-holder.toml
 ```
 
 Leave `WAFT_HOLDER_DATA_DIR` as it is: the volume is at `/data`.
@@ -118,7 +118,7 @@ The volume holds the device key, contacts, settings and held sends. Whoever has 
 ```sh
 mkdir -m 700 -p ~/waft-backup
 docker compose stop
-docker run --rm -v waft-holder_data:/data:ro -v ~/waft-backup:/backup alpine tar czf /backup/waft-holder.tar.gz -C /data .
+docker run --rm --network none -v waft-holder_data:/data:ro -v ~/waft-backup:/backup alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e tar czf /backup/waft-holder.tar.gz -C /data .
 docker compose up -d --wait
 ```
 
@@ -130,7 +130,7 @@ To restore, on this machine or a new one that has the image and the backup in `~
 
 ```sh
 docker compose down -v
-docker run --rm -v waft-holder_data:/data -v ~/waft-backup:/backup:ro alpine tar xzpf /backup/waft-holder.tar.gz -C /data
+docker run --rm --network none -v waft-holder_data:/data -v ~/waft-backup:/backup:ro alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e tar xzpf /backup/waft-holder.tar.gz -C /data
 docker compose up -d --wait
 ```
 

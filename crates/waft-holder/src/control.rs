@@ -1,7 +1,8 @@
 //! How `health`, `status` and `prune` reach the running holder: one JSON line
 //! each way over loopback. Only that holder opens the store, so a command
-//! never works on it from outside. The port and a token are in a file only the
-//! holder's user can read, so another user of the machine can't ask.
+//! never works on it from outside. The port and two tokens are in a file only
+//! the holder's user can read: one proves the question, the other the answer.
+//! So another user of the machine can't ask, nor answer once the holder stopped.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,16 +11,22 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use waft_core::{ContactKind, Core, Platform, Pruned};
 
 use crate::platform::HolderPlatform;
 
-/// The secret's name: the port and the token, with a space between.
+/// The secret's name: the port, the asker's token and the holder's, with
+/// spaces between.
 const SECRET: &str = "control";
 /// The longest question. The holder's answers are short too.
 const MAX_LINE: u64 = 4096;
 /// `prune --all` may have many files to delete.
 const WAIT: Duration = Duration::from_secs(60);
+/// How long a caller has to show the token, and how many may be at it at once:
+/// anyone on the machine can connect, and the holder needs its file handles.
+const TOKEN_WAIT: Duration = Duration::from_secs(5);
+const MAX_CALLERS: usize = 32;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Ask {
@@ -66,15 +73,26 @@ pub struct Contacts {
     pub people: usize,
 }
 
+/// A question or an answer, with the token of who says it.
 #[derive(Serialize, Deserialize)]
-struct Question {
+struct Line<T> {
     token: String,
-    ask: Ask,
+    says: T,
 }
 
 pub struct Control {
     listener: TcpListener,
-    token: String,
+    /// The asker's, then the holder's.
+    tokens: [String; 2],
+}
+
+fn random_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| "no random numbers from the system")?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl Control {
@@ -84,49 +102,56 @@ impl Control {
             .await
             .map_err(|e| err(&e))?;
         let port = listener.local_addr().map_err(|e| err(&e))?.port();
-        let mut bytes = [0u8; 32];
-        rustls::crypto::ring::default_provider()
-            .secure_random
-            .fill(&mut bytes)
-            .map_err(|_| "no random numbers from the system")?;
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let tokens = [random_token()?, random_token()?];
         platform
-            .store_secret(SECRET, format!("{port} {token}").as_bytes())
+            .store_secret(SECRET, format!("{port} {}", tokens.join(" ")).as_bytes())
             .map_err(|e| err(&e))?;
-        Ok(Self { listener, token })
+        Ok(Self { listener, tokens })
     }
 
     /// Answers until dropped.
     pub async fn serve(self, core: Arc<Core>) {
-        let token: Arc<str> = self.token.into();
+        let tokens = Arc::new(self.tokens);
+        let callers = Arc::new(Semaphore::new(MAX_CALLERS));
         loop {
+            // Never closed, so never an error.
+            let Ok(caller) = callers.clone().acquire_owned().await else {
+                return;
+            };
             let Ok((stream, _)) = self.listener.accept().await else {
                 // Out of file handles, say: not a loop that eats the CPU.
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
-            let (core, token) = (core.clone(), token.clone());
+            let (core, tokens) = (core.clone(), tokens.clone());
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(WAIT, reply(stream, &token, &core)).await;
+                let _ = tokio::time::timeout(WAIT, reply(stream, &tokens, &core)).await;
+                drop(caller);
             });
         }
     }
 }
 
-async fn reply(mut stream: TcpStream, token: &str, core: &Core) -> std::io::Result<()> {
+async fn reply(
+    mut stream: TcpStream,
+    [asker, holder]: &[String; 2],
+    core: &Core,
+) -> std::io::Result<()> {
     let mut line = String::new();
     let (read, mut write) = stream.split();
-    BufReader::new(read.take(MAX_LINE))
-        .read_line(&mut line)
-        .await?;
+    let mut read = BufReader::new(read.take(MAX_LINE));
+    tokio::time::timeout(TOKEN_WAIT, read.read_line(&mut line)).await??;
     // Whoever doesn't know the token hears nothing.
-    let Some(question) = serde_json::from_str::<Question>(&line)
+    let Some(question) = serde_json::from_str::<Line<Ask>>(&line)
         .ok()
-        .filter(|q| q.token == token)
+        .filter(|q| q.token == *asker)
     else {
         return Ok(());
     };
-    let answer = answer(core, question.ask).await;
+    let answer = Line {
+        token: holder.clone(),
+        says: answer(core, question.says).await,
+    };
     write.write_all(&serde_json::to_vec(&answer)?).await
 }
 
@@ -172,10 +197,10 @@ async fn answer(core: &Core, ask: Ask) -> Answer {
 /// Asks the holder running on `data_dir`; `None` when none answers.
 pub async fn ask(data_dir: &Path, ask: Ask) -> Option<Answer> {
     let secret = std::fs::read_to_string(data_dir.join(format!("{SECRET}.secret"))).ok()?;
-    let (port, token) = secret.split_once(' ')?;
-    let port: u16 = port.parse().ok()?;
-    let token = token.into();
-    let question = serde_json::to_string(&Question { token, ask }).ok()?;
+    let mut parts = secret.split(' ');
+    let port: u16 = parts.next()?.parse().ok()?;
+    let (token, holder) = (parts.next()?.to_owned(), parts.next()?);
+    let question = serde_json::to_string(&Line { token, says: ask }).ok()?;
     let talk = async {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
         stream.write_all(format!("{question}\n").as_bytes()).await?;
@@ -184,7 +209,11 @@ pub async fn ask(data_dir: &Path, ask: Ask) -> Option<Answer> {
         std::io::Result::Ok(answer)
     };
     let answer = tokio::time::timeout(WAIT, talk).await.ok()?.ok()?;
-    serde_json::from_slice(&answer).ok()
+    // A stopped holder's port may be another program's by now.
+    serde_json::from_slice::<Line<Answer>>(&answer)
+        .ok()
+        .filter(|a| a.token == holder)
+        .map(|a| a.says)
 }
 
 #[cfg(test)]
@@ -250,14 +279,68 @@ mod tests {
         // Another program on the machine doesn't know the token.
         let secret = dir.path().join("control.secret");
         let known = std::fs::read_to_string(&secret).unwrap();
-        let port = known.split_once(' ').unwrap().0;
-        std::fs::write(&secret, format!("{port} guess")).unwrap();
+        let parts: Vec<_> = known.split(' ').collect();
+        std::fs::write(&secret, format!("{} guess {}", parts[0], parts[2])).unwrap();
         let forced = Ask::Prune {
             all: true,
             force: true,
         };
         assert_eq!(ask(dir.path(), forced).await, None);
         assert_eq!(core.holding().await.items.len(), 1);
+        core.shutdown().await;
+    }
+
+    /// Another program took the port after the holder stopped or crashed.
+    #[tokio::test]
+    async fn an_answer_without_the_holders_token_is_not_believed() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            dir.path().join("control.secret"),
+            format!("{port} asker holder"),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            // It hears the asker's token, never the holder's.
+            for token in ["asker", "holder"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut stream)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                assert!(line.contains("asker") && !line.contains("holder"));
+                let says = Answer::Pruned(Pruned::default());
+                let answer = Line {
+                    token: token.into(),
+                    says,
+                };
+                let answer = serde_json::to_vec(&answer).unwrap();
+                stream.write_all(&answer).await.unwrap();
+            }
+        });
+        let nothing = Answer::Pruned(Pruned::default());
+        assert_eq!(ask(dir.path(), Ask::Status).await, None);
+        assert_eq!(ask(dir.path(), Ask::Status).await, Some(nothing));
+        server.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn silent_callers_are_few_and_soon_hung_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = holder(dir.path()).await;
+        let secret = std::fs::read_to_string(dir.path().join("control.secret")).unwrap();
+        let port: u16 = secret.split(' ').next().unwrap().parse().unwrap();
+        let mut silent = Vec::new();
+        for _ in 0..MAX_CALLERS {
+            silent.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        // Every place is taken: this one waits until they are hung up on.
+        let asked = std::time::Instant::now();
+        assert!(ask(dir.path(), Ask::Status).await.is_some());
+        let waited = asked.elapsed();
+        assert!(waited > TOKEN_WAIT / 2 && waited < WAIT / 2, "{waited:?}");
         core.shutdown().await;
     }
 

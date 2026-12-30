@@ -282,7 +282,7 @@ fn told(answer: Option<Answer>, health: bool, json: bool) -> Result<String, Prob
         Some(Answer::NotConfirmed { sends, bytes }) => Err(Problem::new(
             "not_confirmed",
             format!(
-                "nothing was deleted. This would delete all {sends} held sends ({bytes} bytes), and can't be undone"
+                "nothing was deleted. This would delete all {sends} held sends and any still arriving ({bytes} bytes), and can't be undone"
             ),
             "waft-holder prune --all --force",
             true,

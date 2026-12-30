@@ -13,6 +13,8 @@ fail() {
   compose logs || true
   exit 1
 }
+# The guide's own image for reading the volume: pinned, and with no network.
+alpine=alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 work=$(mktemp -d)
 trap 'compose down -v --timeout 10 >/dev/null 2>&1; rm -rf "$work"' EXIT
 
@@ -47,14 +49,14 @@ refused=$(holder prune --all --json 2>&1) || code=$?
 holder prune --all --force >/dev/null || fail "prune --all --force"
 echo "ok  status and prune"
 
-key() { docker run --rm -v "${COMPOSE_PROJECT_NAME}_data:/data:ro" alpine sha256sum /data/device-key.secret; }
+key() { docker run --rm --network none -v "${COMPOSE_PROJECT_NAME}_data:/data:ro" "$alpine" sha256sum /data/device-key.secret; }
 before=$(key)
 compose stop
 [[ $(inspect '{{.State.ExitCode}}') == 0 ]] || fail "stopped with $(inspect '{{.State.ExitCode}}')"
-docker run --rm -v "${COMPOSE_PROJECT_NAME}_data:/data:ro" -v "$work:/backup" alpine \
+docker run --rm --network none -v "${COMPOSE_PROJECT_NAME}_data:/data:ro" -v "$work:/backup" "$alpine" \
   tar czf /backup/holder.tar.gz -C /data .
 compose down -v
-docker run --rm -v "${COMPOSE_PROJECT_NAME}_data:/data" -v "$work:/backup:ro" alpine \
+docker run --rm --network none -v "${COMPOSE_PROJECT_NAME}_data:/data" -v "$work:/backup:ro" "$alpine" \
   tar xzpf /backup/holder.tar.gz -C /data
 compose up -d --no-build --wait --wait-timeout 90 || fail "not healthy after the restore"
 [[ $(key) == "$before" ]] || fail "the restored holder has another key"
