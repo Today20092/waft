@@ -47,6 +47,7 @@ export function PairRequestSheet({
 
 	return (
 		<Drawer
+			question
 			open={request != null}
 			onOpenChange={(open) => {
 				if (!open) respond(false)
