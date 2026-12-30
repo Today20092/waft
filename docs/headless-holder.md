@@ -97,6 +97,56 @@ To hold for friends too, read [Invite friends](../crates/waft-holder/README.md).
 
 `init`, `invite` and `contacts` need the holder to be stopped. Run them with `docker compose stop` first, then `docker compose run --rm waft-holder contacts`, then `docker compose up -d --wait`. `contacts` lists friends only, not your own devices.
 
+## Volunteer: hold for strangers
+
+Volunteer mode lets people you don't know leave sends here, so theirs also arrive when one side is offline. It is off unless you turn it on.
+
+What to know first:
+
+- You can't read what you hold, and neither can Waft. You can only limit it.
+- Your own devices and contacts keep their room. Strangers have a budget of their own, and nothing of yours is dropped or refused for them. On a shared disk, the holder also keeps free what your own sends may still need, plus 1 GB.
+- Someone who isn't your contact counts as a stranger here, also when they send to one of your devices.
+- A new identity costs a sender nothing, so the limits for one sender only slow a determined one. The total space and the data cap protect you.
+- By default the data cap stops only new sends. Held sends still go out, and a recipient who keeps cutting off is offered them again, so uploads can pass the cap until those sends expire. If your data costs money, set `volunteer_cap_pauses_deliveries` to `true`.
+- Recipients and senders can see your holder's internet address, as with any direct connection.
+
+Every limit has a default. This turns it on with some of them changed, in `compose.override.yaml`:
+
+```yaml
+services:
+  waft-holder:
+    environment:
+      WAFT_HOLDER_VOLUNTEER: "true"
+      WAFT_HOLDER_VOLUNTEER_LIMIT_GB: "20"
+      WAFT_HOLDER_VOLUNTEER_MONTH_GB: "200"
+```
+
+| Setting in `waft-holder.toml`                           | Default    | What it limits                                                              |
+| ------------------------------------------------------- | ---------- | --------------------------------------------------------------------------- |
+| `volunteer`                                             | `false`    | Volunteer mode. Off takes nothing new; held sends still go out until expiry |
+| `volunteer_pause`                                       | `false`    | Take nothing new, but keep delivering                                       |
+| `volunteer_dir`                                         | with yours | The folder for strangers' sends                                             |
+| `volunteer_limit_gb`                                    | 5          | Space for all strangers together                                            |
+| `volunteer_max_send_mb`                                 | 1024       | The largest single send                                                     |
+| `volunteer_sender_limit_mb`                             | 1024       | Space for one sender                                                        |
+| `volunteer_max_sends`                                   | 100        | Sends held at once                                                          |
+| `volunteer_keep_hours`                                  | 72         | Hours a send is kept, at most 720                                           |
+| `volunteer_day_gb`, `volunteer_month_gb`                | 10, 100    | File data in and out together. At the cap it takes no new sends             |
+| `volunteer_cap_pauses_deliveries`                       | `false`    | At the cap, also hold back deliveries until the next day or month           |
+| `volunteer_upload_mb_per_second`, `…download…`          | 5, 5       | Speed for all strangers together, in MB (not Mbit) a second                 |
+| `volunteer_senders_per_day`                             | 50         | Different senders a day                                                     |
+| `volunteer_sends_per_sender`, `volunteer_sender_day_mb` | 10, 2048   | Sends and data of one sender a day                                          |
+| `volunteer_transfers`                                   | 4          | Transfers at the same time                                                  |
+| `volunteer_hours`                                       | all day    | The hours it takes sends, such as `"22-6"`                                  |
+| `volunteer_allow`                                       | none       | Device IDs free of the hours and the limits for people, not of the others   |
+| `volunteer_refuse`                                      | none       | Device IDs it never holds from or for                                       |
+
+Hours, days and months are in UTC. The data cap counts files, not the small messages around them.
+
+A running holder reads a changed `waft-holder.toml` within a few seconds, so you can tune the limits without a restart. A file with a mistake changes nothing, and the log says why. Environment variables beat the file and are read only at the start. A lower limit never deletes what is held already. To do that, run `waft-holder prune --all --force`, which also deletes your own held sends.
+
+`waft-holder status` shows what strangers use of each limit, and why it takes nothing new when that is so: paused, full, at the data cap, outside its hours or its folder is missing. A sender hears only that the holder is full or refuses, and Waft tries its next holder.
+
 ## Upgrade
 
 [Make a backup](#back-up-and-restore) first: an older version may not read what a newer one wrote.

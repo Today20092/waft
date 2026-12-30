@@ -28,7 +28,7 @@ import {
 } from '@/core'
 import { useOpenAtLogin } from '@/hooks/useOpenAtLogin'
 import { useTranslation } from '@/i18n'
-import { markAnswered, OPEN_AT_LOGIN, SETUP, wasAnswered } from '@/lib/answered'
+import { markAnswered, wasAnswered } from '@/lib/answered'
 import { IS_TAURI } from '@/lib/platform'
 
 const ROWS = [
@@ -141,7 +141,8 @@ export function SetupSheet({
 	const { t } = useTranslation()
 	const client = useClient()
 	const { permissions, ask } = usePermissions()
-	const deviceName = useSettings().data?.deviceName
+	const settings = useSettings().data
+	const deviceName = settings?.deviceName
 	const myName = useMyDevice()?.name ?? ''
 	const [open, setOpen] = useState(false)
 	// Unset until typed in, so the field follows the name as it loads.
@@ -152,7 +153,11 @@ export function SetupSheet({
 
 	const opens =
 		IS_TAURI &&
-		shouldOpen({ permissions, deviceName, dismissed: wasAnswered(SETUP) })
+		shouldOpen({
+			permissions,
+			deviceName,
+			dismissed: wasAnswered('askedSetup', settings),
+		})
 	// Latched: answering the last dialog or saving the name doesn't snap the sheet shut.
 	useEffect(() => {
 		if (opens) setOpen(true)
@@ -173,9 +178,8 @@ export function SetupSheet({
 					type: 'error',
 				})
 			)
-		markAnswered(SETUP)
-		// The sheet asked, so the card for earlier installs never does.
-		markAnswered(OPEN_AT_LOGIN)
+		// The sheet asked about login too, so the card for earlier installs never does.
+		markAnswered(client, 'askedSetup', 'askedOpenAtLogin')
 	}
 	const finish = () => {
 		if (login.on !== null && login.on !== openAtLogin) login.set(openAtLogin)
