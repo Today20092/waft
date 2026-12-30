@@ -8,7 +8,7 @@ Waft is the reference application for PeerDrop Protocol v2: the user interface a
 
 - **Look upstream first.** `git fetch` PeerDrop and read [the v2 specification](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md) and its open issues; its `main` is ahead of the release tag Waft pins. Streaming, resuming, ranges and room checks are already there: use them, and don't build a second version here.
 - **Change the protocol there.** Anything that affects the protocol, or that another app would need to transfer a file, is made, tested without Waft and released in PeerDrop. Waft then adopts the release.
-- **Keep here** the screens and product policy: whom to trust, where to save, which device holds a send, when to notify.
+- **Keep here** the screens and product policy: whom to trust, where to save, which device holds a send, when to notify. Waft's own messages (`x-waft-…`) and experiments such as [`x-hold`](docs/protocol/x-hold.md) also stay, under PeerDrop's [extension rules](https://github.com/Today20092/peerdrop/blob/main/docs/extensions.md).
 - **Existing exceptions:** maintain the [remaining direct paths](docs/plans/peerdrop-first.md) only through parity. Never add a new direct Carrier.
 
 ## Licence
