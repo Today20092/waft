@@ -23,7 +23,8 @@ use crate::transfer::Route;
 /// The retired `waft/control/1` ALPN, answered only to tell older Wafts to update.
 pub(crate) const LEGACY_CONTROL_ALPN: &[u8] = b"waft/control/1";
 
-const DEVICE_KEY: &str = "device-key";
+/// The secret that is this device's identity ([`Platform::load_secret`]).
+pub const DEVICE_KEY: &str = "device-key";
 
 /// Changes a test endpoint's builder, given the endpoint's id.
 #[cfg(test)]

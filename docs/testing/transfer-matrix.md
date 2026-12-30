@@ -216,6 +216,26 @@ Separately, 79 core tests matching `interrupted`, `restart` or `notif` passed on
 at `774f2e1` (PeerDrop `867a37e7`). Those tests include loopback transfers. The phone
 still ran 0.16.0.
 
+### Waft ↔ the Magic Wormhole program (#843, 2026-12-30)
+
+On one Windows PC: `waft-core` with the `peerdrop-wormhole` crate, against the Python program 0.25.0, with
+a mailbox server and a transit relay of its own on loopback. Generated files, compared by hash. Waft ran as the
+ignored tests in `tests_network/codes.rs`, not as an app window. The rows ran with 0.1.0; with 0.1.1, which needs
+a folder's room only once, the received folder, the refusal and the cancel ran again and passed, and a 400 MB folder
+took at most 402 MB on disk.
+
+| Case                                     | Waft sends                             | Waft receives                                |
+| ---------------------------------------- | -------------------------------------- | -------------------------------------------- |
+| A file, and an empty file                | pass                                   | pass                                         |
+| A folder with a subfolder                | pass                                   | pass                                         |
+| A folder of 2.6 GB                       | not run                                | pass: hashes equal, nothing left to clean up |
+| Refused                                  | pass: Declined                         | pass: no room, and the program hears it      |
+| Waft cancels midway, a file and a folder | pass: Cancelled, and the program stops | pass: Cancelled, nothing left                |
+| The program is killed midway, both kinds | pass: Failed                           | pass: Failed, nothing left                   |
+
+**Not run** with the crate: app windows, a phone, the public servers, two computers, macOS, Linux, and other
+Wormhole programs. The rows for Wormhole in the tables above and below are from Waft's own code before #843.
+
 ### Windows ↔ Android
 
 Run on 2026-12-02 for #15 (PR #43): a Galaxy S25 Ultra (Android 17) over USB adb, against a

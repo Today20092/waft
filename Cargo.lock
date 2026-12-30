@@ -4747,8 +4747,9 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.3.0"
-source = "git+https://github.com/Today20092/peerdrop?tag=v0.3.0#0ffdb9f5632e2b2e2462efa9c4f5e267a1ab2ba7"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b6d97a50a67f202ecc8df5907efe198f6d06ce3094df92cbb48b1c5d7c54621"
 dependencies = [
  "acto",
  "blake3",
@@ -4760,6 +4761,7 @@ dependencies = [
  "hickory-proto",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "hyper-util",
  "icu_normalizer",
  "iroh",
  "iroh-base",
@@ -4783,6 +4785,35 @@ dependencies = [
  "windows-sys 0.101.0",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "peerdrop-wormhole"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7da977b769673712cf26f662d04b928fa7f3fc3df18a025230138df69ba8c5c"
+dependencies = [
+ "blake3",
+ "bytes",
+ "crc32fast",
+ "crypto_secretbox",
+ "data-encoding",
+ "flate2",
+ "getrandom 0.4.4",
+ "hkdf 0.12.4",
+ "http",
+ "n0-future",
+ "peerdrop",
+ "percent-encoding",
+ "rustls",
+ "serde_json",
+ "sha2 0.10.9",
+ "spake2",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-rustls",
+ "tokio-websockets",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -7717,11 +7748,8 @@ dependencies = [
  "blake3",
  "bytes",
  "chacha20poly1305",
- "crc32fast",
- "crypto_secretbox",
  "curve25519-dalek 5.1.1",
  "data-encoding",
- "flate2",
  "getrandom 0.4.4",
  "hkdf 0.13.0",
  "http-body-util",
@@ -7740,13 +7768,13 @@ dependencies = [
  "noq-proto",
  "noq-udp",
  "peerdrop",
+ "peerdrop-wormhole",
  "rcgen",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "socket2",
- "spake2",
  "specta",
  "tempfile",
  "thiserror 2.0.27",
@@ -7756,7 +7784,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "web-time",
- "webpki-roots",
  "windows-sys 0.101.0",
  "zeroize",
 ]

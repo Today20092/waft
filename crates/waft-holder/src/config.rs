@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use waft_core::Volunteer;
 
 /// Where the config file is when neither `--config` nor this says otherwise.
 pub const CONFIG_ENV: &str = "WAFT_HOLDER_CONFIG";
@@ -12,6 +13,9 @@ pub const DEFAULT_NAME: &str = "Waft holder";
 /// The core's own defaults, repeated for the template; a test keeps them equal.
 pub const DEFAULT_LIMIT_GB: u64 = 10;
 pub const DEFAULT_KEEP_DAYS: u32 = 7;
+
+const GB: u64 = 1 << 30;
+const MB: u64 = 1 << 20;
 
 /// The file as written; every key is optional.
 #[derive(Debug, Default, Deserialize)]
@@ -27,6 +31,26 @@ struct File {
     allow_contacts: Option<bool>,
     invite_reusable: Option<bool>,
     invite_minutes: Option<u32>,
+    volunteer: Option<bool>,
+    volunteer_pause: Option<bool>,
+    volunteer_dir: Option<PathBuf>,
+    volunteer_limit_gb: Option<u64>,
+    volunteer_max_send_mb: Option<u64>,
+    volunteer_sender_limit_mb: Option<u64>,
+    volunteer_max_sends: Option<u64>,
+    volunteer_keep_hours: Option<u64>,
+    volunteer_day_gb: Option<u64>,
+    volunteer_month_gb: Option<u64>,
+    volunteer_cap_pauses_deliveries: Option<bool>,
+    volunteer_upload_mb_per_second: Option<u64>,
+    volunteer_download_mb_per_second: Option<u64>,
+    volunteer_senders_per_day: Option<u64>,
+    volunteer_sends_per_sender: Option<u64>,
+    volunteer_sender_day_mb: Option<u64>,
+    volunteer_transfers: Option<u64>,
+    volunteer_hours: Option<String>,
+    volunteer_allow: Option<Vec<String>>,
+    volunteer_refuse: Option<Vec<String>>,
 }
 
 /// The settings in force: file, then env, then defaults.
@@ -46,6 +70,28 @@ pub struct Config {
     pub allow_contacts: bool,
     pub invite_reusable: bool,
     pub invite_minutes: u32,
+    /// What strangers get: nothing unless it is on.
+    pub volunteer: Volunteer,
+}
+
+/// `22-6`: from the first hour up to the second.
+fn hours(text: &str) -> Option<(u8, u8)> {
+    let (from, to) = text.split_once('-')?;
+    let (from, to) = (from.trim().parse().ok()?, to.trim().parse().ok()?);
+    (from < 24 && to <= 24 && from != to).then_some((from, to))
+}
+
+fn device_ids(key: &str, ids: Vec<String>) -> Result<Vec<String>, String> {
+    (ids.into_iter())
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            let whole = id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());
+            whole
+                .then_some(id.clone())
+                .ok_or_else(|| format!("{key}: {id:?} is not a device ID of 64 characters"))
+        })
+        .collect()
 }
 
 /// `$HOME/.local/share/waft-holder`, or `waft-holder` here without a home.
@@ -91,6 +137,119 @@ impl Config {
             .ok()
             .filter(|v| *v > 0)
             .ok_or("invite_minutes must be between 1 and 4294967295")?;
+        // At least 1: a limit is never switched off by a 0.
+        let limit = |name: &str, file: Option<u64>, unit: u64, default: u64| {
+            let key = format!("WAFT_HOLDER_{}", name.to_uppercase());
+            let value: Option<u64> = number(&key)?.or(file);
+            match value {
+                Some(0) => Err(format!("{name} must be at least 1")),
+                Some(v) => Ok(v.saturating_mul(unit)),
+                None => Ok(default),
+            }
+        };
+        let count = |name: &str, file: Option<u64>, default: u32| {
+            limit(name, file, 1, default.into()).map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+        };
+        let ids = |name: &str, file: Option<Vec<String>>| {
+            let env = env(&format!("WAFT_HOLDER_{}", name.to_uppercase()));
+            let ids = env.map(|v| v.split(',').map(str::to_owned).collect());
+            device_ids(name, ids.or(file).unwrap_or_default())
+        };
+        let open = env("WAFT_HOLDER_VOLUNTEER_HOURS").or(file.volunteer_hours);
+        let usual = Volunteer::default();
+        let volunteer = Volunteer {
+            on: boolean("WAFT_HOLDER_VOLUNTEER", file.volunteer)?,
+            paused: boolean("WAFT_HOLDER_VOLUNTEER_PAUSE", file.volunteer_pause)?,
+            dir: env("WAFT_HOLDER_VOLUNTEER_DIR")
+                .map(PathBuf::from)
+                .or(file.volunteer_dir),
+            limit_bytes: limit(
+                "volunteer_limit_gb",
+                file.volunteer_limit_gb,
+                GB,
+                usual.limit_bytes,
+            )?,
+            max_send_bytes: limit(
+                "volunteer_max_send_mb",
+                file.volunteer_max_send_mb,
+                MB,
+                usual.max_send_bytes,
+            )?,
+            sender_bytes: limit(
+                "volunteer_sender_limit_mb",
+                file.volunteer_sender_limit_mb,
+                MB,
+                usual.sender_bytes,
+            )?,
+            max_sends: count(
+                "volunteer_max_sends",
+                file.volunteer_max_sends,
+                usual.max_sends,
+            )?,
+            keep_hours: count(
+                "volunteer_keep_hours",
+                file.volunteer_keep_hours,
+                usual.keep_hours,
+            )?,
+            day_bytes: limit(
+                "volunteer_day_gb",
+                file.volunteer_day_gb,
+                GB,
+                usual.day_bytes,
+            )?,
+            month_bytes: limit(
+                "volunteer_month_gb",
+                file.volunteer_month_gb,
+                GB,
+                usual.month_bytes,
+            )?,
+            cap_pauses_deliveries: boolean(
+                "WAFT_HOLDER_VOLUNTEER_CAP_PAUSES_DELIVERIES",
+                file.volunteer_cap_pauses_deliveries,
+            )?,
+            upload_rate: limit(
+                "volunteer_upload_mb_per_second",
+                file.volunteer_upload_mb_per_second,
+                MB,
+                usual.upload_rate,
+            )?,
+            download_rate: limit(
+                "volunteer_download_mb_per_second",
+                file.volunteer_download_mb_per_second,
+                MB,
+                usual.download_rate,
+            )?,
+            senders_per_day: count(
+                "volunteer_senders_per_day",
+                file.volunteer_senders_per_day,
+                usual.senders_per_day,
+            )?,
+            sender_sends_per_day: count(
+                "volunteer_sends_per_sender",
+                file.volunteer_sends_per_sender,
+                usual.sender_sends_per_day,
+            )?,
+            sender_bytes_per_day: limit(
+                "volunteer_sender_day_mb",
+                file.volunteer_sender_day_mb,
+                MB,
+                usual.sender_bytes_per_day,
+            )?,
+            transfers: count(
+                "volunteer_transfers",
+                file.volunteer_transfers,
+                usual.transfers,
+            )?,
+            hours: open
+                .map(|v| {
+                    hours(&v).ok_or_else(|| {
+                        format!("volunteer_hours must be two hours such as 22-6, not {v:?}")
+                    })
+                })
+                .transpose()?,
+            allowed: ids("volunteer_allow", file.volunteer_allow)?,
+            refused: ids("volunteer_refuse", file.volunteer_refuse)?,
+        };
         let level = env("WAFT_HOLDER_LOG")
             .or(file.log_level)
             .unwrap_or_else(|| "info".into());
@@ -116,12 +275,14 @@ impl Config {
             allow_contacts: boolean("WAFT_HOLDER_ALLOW_CONTACTS", file.allow_contacts)?,
             invite_reusable: boolean("WAFT_HOLDER_INVITE_REUSABLE", file.invite_reusable)?,
             invite_minutes,
+            volunteer,
         })
     }
 }
 
 /// The file `init` writes: every setting at its default, commented out.
 pub fn template(default_data: &Path) -> String {
+    let usual = Volunteer::default();
     format!(
         r#"# waft-holder settings. Each line shows the default: remove the # to change it.
 # An environment variable, named above each setting, beats this file.
@@ -164,8 +325,90 @@ pub fn template(default_data: &Path) -> String {
 # invite_reusable = false
 # WAFT_HOLDER_INVITE_MINUTES
 # invite_minutes = 10
+
+# Volunteer mode: also hold sends for strangers, so theirs get through too. You
+# can't read what they leave here. Strangers never use the room above, and
+# nothing of yours is dropped for them. Read docs/headless-holder.md first.
+# WAFT_HOLDER_VOLUNTEER
+# volunteer = false
+
+# Take nothing new from strangers, but deliver what is held.
+# WAFT_HOLDER_VOLUNTEER_PAUSE
+# volunteer_pause = false
+
+# Where strangers' sends are stored. Unset keeps them with the others.
+# WAFT_HOLDER_VOLUNTEER_DIR
+# volunteer_dir = "/srv/waft-strangers"
+
+# Space for all strangers together, the largest single send, the space one
+# sender may take, and how many sends are held at once.
+# WAFT_HOLDER_VOLUNTEER_LIMIT_GB
+# volunteer_limit_gb = {limit}
+# WAFT_HOLDER_VOLUNTEER_MAX_SEND_MB
+# volunteer_max_send_mb = {max_send}
+# WAFT_HOLDER_VOLUNTEER_SENDER_LIMIT_MB
+# volunteer_sender_limit_mb = {sender}
+# WAFT_HOLDER_VOLUNTEER_MAX_SENDS
+# volunteer_max_sends = {max_sends}
+
+# How many hours a stranger's send is kept: at most 720.
+# WAFT_HOLDER_VOLUNTEER_KEEP_HOURS
+# volunteer_keep_hours = {keep}
+
+# Data for strangers, in and out together, for each day and month in UTC. At
+# the cap it takes no new sends, but deliveries go on and can pass it. Set the
+# last one to true to hold them back too, such as when your data costs money.
+# WAFT_HOLDER_VOLUNTEER_DAY_GB
+# volunteer_day_gb = {day}
+# WAFT_HOLDER_VOLUNTEER_MONTH_GB
+# volunteer_month_gb = {month}
+# WAFT_HOLDER_VOLUNTEER_CAP_PAUSES_DELIVERIES
+# volunteer_cap_pauses_deliveries = false
+
+# Speed for all strangers together, in MB (not Mbit) a second.
+# WAFT_HOLDER_VOLUNTEER_UPLOAD_MB_PER_SECOND
+# volunteer_upload_mb_per_second = {upload}
+# WAFT_HOLDER_VOLUNTEER_DOWNLOAD_MB_PER_SECOND
+# volunteer_download_mb_per_second = {download}
+
+# Different senders a day, the sends and data of each one a day, and transfers
+# at the same time. A new identity costs a sender nothing, so the limits for one
+# sender only slow a determined one: the space and data above protect you.
+# WAFT_HOLDER_VOLUNTEER_SENDERS_PER_DAY
+# volunteer_senders_per_day = {senders}
+# WAFT_HOLDER_VOLUNTEER_SENDS_PER_SENDER
+# volunteer_sends_per_sender = {sends}
+# WAFT_HOLDER_VOLUNTEER_SENDER_DAY_MB
+# volunteer_sender_day_mb = {sender_day}
+# WAFT_HOLDER_VOLUNTEER_TRANSFERS
+# volunteer_transfers = {transfers}
+
+# The hours, in UTC, it takes strangers' sends: from the first up to the second.
+# "22-6" goes past midnight. Unset: all day.
+# WAFT_HOLDER_VOLUNTEER_HOURS
+# volunteer_hours = "22-6"
+
+# Device IDs free of the hours and the limits for people, and device IDs it
+# never holds from or for. In a variable, put commas between them.
+# WAFT_HOLDER_VOLUNTEER_ALLOW
+# volunteer_allow = []
+# WAFT_HOLDER_VOLUNTEER_REFUSE
+# volunteer_refuse = []
 "#,
         data = default_data.display().to_string(),
+        limit = usual.limit_bytes / GB,
+        max_send = usual.max_send_bytes / MB,
+        sender = usual.sender_bytes / MB,
+        max_sends = usual.max_sends,
+        keep = usual.keep_hours,
+        day = usual.day_bytes / GB,
+        month = usual.month_bytes / GB,
+        upload = usual.upload_rate / MB,
+        download = usual.download_rate / MB,
+        senders = usual.senders_per_day,
+        sends = usual.sender_sends_per_day,
+        sender_day = usual.sender_bytes_per_day / MB,
+        transfers = usual.transfers,
     )
 }
 
@@ -224,6 +467,7 @@ invite_minutes = 45
                 allow_contacts: false,
                 invite_reusable: false,
                 invite_minutes: 10,
+                volunteer: Volunteer::default(),
             }
         );
         let core = waft_core::Settings::default();
@@ -276,6 +520,7 @@ invite_minutes = 45
                 allow_contacts: false,
                 invite_reusable: false,
                 invite_minutes: 10,
+                volunteer: Volunteer::default(),
             }
         );
         // The template names every one of them.
@@ -290,6 +535,99 @@ invite_minutes = 45
                 .device_name,
             "File name"
         );
+    }
+
+    #[test]
+    fn each_volunteer_setting_comes_from_the_file_or_the_env() {
+        let id = |c: char| c.to_string().repeat(64);
+        let file = format!(
+            r#"
+volunteer = true
+volunteer_pause = true
+volunteer_dir = "/strangers"
+volunteer_limit_gb = 2
+volunteer_max_send_mb = 3
+volunteer_sender_limit_mb = 4
+volunteer_max_sends = 5
+volunteer_keep_hours = 6
+volunteer_day_gb = 7
+volunteer_month_gb = 8
+volunteer_cap_pauses_deliveries = true
+volunteer_upload_mb_per_second = 9
+volunteer_download_mb_per_second = 10
+volunteer_senders_per_day = 11
+volunteer_sends_per_sender = 12
+volunteer_sender_day_mb = 13
+volunteer_transfers = 14
+volunteer_hours = "22-6"
+volunteer_allow = ["{}"]
+volunteer_refuse = ["{}"]
+"#,
+            id('a'),
+            id('b')
+        );
+        let set = Volunteer {
+            on: true,
+            paused: true,
+            dir: Some("/strangers".into()),
+            limit_bytes: 2 * GB,
+            max_send_bytes: 3 * MB,
+            sender_bytes: 4 * MB,
+            max_sends: 5,
+            keep_hours: 6,
+            day_bytes: 7 * GB,
+            month_bytes: 8 * GB,
+            cap_pauses_deliveries: true,
+            upload_rate: 9 * MB,
+            download_rate: 10 * MB,
+            senders_per_day: 11,
+            sender_sends_per_day: 12,
+            sender_bytes_per_day: 13 * MB,
+            transfers: 14,
+            hours: Some((22, 6)),
+            allowed: vec![id('a')],
+            refused: vec![id('b')],
+        };
+        assert_eq!(load(&file, &[]).unwrap().volunteer, set);
+
+        // The same through the environment, over a file that says otherwise.
+        let env: Vec<(String, String)> = (file.lines().filter_map(|l| l.split_once(" = ")))
+            .map(|(key, value)| {
+                let key = format!("WAFT_HOLDER_{}", key.to_uppercase());
+                (key, value.replace(['"', '[', ']'], ""))
+            })
+            .collect();
+        assert_eq!(env.len(), 20);
+        let borrowed: Vec<_> = (env.iter())
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let other = "volunteer = false\nvolunteer_limit_gb = 99\nvolunteer_hours = \"1-2\"";
+        assert_eq!(load(other, &borrowed).unwrap().volunteer, set);
+        let text = template(Path::new("/default"));
+        for (key, _) in &env {
+            assert!(text.contains(&format!("# {key}\n")), "{key}");
+        }
+        // Each default the template shows is the one in force.
+        let shown: String = (text.lines())
+            .filter(|l| !l.contains("_dir =") && !l.contains("volunteer_hours"))
+            .filter_map(|l| {
+                l.strip_prefix("# volunteer")
+                    .map(|l| format!("volunteer{l}\n"))
+            })
+            .filter(|l| l.contains(" = "))
+            .collect();
+        assert_eq!(shown.lines().count(), 18);
+        assert_eq!(load(&shown, &[]).unwrap().volunteer, Volunteer::default());
+
+        for bad in [
+            "volunteer_limit_gb = 0",
+            "volunteer_hours = \"6-6\"",
+            "volunteer_hours = \"24-3\"",
+            "volunteer_hours = \"late\"",
+            "volunteer_refuse = [\"abc\"]",
+        ] {
+            assert!(load(bad, &[]).is_err(), "{bad}");
+        }
     }
 
     #[test]

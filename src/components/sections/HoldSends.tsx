@@ -11,7 +11,7 @@ import {
 } from '@/core'
 import { useOpenAtLogin } from '@/hooks/useOpenAtLogin'
 import { useTranslation } from '@/i18n'
-import { HOLD_SENDS, markAnswered, wasAnswered } from '@/lib/answered'
+import { markAnswered, wasAnswered } from '@/lib/answered'
 import { holdingSummary, toGb } from './HoldingSettings'
 import { StatusNotice } from './StatusNotice'
 
@@ -31,7 +31,7 @@ export function HoldSends({ offer = false }: { offer?: boolean }) {
 		(c) => c.kind === 'myDevice' && !c.blocked
 	)
 	const login = useOpenAtLogin()
-	const [answered, setAnswered] = useState(() => wasAnswered(HOLD_SENDS))
+	const [answered, setAnswered] = useState(false)
 	// The card's button goes away with it: focus moves to the row it became.
 	const [focusRow, setFocusRow] = useState(false)
 
@@ -39,13 +39,14 @@ export function HoldSends({ offer = false }: { offer?: boolean }) {
 	const holds = settings.holdForMyDevices || settings.holdForContacts
 
 	const answer = () => {
-		markAnswered(HOLD_SENDS)
+		markAnswered(client, 'askedToHold')
 		setFocusRow(true)
 		setAnswered(true)
 	}
 	if (
 		offer &&
 		!answered &&
+		!wasAnswered('askedToHold', settings) &&
 		!holds &&
 		!holding.folderMissing &&
 		mine.length > 0 &&

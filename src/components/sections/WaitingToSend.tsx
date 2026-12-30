@@ -25,7 +25,7 @@ import {
 } from '@/core'
 import { useWaitingSends } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
-import { HOLD_SENDS, markAnswered, wasAnswered } from '@/lib/answered'
+import { markAnswered, wasAnswered } from '@/lib/answered'
 import { toFace } from '@/lib/format'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
 import { type OutboxRow, outboxRoute, outboxRow } from '@/lib/send-lifecycle'
@@ -62,7 +62,7 @@ export function WaitingToSend({
 	const settings = useSettings().data
 	const navigate = useNavigate()
 	const { hash } = useLocation()
-	const [dismissed, setDismissed] = useState(() => wasAnswered(HOLD_SENDS))
+	const [dismissed, setDismissed] = useState(false)
 	// Opened from /outbox: bring the section into view once it first appears.
 	const scrollHere = useCallback(
 		(el: HTMLElement | null) => {
@@ -81,12 +81,13 @@ export function WaitingToSend({
 	const otherHolds = devices.some((d) => d.kind === 'myDevice' && d.holds)
 	const suggest =
 		!dismissed &&
+		!wasAnswered('askedToHold', settings) &&
 		thisDesktopIdle &&
 		!otherHolds &&
 		sends.some((s) => s.state.kind === 'queued')
 	const hideSuggestion = () => {
 		setDismissed(true)
-		markAnswered(HOLD_SENDS)
+		markAnswered(client, 'askedToHold')
 	}
 
 	const deviceOf = (send: OutboxEntry) =>

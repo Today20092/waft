@@ -1,6 +1,6 @@
 //! `waft-holder`: Waft with no screen, for an always-on machine. It holds
 //! sealed sends for its owner's devices and, optionally, Person
-//! contacts (ADR 0013). It pairs only through its own invite link;
+//! contacts (ADR 0013), and strangers' when its owner volunteers (#298). It pairs only through its own invite link;
 //! the core refuses every other pairing on a headless platform.
 
 mod config;
@@ -14,7 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use waft_core::{ContactKind, Core, FileStorage, HeadlessInvite, SettingsPatch};
+use waft_core::{
+    ContactKind, Core, FileStorage, HeadlessInvite, SettingsPatch, Volunteer, VolunteerState,
+    Volunteering,
+};
 
 use crate::config::Config;
 use crate::control::{Answer, Ask, Control};
@@ -61,7 +64,8 @@ Exit codes: 0 done, 1 failed, 2 wrong command.
 Stop the running holder before using init, invite or contacts. Never share an init link.
 
 The config file is $WAFT_HOLDER_CONFIG, or waft-holder.toml in the default data
-folder. Every setting in it can be set by an environment variable instead.
+folder. Every setting in it can be set by an environment variable instead. A
+running holder reads a changed file by itself.
 ";
 
 /// How long `init` waits for the phone: the link's 10 minutes and a little
@@ -162,12 +166,9 @@ async fn cli(json: bool) -> Result<(), Problem> {
     if command == ["init"] && config::write_if_missing(&config_path, &default_data)? {
         println!("Wrote the settings to {}", config_path.display());
     }
-    let text = match std::fs::read_to_string(&config_path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", config_path.display()).into()),
-    };
-    let config = Config::load(&text, |key| std::env::var(key).ok(), &default_data)?;
+    let text = read_config(&config_path)?;
+    let load = |text: &str| Config::load(text, |key| std::env::var(key).ok(), &default_data);
+    let config = load(&text)?;
     Logger::install(config.log_level);
 
     let ask = match command {
@@ -217,10 +218,126 @@ async fn cli(json: bool) -> Result<(), Problem> {
             }
             Err(err) => Err(err),
         },
-        _ => run(&core, invite, &config).await.map_err(Problem::from),
+        _ => {
+            let reload = reload(&core, &config, text, || read_config(&config_path), load);
+            run(&core, invite, &config, reload)
+                .await
+                .map_err(Problem::from)
+        }
     };
     core.shutdown().await;
     result
+}
+
+/// The config file's text; empty when there is none.
+fn read_config(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// How often a running holder looks whether its config file changed.
+const RELOAD: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
+/// Applies the config file whenever it changes, for as long as it is awaited.
+/// One that can't be read or used changes nothing: the last good one stays.
+async fn reload(
+    core: &Core,
+    started: &Config,
+    mut text: String,
+    read: impl Fn() -> Result<String, String>,
+    load: impl Fn(&str) -> Result<Config, String>,
+) {
+    loop {
+        tokio::time::sleep(RELOAD).await;
+        let Ok(new) = read() else { continue };
+        if new == text {
+            continue;
+        }
+        text = new;
+        let applied = load(&text).and_then(|config| {
+            apply(core, &config)?;
+            Ok(config)
+        });
+        match applied {
+            Ok(config) => {
+                log::info!("the settings changed and are in use");
+                if (&config.data_dir, &config.held_dir, config.log_level)
+                    != (&started.data_dir, &started.held_dir, started.log_level)
+                {
+                    log::warn!("a new data_dir, held_dir or log_level needs a restart");
+                }
+            }
+            Err(e) => log::error!("the changed settings aren't used: {e}"),
+        }
+    }
+}
+
+/// Puts the settings in force that need no restart: all of them, or none.
+fn apply(core: &Core, config: &Config) -> Result<(), String> {
+    let err = |e: waft_core::CoreError| e.to_string();
+    let dir = config.volunteer.dir.as_deref().map(absolute).transpose()?;
+    let before = core.settings();
+    core.patch_settings(SettingsPatch {
+        device_name: Some(config.device_name.clone()),
+        hold_for_my_devices: Some(true),
+        hold_for_contacts: Some(config.allow_contacts),
+        hold_limit_bytes: config.hold_limit_gb.map(|gb| gb.saturating_mul(1 << 30)),
+        hold_keep_days: config.hold_keep_days,
+        hold_right_away: Some(config.hold_right_away),
+        ..SettingsPatch::default()
+    })
+    .map_err(err)?;
+    let set = core.set_volunteer(Volunteer {
+        dir,
+        ..config.volunteer.clone()
+    });
+    if set.is_err() {
+        core.patch_settings(SettingsPatch {
+            device_name: Some(before.device_name),
+            hold_for_my_devices: Some(before.hold_for_my_devices),
+            hold_for_contacts: Some(before.hold_for_contacts),
+            hold_limit_bytes: Some(before.hold_limit_bytes),
+            hold_keep_days: Some(before.hold_keep_days),
+            hold_right_away: Some(before.hold_right_away),
+            ..SettingsPatch::default()
+        })
+        .map_err(err)?;
+    }
+    set.map_err(err)
+}
+
+/// What strangers use, for a person to read; nothing with volunteer mode off.
+fn volunteering(now: &Volunteering) -> String {
+    let state = match now.state {
+        VolunteerState::Off => return String::new(),
+        VolunteerState::Paused => "paused, no new sends",
+        VolunteerState::OutsideHours => "outside its hours, no new sends",
+        VolunteerState::FolderMissing => "its folder is missing, no new sends",
+        VolunteerState::DataCapReached => "data cap reached, no new sends",
+        VolunteerState::Full => "full, no new sends",
+        VolunteerState::Taking => "taking sends",
+    };
+    let mb = |bytes: u64| bytes.div_ceil(1_000_000);
+    format!(
+        "\nVolunteering:  {state}\n  Held sends:  {} of {}\n  Space used:  {} of {} MB\n  \
+         Data today:  {} of {} MB\n  This month:  {} of {} MB\n  \
+         Senders:     {} of {} today\n  Transfers:   {} of {} now",
+        now.held_sends,
+        now.max_sends,
+        mb(now.used_bytes),
+        now.limit_bytes / 1_000_000,
+        mb(now.day_bytes),
+        now.day_limit_bytes / 1_000_000,
+        mb(now.month_bytes),
+        now.month_limit_bytes / 1_000_000,
+        now.senders_today,
+        now.senders_per_day,
+        now.transfers,
+        now.max_transfers,
+    )
 }
 
 /// What to print for the running holder's answer.
@@ -266,12 +383,13 @@ fn told(answer: Option<Answer>, health: bool, json: bool) -> Result<String, Prob
             };
             Ok(format!(
                 "Held sends:    {}\nSpace used:    {} of {} MB\nDisk free:     {free}\n\
-                 Contacts:      {} of my devices, {} people\nLast delivery: {last}{missing}",
+                 Contacts:      {} of my devices, {} people\nLast delivery: {last}{missing}{}",
                 status.held_sends,
                 status.used_bytes.div_ceil(1_000_000), // so a small send doesn't read as 0
                 mb(status.limit_bytes),
                 status.contacts.my_devices,
                 status.contacts.people,
+                volunteering(&status.volunteer),
             ))
         }
         Some(Answer::Pruned(pruned)) if json => Ok(json!({ "pruned": pruned }).to_string()),
@@ -377,7 +495,12 @@ async fn remove_contact(core: &Core, id: &str, force: bool) -> Result<Removed, P
     Ok(removed)
 }
 
-async fn run(core: &Arc<Core>, invite: HeadlessInvite, config: &Config) -> Result<(), String> {
+async fn run(
+    core: &Arc<Core>,
+    invite: HeadlessInvite,
+    config: &Config,
+    reload: impl Future<Output = ()>,
+) -> Result<(), String> {
     if let HeadlessInvite::Contacts { minutes, reusable } = invite {
         let link = core.create_invite_link().await.map_err(|e| e.to_string())?;
         let uses = if reusable { "reusable" } else { "single use" };
@@ -394,6 +517,7 @@ async fn run(core: &Arc<Core>, invite: HeadlessInvite, config: &Config) -> Resul
     tokio::select! {
         () = stopped() => {}
         () = control.serve(core.clone()) => {}
+        () = reload => {}
     }
     Ok(())
 }
@@ -441,16 +565,7 @@ async fn start(config: &Config, invite: HeadlessInvite) -> Result<Core, String> 
             dir.display()
         );
     }
-    core.patch_settings(SettingsPatch {
-        device_name: Some(config.device_name.clone()),
-        hold_for_my_devices: Some(true),
-        hold_for_contacts: Some(config.allow_contacts),
-        hold_limit_bytes: config.hold_limit_gb.map(|gb| gb.saturating_mul(1 << 30)),
-        hold_keep_days: config.hold_keep_days,
-        hold_right_away: Some(config.hold_right_away),
-        ..SettingsPatch::default()
-    })
-    .map_err(err)?;
+    apply(&core, config)?;
     Ok(core)
 }
 
@@ -672,6 +787,80 @@ mod tests {
         lock_data_dir(dir.path()).unwrap();
     }
 
+    /// Changed limits apply to the running holder; a broken file changes none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_config_file_applies_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("waft-holder.toml");
+        let data = dir.path().join("data");
+        let load = |text: &str| Config::load(text, |_| None, &data);
+        let core = start(&load("").unwrap(), HeadlessInvite::Closed)
+            .await
+            .unwrap();
+        assert_eq!(core.volunteering().state, VolunteerState::Off);
+        let started = load("").unwrap();
+        let changes = async {
+            let until = |max: u32| {
+                let core = &core;
+                async move {
+                    while core.volunteering().max_sends != max {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            };
+            std::fs::write(&path, "volunteer = true\nvolunteer_max_sends = 3").unwrap();
+            until(3).await;
+            assert_ne!(core.volunteering().state, VolunteerState::Off);
+            std::fs::write(&path, "volunteer = true\nvolunteer_max_sends = lots").unwrap();
+            tokio::time::sleep(RELOAD * 2).await;
+            assert_eq!(core.volunteering().max_sends, 3);
+            std::fs::write(&path, "volunteer_max_sends = 4\nhold_keep_days = 2").unwrap();
+            until(4).await;
+            assert_eq!(core.volunteering().state, VolunteerState::Off);
+            assert_eq!(core.settings().hold_keep_days, 2);
+            // A folder can't be made inside a file: nothing of this applies.
+            let text = format!(
+                "hold_keep_days = 5\nvolunteer = true\nvolunteer_dir = '{}'",
+                path.join("no").display()
+            );
+            std::fs::write(&path, text).unwrap();
+            tokio::time::sleep(RELOAD * 2).await;
+            assert_eq!(core.volunteering().state, VolunteerState::Off);
+            assert_eq!(core.settings().hold_keep_days, 2);
+        };
+        let reload = reload(&core, &started, String::new(), || read_config(&path), load);
+        tokio::select! {
+            () = reload => unreachable!(),
+            done = tokio::time::timeout(Duration::from_secs(30), changes) => done.unwrap(),
+        }
+        core.shutdown().await;
+    }
+
+    #[test]
+    fn status_shows_volunteering_only_when_on() {
+        let mut now = Volunteering {
+            state: VolunteerState::Off,
+            held_sends: 2,
+            max_sends: 100,
+            used_bytes: 1,
+            limit_bytes: 5_000_000,
+            day_bytes: 0,
+            day_limit_bytes: 6_000_000,
+            month_bytes: 2_000_000,
+            month_limit_bytes: 7_000_000,
+            senders_today: 1,
+            senders_per_day: 50,
+            transfers: 0,
+            max_transfers: 4,
+        };
+        assert_eq!(volunteering(&now), "");
+        now.state = VolunteerState::Full;
+        let text = volunteering(&now);
+        assert!(text.contains("full, no new sends"));
+        assert!(text.contains("Space used:  1 of 5 MB"));
+        assert!(text.contains("This month:  2 of 7 MB"));
+    }
+
     /// A chosen held folder is made once; gone later (an unplugged drive), it
     /// stays gone rather than filling the system disk. Strangers never see it.
     #[tokio::test(flavor = "multi_thread")]
@@ -689,6 +878,7 @@ mod tests {
             allow_contacts: false,
             invite_reusable: false,
             invite_minutes: 10,
+            volunteer: Volunteer::default(),
         };
         let core = start(&config, HeadlessInvite::Closed).await.unwrap();
         assert!(held.is_dir());

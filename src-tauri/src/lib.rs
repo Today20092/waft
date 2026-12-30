@@ -688,6 +688,17 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+/// Names an event in the log. What is inside it stays out: file names, and
+/// links that carry a token.
+fn log_event(event: &waft_core::CoreEvent) {
+    // Formatted inside the macro, so a release build skips the work.
+    log::debug!(
+        target: "waft_lib::events",
+        "{}",
+        format!("{event:?}").split('(').next().unwrap_or_default()
+    );
+}
+
 /// Brings the window back from the tray or the taskbar. On Android a
 /// notification tap already opens the activity.
 fn show_main(app: &AppHandle) {
@@ -858,33 +869,57 @@ pub fn run() {
             let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
             {
                 Ok(core) => Arc::new(core),
-                // Say why before quitting, instead of vanishing (a refused keychain on macOS).
-                #[cfg(desktop)]
+                // Say why before quitting, instead of vanishing (a refused keychain on
+                // macOS, a Keystore that fails on Android).
                 Err(err) => {
                     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                     log::error!("could not start: {err}");
+                    #[cfg(desktop)]
                     tray::in_dock(app.handle(), true);
-                    // Never shown; a blank page stops it calling commands too.
+                    // Never shown on a computer; a blank page stops it calling commands too.
                     if let Some(window) = app.get_webview_window("main")
                         && let Ok(blank) = "about:blank".parse()
                     {
                         let _ = window.navigate(blank);
                     }
                     let handle = app.handle().clone();
-                    // Without "platform failed:" before words written for the person.
-                    let message = match err {
-                        CoreError::Platform { reason } => reason,
-                        err => err.to_string(),
+                    #[cfg(not(target_os = "android"))]
+                    let quit = {
+                        let handle = handle.clone();
+                        move || handle.exit(1)
                     };
-                    app.dialog()
-                        .message(message)
-                        .title("Waft couldn't start")
-                        .kind(MessageDialogKind::Error)
-                        .show(move |_| handle.exit(1));
+                    #[cfg(target_os = "android")]
+                    let quit = android::quit;
+                    // Without "platform failed:" before words written for the person.
+                    let say = move |err| {
+                        let message = match err {
+                            CoreError::Platform { reason } => reason,
+                            err => err.to_string(),
+                        };
+                        handle
+                            .dialog()
+                            .message(message)
+                            .title("Waft couldn't start")
+                            .kind(MessageDialogKind::Error)
+                    };
+                    #[cfg(target_os = "android")]
+                    if platform.key_is_gone() {
+                        let buttons = tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                            "Start as a new device".into(),
+                            "Close".into(),
+                        );
+                        say(err).buttons(buttons).show(move |new_device| {
+                            if new_device && let Err(err) = platform.start_over() {
+                                say(err).show(move |_| quit());
+                            } else {
+                                quit();
+                            }
+                        });
+                        return Ok(());
+                    }
+                    say(err).show(move |_| quit());
                     return Ok(());
                 }
-                #[cfg(mobile)]
-                Err(err) => return Err(err.into()),
             };
             platform.set_presence(core.wants_presence());
             #[cfg(target_os = "macos")]
@@ -925,7 +960,7 @@ pub fn run() {
                 loop {
                     match events.recv().await {
                         Ok(event) => {
-                            log::debug!(target: "waft_lib::events", "{event:?}");
+                            log_event(&event);
                             let _ = CoreUpdate(event).emit(&handle);
                         }
                         // Skipped events may have changed state the UI shows: send it whole.
@@ -1022,6 +1057,8 @@ pub fn run() {
         if let tauri::RunEvent::ExitRequested {
             code: None, api, ..
         } = &event
+            // Without a core there is nothing to keep, and the next open tries again.
+            && _app.try_state::<Arc<Core>>().is_some()
         {
             api.prevent_exit();
         }
@@ -1061,4 +1098,44 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Keep;
+
+    impl log::Log for Keep {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            if record.target() == "waft_lib::events" {
+                LOGGED.lock().unwrap().push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn an_event_is_logged_without_its_links_and_files() {
+        log::set_logger(&Keep).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        let event = serde_json::from_value(serde_json::json!({
+            "kind": "transfers",
+            "data": [{
+                "id": "1", "direction": "send", "items": [], "recipients": [],
+                "done": 0, "total": 0, "states": {}, "progress": {}, "routes": {},
+                "link": "https://example.com/#a-secret-token",
+                "cancelling": false, "results": {},
+            }],
+        }))
+        .unwrap();
+        assert!(format!("{event:?}").contains("a-secret-token"));
+        super::log_event(&event);
+        assert_eq!(*LOGGED.lock().unwrap(), ["Transfers"]);
+    }
 }

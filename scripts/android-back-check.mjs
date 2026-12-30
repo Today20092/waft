@@ -95,6 +95,25 @@ const where = () =>
 	evaluate(
 		`location.pathname + (document.querySelector('[role=dialog]') ? ' + sheet' : '')`
 	)
+/** A page opened under a sheet is on the screen once Back closes the sheet there. */
+const ready = `!document.querySelector('[role=dialog]') || !!history.state?.waftSheet`
+
+/** The window that takes the keys. A system dialog can, while Waft still counts as in front. */
+const focus = () => adb('shell', 'dumpsys window | grep mCurrentFocus || true')
+
+/** Android's dialog over an app that stopped answering (#941). It takes every later key, so those Backs say nothing. */
+const frozen = (seen = focus()) =>
+	seen.match(/Application Not Responding[^}]*/)?.[0]
+
+/** Where Waft is, for a miss: also which sheet is open and which window takes the keys. */
+const state = async () =>
+	[
+		await where(),
+		await evaluate(
+			`document.querySelector('[role=dialog]')?.innerText.split('\\n')[0]`
+		),
+		focus(),
+	].join(', ')
 
 const link = (path) => `document.querySelector('nav a[href="${path}"]')`
 const button = (text) =>
@@ -125,7 +144,16 @@ const TRAILS = [
 
 /** A first launch asks questions, one sheet after another. Back closes each. */
 async function closeSheets() {
-	const sheet = async () => (await where())?.endsWith('sheet')
+	// Setup can show later than the wait below on a slow emulator, over another screen. Its key: src/lib/answered.ts.
+	await until(() =>
+		evaluate(`localStorage.setItem('waft.setupDismissed', '1'), true`)
+	)
+	// No answer yet is not "no sheet".
+	const sheet = async () => {
+		const at = await until(where, 30)
+		if (!at) throw new Error('the page does not answer')
+		return at.endsWith('sheet')
+	}
 	for (let i = 0; i < 4 && (await until(sheet, 4)); i++) {
 		adb('shell', 'input keyevent KEYCODE_BACK')
 		await until(async () => !(await sheet()))
@@ -152,8 +180,10 @@ async function checkBack(when) {
 			// Again until the page answers: a slow emulator can lose the call.
 			const tap = `!!${control} && (${control}.click(), true)`
 			await until(async () => (await where()) === shows || evaluate(tap), 15)
-			if (!(await until(async () => (await where()) === shows, 15)))
-				throw new Error(`no ${shows}, but ${await where()}`)
+			const there = async () =>
+				(await where()) === shows && (await evaluate(ready))
+			if (!(await until(there, 15)))
+				throw new Error(`no ${shows}, but ${await state()}`)
 			// Back closes the sheet, then shows the page under it.
 			if (/sheet$/.test(been.at(-1)))
 				been.splice(-1, 1, shows.replace(' + sheet', ''))
@@ -164,17 +194,24 @@ async function checkBack(when) {
 			adb('shell', 'input keyevent KEYCODE_BACK')
 			const back = await until(async () => (await where()) === been.at(-1), 15)
 			const stayed = inFront()
+			const dialog = !back && frozen()
+			if (dialog) throw new Error(`Back from ${from}: ${dialog}`)
 			check(
 				`${when}: Back from ${from} to ${been.at(-1)}`,
 				back && stayed,
-				stayed ? `at ${await where()}` : 'Waft closed'
+				back && stayed
+					? ''
+					: `${stayed ? 'at' : 'Waft closed,'} ${await state()}`
 			)
 			if (!back || !stayed) break
 		}
 	}
 	if (!inFront()) await open()
 	adb('shell', 'input keyevent KEYCODE_BACK')
-	check(`${when}: Back on Send leaves Waft`, await windowGone())
+	const left = await windowGone()
+	const dialog = !left && frozen()
+	if (dialog) throw new Error(`Back on Send: ${dialog}`)
+	check(`${when}: Back on Send leaves Waft`, left, left ? '' : await state())
 }
 
 /**
@@ -189,6 +226,7 @@ const lastEnds = () =>
 
 /** Runs `prepare` and checks Back, from a fresh start each time the page can't be driven. */
 async function round(when, prepare) {
+	let why
 	for (let i = 1; i <= 3; i++) {
 		try {
 			adb('shell', `am force-stop ${PKG}`)
@@ -201,9 +239,13 @@ async function round(when, prepare) {
 			console.log(
 				`note: ${when}, try ${i} could not be driven: ${error.message}`
 			)
+			why = error.message
+			// Final: a fresh start would take the dialog away and hide it. It can be gone since the error saw it.
+			const dialog = frozen(why) ?? frozen()
+			if (dialog) return check(`${when}: ${dialog}`, false, why)
 		}
 	}
-	check(when, false, `could not be driven\n${lastEnds()}`)
+	check(when, false, `could not be driven: ${why}\n${lastEnds()}`)
 }
 
 async function reopenAfterBack() {
