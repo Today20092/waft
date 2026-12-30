@@ -56,6 +56,7 @@ pub use held::{HeldFor, HeldSend, Holding, Pruned, Volunteer, VolunteerState, Vo
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
+pub use net::DEVICE_KEY;
 pub use notify::{
     ContentKind, ContentSummary, Notification, RunningSummary, SendAction, TransferPeer, wording,
 };
