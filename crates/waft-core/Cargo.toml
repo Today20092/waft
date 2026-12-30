@@ -10,10 +10,11 @@ rust-version.workspace = true
 blake3 = "1"
 bytes = "1"
 # Sealed sends (ADR 0011): chunked AEAD, X25519 from the Ed25519 device keys, HKDF.
-chacha20poly1305 = "0.10"
+# `zeroize` wipes the keys on drop; it was always on before 0.11.
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 curve25519-dalek = "5"
-hkdf = "0.12"
-sha2 = "0.10"
+hkdf = "0.13"
+sha2 = "0.11"
 data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
@@ -78,6 +79,8 @@ iroh = { version = "1.6", features = ["test-utils"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 tempfile = "3"
+# Names the trait that says a cipher wipes its key (`seal`).
+zeroize = "1"
 # The Wormhole tests' mailbox server.
 tokio-websockets = { version = "0.13", default-features = false, features = ["server", "sha1_smol"] }
 # Logs for the by-hand Wormhole interop tests (`--ignored`).
