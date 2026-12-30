@@ -88,7 +88,7 @@ pub struct Control {
 
 fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    rustls::crypto::ring::default_provider()
+    waft_core::tls_provider()
         .secure_random
         .fill(&mut bytes)
         .map_err(|_| "no random numbers from the system")?;
