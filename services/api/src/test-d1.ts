@@ -2,6 +2,7 @@
 // Worker's routes (prepare, bind, first, run, all, batch).
 import { readdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import { URL } from 'node:url'
 
 export function testD1() {
 	const db = new DatabaseSync(':memory:')

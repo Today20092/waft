@@ -867,6 +867,9 @@ describe('History’s places (#592)', () => {
 			emit('transfers', [running('late')])
 			expect(screen.queryByRole('dialog')).toBeNull()
 		} finally {
+			// jsdom draws frames with setTimeout: one left on the fake clock stops them for good.
+			cleanup()
+			vi.runAllTimers()
 			vi.useRealTimers()
 		}
 	})
