@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -16,9 +16,9 @@ use iroh_blobs::api::TempTag;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
-use super::{API, Info, PORT, query, tls};
+use super::{API, Info, PORT, Peer, query, tls};
 use crate::Inner;
 use crate::net::is_local;
 use crate::platform::lock;
@@ -38,7 +38,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A sender that stops sending headers, or body bytes, this long is dropped,
 /// so idle connections can't hold every slot.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Also how long a connection lasts unless its address has the session. Short
+/// in tests, so both show in seconds.
+#[cfg(not(test))]
 const BODY_IDLE: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const BODY_IDLE: Duration = Duration::from_secs(3);
+/// What a sender must move in each `BODY_IDLE`, but for the rest of a file.
+const LEAST: u64 = 16 * 1024;
 
 type Reply = Response<Full<Bytes>>;
 
@@ -49,6 +56,8 @@ pub(crate) struct Session {
     accepted: bool,
     files: HashMap<String, Expected>,
     to_transfer: mpsc::Sender<Pushed>,
+    /// Dropped with the session, which ends a question still open.
+    _open: oneshot::Sender<()>,
 }
 
 impl Session {
@@ -113,9 +122,12 @@ pub(super) async fn serve(
         let Some(from_ip) = IpSlot::take(&per_ip, ip) else {
             continue;
         };
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        // The device whose offer is open or accepted gets in also when every
+        // slot is taken; its own cap still counts.
+        let permit = slots.clone().try_acquire_owned().ok();
+        if permit.is_none() && !in_session(&inner, ip) {
             continue;
-        };
+        }
         let (acceptor, inner) = (acceptor.clone(), inner.clone());
         n0_future::task::spawn(async move {
             let _slots = (permit, from_ip);
@@ -130,17 +142,61 @@ pub(super) async fn serve(
                 .peer_certificates()
                 .and_then(|certs| certs.first())
                 .map(|cert| tls::fingerprint_of(cert));
+            let ours = inner.clone();
             let service = hyper::service::service_fn(move |req| {
-                let (inner, client) = (inner.clone(), client.clone());
+                let (inner, client) = (ours.clone(), client.clone());
                 async move { Ok::<_, std::convert::Infallible>(handle(inner, ip, client, req).await) }
             });
             // Kept open between requests: a sender reuses it for the next file.
-            let _ = hyper::server::conn::http1::Builder::new()
+            let serving = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+                .serve_connection(TokioIo::new(stream), service);
+            // Unless the session is this address's, a connection lasts one idle
+            // period, and one more to finish what it is at.
+            let mut serving = std::pin::pin!(serving);
+            let mut closing = false;
+            loop {
+                tokio::select! {
+                    _ = &mut serving => break,
+                    () = tokio::time::sleep(BODY_IDLE) => {}
+                }
+                if !in_session(&inner, ip) {
+                    if closing {
+                        break;
+                    }
+                    closing = true;
+                    serving.as_mut().graceful_shutdown();
+                }
+            }
         });
+    }
+}
+
+/// Whether the open or accepted offer is from `ip`.
+fn in_session(inner: &Weak<Inner>, ip: IpAddr) -> bool {
+    inner.upgrade().is_some_and(|inner| {
+        let session = lock(&inner.localsend.session);
+        session.as_ref().is_some_and(|s| s.ip == ip && s.live())
+    })
+}
+
+/// Counts an offer against its address unless the person said yes, also when
+/// the sender gives up and this is dropped mid-question.
+struct Asked<'a> {
+    inner: &'a Inner,
+    ip: IpAddr,
+    yes: bool,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        let mut unaccepted = lock(&self.inner.localsend.unaccepted);
+        if self.yes {
+            unaccepted.forget(self.ip);
+        } else {
+            unaccepted.add(self.ip, "", Instant::now());
+        }
     }
 }
 
@@ -218,7 +274,13 @@ async fn handle(
             if !info.has_fingerprint() {
                 return status(StatusCode::BAD_REQUEST);
             }
-            inner.nearby.saw_localsend(&info, ip, proven);
+            if proven
+                || inner
+                    .localsend
+                    .news(&info.fingerprint, Peer::of(&info, ip).addr)
+            {
+                inner.nearby.saw_localsend(&info, ip, proven);
+            }
             json(&inner.localsend_info(None))
         }
         (Method::POST, "/prepare-upload") => prepare(&inner, ip, client, req.into_body()).await,
@@ -233,9 +295,11 @@ async fn handle(
         (Method::POST, "/cancel") => {
             let tx = {
                 let mut session = lock(&inner.localsend.session);
-                let ours = session
-                    .as_ref()
-                    .is_some_and(|s| s.ip == ip && Some(&s.id) == param("sessionId").as_ref());
+                // Until the yes there's no session id to name, and LocalSend
+                // sends none.
+                let ours = session.as_ref().is_some_and(|s| {
+                    s.ip == ip && param("sessionId").map_or(!s.accepted, |id| id == s.id)
+                });
                 if ours {
                     session.take().map(|s| s.to_transfer)
                 } else {
@@ -297,10 +361,14 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
         .values()
         .map(|f| (f.name.clone(), f.size))
         .collect();
+    let (open, ended) = oneshot::channel();
     {
         let mut session = lock(&inner.localsend.session);
         if session.as_ref().is_some_and(Session::live) {
             return status(StatusCode::CONFLICT);
+        }
+        if lock(&inner.localsend.unaccepted).full(ip, Instant::now()) {
+            return status(StatusCode::TOO_MANY_REQUESTS);
         }
         *session = Some(Session {
             id: id.clone(),
@@ -308,13 +376,24 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
             accepted: false,
             files: expected,
             to_transfer,
+            _open: open,
         });
     }
+    let mut asked = Asked {
+        inner,
+        ip,
+        yes: false,
+    };
     // Listed first, so the question can name the sender.
     let device = inner.nearby.saw_localsend(&info, ip, proven);
     let (answer, mut accepted) = mpsc::channel(1);
     inner.receive_pushed(device, listing, answer, pushed);
-    let accepted = accepted.recv().await.unwrap_or(false);
+    // A `/cancel` or going hidden ends the question: dropping `accepted` says so.
+    let accepted = tokio::select! {
+        yes = accepted.recv() => yes.unwrap_or(false),
+        _ = ended => false,
+    };
+    asked.yes = accepted;
     let mut session = lock(&inner.localsend.session);
     match session.as_mut() {
         Some(s) if s.id == id && accepted && s.live() => {
@@ -416,8 +495,10 @@ async fn receive_file(
     let reading = async move {
         let mut hasher = file.sha256.as_ref().map(|_| Sha256::new());
         let mut got = 0u64;
+        let mut owed = LEAST.min(file.size);
+        let mut until = tokio::time::Instant::now() + BODY_IDLE;
         loop {
-            let frame = tokio::time::timeout(BODY_IDLE, body.frame())
+            let frame = tokio::time::timeout_at(until, body.frame())
                 .await
                 .map_err(|_| StatusCode::REQUEST_TIMEOUT)?;
             let Some(frame) = frame else { break };
@@ -432,6 +513,8 @@ async fn receive_file(
             if let Some(hasher) = hasher.as_mut() {
                 hasher.update(&data);
             }
+            let storing = tokio::time::Instant::now();
+            let len = data.len() as u64;
             // The receive ended (cancelled here): stop taking bytes.
             if to_transfer
                 .send(Pushed::Bytes(data.len() as u64))
@@ -444,6 +527,13 @@ async fn receive_file(
                 .send(Ok(data))
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            // Time spent storing is not the sender's.
+            until += storing.elapsed();
+            owed = owed.saturating_sub(len);
+            if owed == 0 {
+                owed = LEAST.min(file.size - got);
+                until = tokio::time::Instant::now() + BODY_IDLE;
+            }
         }
         if got != file.size {
             return Err(StatusCode::BAD_REQUEST);

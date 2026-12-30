@@ -706,6 +706,283 @@ async fn uploads_reuse_connections_four_at_once() {
     );
 }
 
+/// A `/prepare-upload` body for one 5-byte file.
+fn one_file() -> String {
+    let file = json!({ "id": "f", "fileName": "a.txt", "size": 5, "fileType": "text/plain" });
+    json!({ "info": sender_info(), "files": { "f": file } }).to_string()
+}
+
+/// Posts `body` to `b` in the background.
+fn post_later(
+    b: &Device,
+    port: u16,
+    path: &'static str,
+    body: String,
+) -> tokio::task::JoinHandle<(u16, Vec<u8>)> {
+    let server = fingerprint(b);
+    tokio::spawn(async move {
+        let phone = Identity::generate();
+        raw_post(&phone, &server, port, path, body.as_bytes()).await
+    })
+}
+
+const PREPARE: &str = "/api/localsend/v2/prepare-upload";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_ends_on_its_own_or_with_a_cancel_and_only_so_many_go_unaccepted() {
+    let (mut b, port) = visible("Bravo").await;
+    let phone = Identity::generate();
+    let server = fingerprint(&b);
+    let cancel = "/api/localsend/v2/cancel";
+
+    // Nobody answers: the sender hears no once the time is up.
+    *crate::platform::lock(&b.core.inner.transfers.prompt_wait) = Duration::from_secs(1);
+    let asked = post_later(&b, port, PREPARE, one_file());
+    let offer = next_offer(&mut b).await;
+    assert_eq!(asked.await.unwrap().0, 403);
+    assert_eq!(b.finished(&offer.id).await, TransferOutcome::Cancelled);
+    *crate::platform::lock(&b.core.inner.transfers.prompt_wait) = WAIT;
+
+    // `/cancel` without a session id, as LocalSend sends it, ends the question.
+    let asked = post_later(&b, port, PREPARE, one_file());
+    let offer = next_offer(&mut b).await;
+    assert_eq!(raw_post(&phone, &server, port, cancel, b"").await.0, 200);
+    assert_eq!(asked.await.unwrap().0, 403);
+    assert_eq!(b.finished(&offer.id).await, TransferOutcome::Cancelled);
+
+    // A few noes are fine, and a yes forgets them. After the yes, a `/cancel`
+    // without an id changes nothing.
+    for _ in 0..2 {
+        let asked = post_later(&b, port, PREPARE, one_file());
+        let offer = next_offer(&mut b).await;
+        b.core.respond_to_offer(&offer.id, false).unwrap();
+        assert_eq!(asked.await.unwrap().0, 403);
+        b.finished(&offer.id).await;
+    }
+    let asked = post_later(&b, port, PREPARE, one_file());
+    let offer = next_offer(&mut b).await;
+    b.core.respond_to_offer(&offer.id, true).unwrap();
+    let (status, body) = asked.await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(raw_post(&phone, &server, port, cancel, b"").await.0, 200);
+    let session: Value = serde_json::from_slice(&body).unwrap();
+    let upload = format!(
+        "/api/localsend/v2/upload?sessionId={}&fileId=f&token={}",
+        session["sessionId"].as_str().unwrap(),
+        session["files"]["f"].as_str().unwrap()
+    );
+    assert_eq!(
+        raw_post(&phone, &server, port, &upload, b"hello").await.0,
+        200
+    );
+    assert_eq!(b.finished(&offer.id).await, TransferOutcome::Completed);
+
+    // Past the limit, the address is not asked about for a while.
+    for _ in 0..5 {
+        let asked = post_later(&b, port, PREPARE, one_file());
+        let offer = next_offer(&mut b).await;
+        b.core.respond_to_offer(&offer.id, false).unwrap();
+        assert_eq!(asked.await.unwrap().0, 403);
+        b.finished(&offer.id).await;
+    }
+    let asked = post_later(&b, port, PREPARE, one_file());
+    assert_eq!(asked.await.unwrap().0, 429);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_while_the_person_there_chooses_ends_their_question() {
+    let (mut a, _) = visible("Alpha").await;
+    let (mut b, _) = visible("Bravo").await;
+    let mut info = b.core.inner.localsend_info(None);
+    info.device_model = Some("Test".into());
+    a.core
+        .inner
+        .localsend_heard(&serde_json::to_vec(&info).unwrap(), LOCALHOST);
+    let to = Recipient::Nearby {
+        device_id: format!("localsend:{}", fingerprint(&b)),
+    };
+    let item = a.file("hello.txt", b"hello");
+    let sent = a.core.send_one(vec![item], to).await.unwrap();
+    let offer = next_offer(&mut b).await;
+    a.core.cancel_transfer(&sent).unwrap();
+    assert_eq!(a.finished(&sent).await, TransferOutcome::Cancelled);
+    assert_eq!(b.finished(&offer.id).await, TransferOutcome::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_trickles_is_cut_off() {
+    let (mut b, port) = visible("Bravo").await;
+    let server = fingerprint(&b);
+    let file = json!({ "id": "f", "fileName": "a", "size": 1 << 20, "fileType": "text/plain" });
+    let body = json!({ "info": sender_info(), "files": { "f": file } });
+    let asked = post_later(&b, port, PREPARE, body.to_string());
+    let offer = next_offer(&mut b).await;
+    b.core.respond_to_offer(&offer.id, true).unwrap();
+    let session: Value = serde_json::from_slice(&asked.await.unwrap().1).unwrap();
+
+    let phone = Identity::generate();
+    let tcp = TcpStream::connect((LOCALHOST, port)).await.unwrap();
+    let name = rustls::pki_types::ServerName::IpAddress(LOCALHOST.into());
+    let mut tls = tokio_rustls::TlsConnector::from(phone.client_config(&server).unwrap())
+        .connect(name, tcp)
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /api/localsend/v2/upload?sessionId={}&fileId=f&token={} HTTP/1.1\r\n\
+         Host: localhost\r\nContent-Length: {}\r\n\r\n",
+        session["sessionId"].as_str().unwrap(),
+        session["files"]["f"].as_str().unwrap(),
+        1 << 20
+    );
+    tls.write_all(head.as_bytes()).await.unwrap();
+    let (mut read, mut write) = tokio::io::split(tls);
+    // Never silent for a whole idle period.
+    let trickling = tokio::spawn(async move {
+        while write.write_all(b"x").await.is_ok() && write.flush().await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    let mut status = [0; 12];
+    tokio::time::timeout(WAIT, read.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status[9..], b"408");
+    trickling.abort();
+    assert!(matches!(
+        b.finished(&offer.id).await,
+        TransferOutcome::Failed { .. }
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_without_the_session_does_not_last() {
+    let (b, port) = visible("Bravo").await;
+    let config = Identity::anonymous_client_config(&fingerprint(&b));
+    let tcp = TcpStream::connect((LOCALHOST, port)).await.unwrap();
+    let name = rustls::pki_types::ServerName::IpAddress(LOCALHOST.into());
+    let mut tls = tokio_rustls::TlsConnector::from(config)
+        .connect(name, tcp)
+        .await
+        .unwrap();
+    let asking = async {
+        let request = b"GET /api/localsend/v2/info HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        while tls.write_all(request).await.is_ok() {
+            if !matches!(tls.read(&mut [0; 4096]).await, Ok(n) if n > 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), asking)
+        .await
+        .expect("the connection closes");
+}
+
+/// macOS has only one loopback address.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_with_the_session_gets_in_when_every_slot_is_taken() {
+    let (mut b, port) = visible("Bravo").await;
+    let asked = post_later(&b, port, PREPARE, one_file());
+    let offer = next_offer(&mut b).await;
+    b.core.respond_to_offer(&offer.id, true).unwrap();
+    let session: Value = serde_json::from_slice(&asked.await.unwrap().1).unwrap();
+    // The sender's own connection is one of the 32 until it closes.
+    let mut held = Vec::new();
+    for n in 2..6 {
+        for _ in 0..8 {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket
+                .bind((Ipv4Addr::new(127, 0, 0, n), 0).into())
+                .unwrap();
+            held.push(socket.connect((LOCALHOST, port).into()).await.unwrap());
+        }
+    }
+    let upload = format!(
+        "/api/localsend/v2/upload?sessionId={}&fileId=f&token={}",
+        session["sessionId"].as_str().unwrap(),
+        session["files"]["f"].as_str().unwrap()
+    );
+    let phone = Identity::generate();
+    let server = fingerprint(&b);
+    assert_eq!(
+        raw_post(&phone, &server, port, &upload, b"hello").await.0,
+        200
+    );
+    assert_eq!(b.finished(&offer.id).await, TransferOutcome::Completed);
+}
+
+/// Sends a big file to a device played by hand, which names the session
+/// `session` and answers the upload `200` without reading it.
+async fn send_to_hasty_receiver(session: String) -> Result<bool> {
+    let a = Device::start("Alpha").await;
+    let phone = Identity::generate();
+    let listener = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
+    let peer = super::Peer {
+        addr: listener.local_addr().unwrap(),
+        fingerprint: phone.fingerprint.clone(),
+    };
+    let acceptor = tokio_rustls::TlsAcceptor::from(phone.server_config().unwrap());
+    let receiver = tokio::spawn(async move {
+        let mut held = Vec::new();
+        let mut reply = json!({ "sessionId": session, "files": { "0": "t" } }).to_string();
+        loop {
+            let tcp = listener.accept().await.unwrap().0;
+            let mut conn = acceptor.accept(tcp).await.unwrap();
+            read_request(&mut conn, held.is_empty()).await;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            conn.write_all(answer.as_bytes()).await.unwrap();
+            conn.flush().await.unwrap();
+            reply.clear();
+            held.push(conn);
+        }
+    });
+    let size = 64 << 20;
+    let blob = a
+        .core
+        .inner
+        .node
+        .blobs
+        .serving()
+        .add_bytes(vec![7; size])
+        .temp_tag()
+        .await
+        .unwrap();
+    let files = vec![super::OutFile {
+        name: "big.bin".into(),
+        hash: blob.hash(),
+        size: size as u64,
+    }];
+    let me = a.core.inner.localsend_info(None);
+    let store = a.core.inner.node.blobs.serving();
+    let upload = a
+        .core
+        .inner
+        .localsend
+        .upload(&me, &peer, store, files, |_| {});
+    let sent = tokio::time::timeout(WAIT, upload).await.unwrap();
+    receiver.abort();
+    sent
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_ok_or_an_overlong_session_fails_the_send() {
+    assert_eq!(
+        send_to_hasty_receiver("s".into()).await,
+        Err(CoreError::network(
+            "the device answered before it had the file"
+        ))
+    );
+    assert_eq!(
+        send_to_hasty_receiver("s".repeat(257)).await,
+        Err(CoreError::network("the device's answer is unreadable"))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn oversized_fingerprints_and_names_are_refused() {
     let (c, port) = visible("Charlie").await;
