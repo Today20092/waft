@@ -46,7 +46,7 @@
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
-**Own relay**: a relay the person added in Settings, Advanced. It stands in while n0's relays can't be reached, and the list syncs across My devices (ADR 0028). `waft-holder` can run one. In code: `net::own_relays`, `Settings.relays`.
+**Own relay**: a relay the person added in Settings, Advanced. It stands in while n0's relays can't be reached, and the list syncs across My devices (ADR 0028). In code: `net::own_relays`, `Settings.relays`.
 
 **Sealed send**: a send encrypted before it goes into the blob store, so a device can keep and serve it without reading it (ADR 0012). A signed header, sealed to each of the recipient's devices, carries the key and the real names; the recipient checks the sender's signature, never whoever served the bytes. In code: `seal`, `Content::sealed`.
 

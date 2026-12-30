@@ -7903,11 +7903,7 @@ name = "waft-holder"
 version = "0.19.0"
 dependencies = [
  "fs4",
- "iroh",
- "iroh-base",
- "iroh-relay",
  "log",
- "rcgen",
  "reqwest",
  "rustls",
  "serde",

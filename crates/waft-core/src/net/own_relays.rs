@@ -3,9 +3,9 @@
 //! know, and a device whose home is such a relay is out of reach for contacts,
 //! new pairings and request links, which all come in through the home relay.
 //!
-//! Links stay on n0's relays (`ephemeral_endpoint`): their one-time key is a
-//! stranger to a private relay, and a link that names the person's own server
-//! would say whose it is.
+//! No link names one: whoever opens it may be a stranger to a private relay, and
+//! it would say whose server that is. Link shares have an endpoint of their own on
+//! n0's relays (`ephemeral_endpoint`); the rest go through `net::dialable_addr`.
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -109,9 +109,17 @@ pub(crate) async fn run(weak: Weak<Inner>) {
         for url in &used {
             insert(&endpoint, url).await;
         }
+        // Those that haven't refused us: iroh goes on naming a removed relay as
+        // home until it finds another, and one refusal is enough.
+        let mut willing = used.clone();
         while !used.is_empty() {
             tokio::select! {
                 () = n0_back(&weak, &endpoint) => break,
+                url = refused(&endpoint, &willing) => {
+                    log::info!("one of our own relays refuses this device: leaving it out");
+                    endpoint.remove_relay(&url).await;
+                    willing.retain(|u| *u != url);
+                }
                 () = changed.notified() => {
                     let Some(now) = list() else { return };
                     for url in used.iter().filter(|url| !now.contains(url)) {
@@ -119,7 +127,9 @@ pub(crate) async fn run(weak: Weak<Inner>) {
                     }
                     for url in now.iter().filter(|url| !used.contains(url)) {
                         insert(&endpoint, url).await;
+                        willing.push(url.clone());
                     }
+                    willing.retain(|url| now.contains(url));
                     used = now;
                 }
                 _ = endpoint.closed() => return,
@@ -175,6 +185,20 @@ async fn n0_back(weak: &Weak<Inner>, endpoint: &Endpoint) {
         }
         let _ = timeout(TRY_AGAIN, disconnected(endpoint)).await;
     }
+}
+
+/// Waits until the home relay is one of `ours` and refuses this device. iroh
+/// stays with such a relay and never comes online, even when another would do.
+async fn refused(endpoint: &Endpoint, ours: &[RelayUrl]) -> RelayUrl {
+    let mut status = iroh::Watcher::stream(endpoint.home_relay_status());
+    while let Some(relays) = status.next().await {
+        let refusing =
+            (relays.iter()).find(|r| r.auth_denied_reason().is_some() && ours.contains(r.url()));
+        if let Some(relay) = refusing {
+            return relay.url().clone();
+        }
+    }
+    std::future::pending().await
 }
 
 /// Waits until the endpoint has no connected home relay.

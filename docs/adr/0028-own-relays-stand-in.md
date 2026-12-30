@@ -1,35 +1,32 @@
 # 0028: Your own relays stand in while n0's can't be reached
 
-Status: accepted (2026-12-29). Extends ADR 0013 and ADR 0017. Issue #323.
+Status: accepted (2026-12-29). Extends ADR 0017. Issue #323.
 
 ## Context
 
-Two devices that can't link directly need a relay. Waft uses n0's. If those are down, such a send waits. A person should be able to add relays of their own, and `waft-holder` should be able to run one.
+Two devices that can't link directly need a relay. Waft uses n0's. If those are down, such a send waits. A person should be able to add relays of their own.
 
-The issue asks for them "alongside" n0's. iroh gives each device one home relay, the one that answers fastest, and everybody who calls the device comes in through it. iroh doesn't check whether that relay lets the callers in. The holder's relay is private by default. If it were always in the list, it would often become the home relay, because it is close. Contacts, new pairings and Request links would then be refused, while n0's relays work fine.
+The issue asks for them "alongside" n0's. iroh gives each device one home relay, the one that answers fastest, and everybody who calls the device comes in through it. iroh doesn't check whether that relay lets the callers in. A person's own relay is often private, and close to them. If it were always in the list, it would often become the home relay. Contacts, new pairings and Request links would then be refused, while n0's relays work fine.
 
 ## Decision
 
 - **A stand-in.** A device adds the person's relays when it has had no relay for 10 seconds. It asks n0's again as soon as it is connected and then every 5 minutes, and removes its own once n0's answer. A device that was only offline is back on n0's within seconds.
+- **A relay that refuses this device is left out** until n0's are next out of reach or the person adds it again. iroh would stay with it and never come online. Example: a phone that is no longer one of My devices still has the list.
 - **The list** is part of Settings, at most 8 addresses, checked with PeerDrop's own rule (`https`, a name, no path). It syncs across My devices (ADR 0017). The newest list wins whole.
-- **Links stay on n0's relays.** A Link share uses a one-time key, which a private relay refuses, and a link that names the person's server would say whose it is.
-- **The holder's relay is off** until its config names a domain. It then serves the holder and My devices. `relay_for = "contacts"` adds contacts that aren't blocked. It asks the contact list on each connection, so a new device needs no restart.
-- **PeerDrop first (ADR 0026).** PeerDrop's relay server is inside its command, serves anybody and has no access list, so `waft-holder` runs iroh's relay server directly for now. This adds no transfer path to Waft.
+- **No link names an own relay.** Whoever opens an invite, app or share link may be a stranger to it, and the link would say whose server it is. When nothing else is left to name, making the link fails with the same message as when no relay answers.
 
-## What PeerDrop would need
+## A relay on waft-holder
 
-Move the relay server from `peerdrop-cli` to a public library, with a hook that is given the caller's device ID and says yes or no. `waft-holder` can then use it and drop its own `iroh-relay` dependency.
+`waft-holder` should be able to run a relay for its owner's devices. PeerDrop already has a relay server with limits, but inside its command and open to anybody. By ADR 0026 it gets the public interface first: [PeerDrop #336](https://github.com/Today20092/peerdrop/issues/336). A trial that runs iroh's server directly is on the branch `feat/323-holder-relay`. #323 stays open for this part.
 
 ## Not chosen
 
 - **Own relays always in the list.** It needs a relay that is open to everyone who may call, strangers with an invite link too.
-- **Opening the holder's relay by default.** It would carry strangers' traffic at the owner's cost.
-- **`relay_for = "everyone"`.** `peerdrop relay run` already does this, with limits on speed and volume.
+- **iroh's relay server directly in `waft-holder`.** It would be a second relay server to keep safe, without the limits PeerDrop's has.
 
 ## Consequences
 
-- While n0's relays are down, a person with a private relay keeps the link between their own devices. A contact can't reach them through it. `relay_for = "contacts"` fixes that for contacts who can call them. New pairings and links wait for n0.
+- While n0's relays are down, a person with a private relay keeps the link between their own devices. A contact it doesn't let in can't reach them. New pairings and links beyond the local network wait for n0.
 - A contact learns the relay's address from the address record a device publishes, as it learns n0's today. That record is public, so the relay's name is too while it is in use.
 - Whoever runs a relay sees which devices use it, their IP addresses and how much they send. It can't read what they send.
-- A device removed or blocked keeps a relay connection it already has until that ends.
 - Usage counts call a send over any relay `relay`.

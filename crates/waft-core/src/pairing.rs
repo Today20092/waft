@@ -278,7 +278,7 @@ impl Inner {
         };
         let secret = Secret::generate();
         // Never hand out a link that can't be joined (#192).
-        let addr = net::dialable_addr(&self.node.endpoint).await?;
+        let addr = net::dialable_addr(&self.node.endpoint, &self.settings.get().relays).await?;
         let expires_at_ms = now_ms() + ttl.as_millis() as u64;
         let payload = serde_json::to_vec(&LinkPayload {
             addr,

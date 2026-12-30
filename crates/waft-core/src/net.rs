@@ -321,11 +321,15 @@ pub(crate) async fn wait_for_relay(endpoint: &Endpoint) {
 }
 
 /// How long an invite waits for this device to have an address a peer can dial.
-const ADDR_WAIT: Duration = Duration::from_secs(20);
+const ADDR_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 20 });
 
 /// This endpoint's address once it carries a route a peer can dial: a browser
 /// has none until its home relay connects, and a link without one can't be joined.
-pub(crate) async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr> {
+/// `own_relays` don't count and are left out: they may refuse a stranger.
+pub(crate) async fn dialable_addr(
+    endpoint: &Endpoint,
+    own_relays: &[String],
+) -> Result<EndpointAddr> {
     let found = n0_future::time::timeout(ADDR_WAIT, async {
         // A browser shows its relay URL while the WebSocket handshake still runs;
         // only `online` says a peer dialing that relay will reach it.
@@ -333,7 +337,11 @@ pub(crate) async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr> {
             endpoint.online().await;
         }
         let mut addrs = iroh::Watcher::stream(endpoint.watch_addr());
-        while let Some(addr) = addrs.next().await {
+        while let Some(mut addr) = addrs.next().await {
+            addr.addrs.retain(|a| match a {
+                TransportAddr::Relay(url) => !own_relays.contains(&url.to_string()),
+                _ => true,
+            });
             if !addr.addrs.is_empty() {
                 return Some(addr);
             }

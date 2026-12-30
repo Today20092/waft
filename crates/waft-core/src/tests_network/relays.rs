@@ -21,9 +21,12 @@ async fn a_send_goes_over_our_own_relay_while_n0s_cannot_be_reached() {
     let (_, relay, _server) = iroh::test_utils::run_relay_server().await.unwrap();
     // Its certificate is self-signed, and a relay's address needs a name.
     let own = format!("https://localhost:{}/", relay.port().unwrap());
-    let hook: net::EndpointHook = Arc::new(|builder, _| {
+    let addresses = iroh::address_lookup::MemoryLookup::new();
+    let lookup = addresses.clone();
+    let hook: net::EndpointHook = Arc::new(move |builder, _| {
         builder
             .clear_ip_transports()
+            .address_lookup(lookup.clone())
             .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
     });
     let mut a = net::ENDPOINT_HOOK
@@ -36,7 +39,16 @@ async fn a_send_goes_over_our_own_relay_while_n0s_cannot_be_reached() {
         d.until(|_| home(d).as_ref() == Some(&own)).await;
     }
 
-    pair(&mut a, &b).await;
+    // No link leads strangers to it, and here nothing else is left to name.
+    let refused = "check your internet connection";
+    let invite = a.core.create_invite_link().await.unwrap_err();
+    assert!(invite.to_string().contains(refused), "{invite}");
+
+    meet(&a, &b);
+    for d in [&a, &b] {
+        addresses.add_endpoint_info(d.core.inner.node.endpoint.addr());
+        d.core.inner.contacts.wake();
+    }
     let count = SettingsPatch {
         usage_counts: Some(true),
         ..SettingsPatch::default()

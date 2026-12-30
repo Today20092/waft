@@ -214,7 +214,7 @@ impl Inner {
         let addr = endpoint.addr();
         // A browser has only its relay, and a ticket with no address can't be opened.
         let addr = if addr.addrs.is_empty() || cfg!(target_family = "wasm") {
-            net::dialable_addr(&endpoint).await?
+            net::dialable_addr(&endpoint, &[]).await?
         } else {
             addr
         };
