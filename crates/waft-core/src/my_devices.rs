@@ -920,7 +920,7 @@ mod tests {
                     std::thread::yield_now();
                     let c = inner.contacts.get(&id).unwrap();
                     assert_eq!(c.app_version.as_deref(), Some("1"), "round {round}");
-                    inner.contacts.forget(&id, || {}).unwrap();
+                    inner.contacts.forget(&id, || Ok(())).unwrap();
                 }
             });
             while !pairs.is_finished() {

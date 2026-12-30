@@ -478,11 +478,16 @@ impl Inner {
         }
     }
 
-    /// Forgets `id`'s pairing in PeerDrop's records too.
-    pub(crate) fn unpair(&self, id: &ContactId) {
-        if let Err(e) = self.app_state.unpair(&id.0) {
+    /// Forgets `id`'s pairing in PeerDrop's records too. If that fails, the
+    /// device may still be let in, so its contact must stay.
+    pub(crate) fn unpair(&self, id: &ContactId) -> Result<()> {
+        self.app_state.unpair(&id.0).map(|_| ()).map_err(|e| {
             log::warn!("couldn't forget a pairing: {e}");
-        }
+            CoreError::storage(
+                "this device couldn't be unpaired, so it is still in your contacts; \
+                 check that there is free disk space, then try again",
+            )
+        })
     }
 }
 
