@@ -22,8 +22,8 @@ unwrap_used = "deny"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # specta is pinned exactly while tauri-specta is in release candidates.
-specta = { version = "=2.0.0-rc.28", features = ["derive"] }
-specta-typescript = "0.0.15"
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "0.0.16"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 

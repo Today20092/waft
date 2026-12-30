@@ -23,5 +23,8 @@ playwright-report/
 # Per-checkout cargo hash (.githooks/post-checkout)
 .cargo/worktree.toml
 
+# A holder's own Docker settings (docs/headless-holder.md)
+crates/waft-holder/compose.override.yaml
+
 # Python bytecode (interop/python)
 __pycache__/

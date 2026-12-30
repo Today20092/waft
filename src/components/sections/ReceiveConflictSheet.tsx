@@ -31,6 +31,7 @@ export function ReceiveConflictSheet({
 
 	return (
 		<Drawer
+			question
 			open={names.length > 0}
 			onOpenChange={(open) => {
 				if (!open && names.length) resolveConflicts(false)

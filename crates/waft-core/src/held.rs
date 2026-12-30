@@ -86,6 +86,7 @@ impl HeldOutcome {
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
 const COPY_NOTICES: &str = "held_copy_notices";
+const LAST_DELIVERY: &str = "held_last_delivery";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The outer deadline shared by all copies, even on different holders.
@@ -148,6 +149,16 @@ pub struct Holding {
     pub folder_missing: bool,
 }
 
+/// What [`crate::Core::prune_held`] deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pruned {
+    pub sends: usize,
+    pub bytes: u64,
+    /// Data folders on disk that belonged to no held send.
+    pub leftovers: usize,
+}
+
 /// A held send and its sealed header, which the recipient needs to open it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
@@ -207,6 +218,8 @@ pub(crate) enum Which<'a> {
     MyDevices,
     /// Everything past its expiry at this time, in ms.
     ExpiredBy(u64),
+    /// Everything, also what is still arriving.
+    All,
 }
 
 /// Metadata reserved along with the ciphertext. None of it may lag behind
@@ -234,6 +247,8 @@ pub(crate) struct HeldStore {
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
     copy_notices: Mutex<Vec<CopyNotice>>,
+    /// When this holder last delivered a held send, in ms.
+    last_delivery: Mutex<Option<u64>>,
     /// Holder side: sends their sender cancelled, by root and device, so an
     /// offer still waiting for its answer is taken back without saying "done".
     /// The holding loop drops those no running offer will take.
@@ -253,6 +268,7 @@ impl HeldStore {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
         let copy_notices = load_json(storage.as_ref(), COPY_NOTICES);
+        let last_delivery = load_json(storage.as_ref(), LAST_DELIVERY);
         Self {
             storage,
             events,
@@ -262,6 +278,7 @@ impl HeldStore {
             items: Mutex::new(items),
             notices: Mutex::new(notices),
             copy_notices: Mutex::new(copy_notices),
+            last_delivery: Mutex::new(last_delivery),
             cancelled: Mutex::default(),
             moving: Default::default(),
         }
@@ -724,12 +741,15 @@ impl HeldStore {
         notice: Option<HeldOutcome>,
         receipt: Option<&Receipt>,
     ) -> Result<Vec<HeldSend>> {
-        let sends = match which {
+        let removed = match which {
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
             Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
             Which::MyDevices => self.remove(|h| h.group == HeldFor::MyDevices),
-            Which::ExpiredBy(now) => self.remove(|h| {
-                let expired = h.expires_at_ms <= now;
+            Which::ExpiredBy(_) | Which::All => self.remove(|h| {
+                let expired = match which {
+                    Which::ExpiredBy(now) => h.expires_at_ms <= now,
+                    _ => true,
+                };
                 if expired {
                     // Mark before removal wakes an open offer. Expiry
                     // withdraws the question without claiming delivery.
@@ -738,18 +758,23 @@ impl HeldStore {
                 expired
             }),
         }?;
-        if sends.is_empty() {
-            return Ok(sends);
+        if removed.is_empty() {
+            return Ok(Vec::new());
         }
+        // The sender of one still arriving sees its hand-off fail. A notice
+        // would wait for it, and then end the copy it hands over next.
+        let arrived: Vec<_> = (removed.iter().filter(|r| r.ready()))
+            .map(|r| r.send.clone())
+            .collect();
         if let Some(outcome) = notice {
             let except = match which {
                 Which::Device(d) => vec![d],
                 _ => Vec::new(),
             };
-            self.tell(&sends, outcome, &except, receipt);
+            self.tell(&arrived, outcome, &except, receipt);
         }
         self.wake.notify_one();
-        Ok(sends)
+        Ok(removed.into_iter().map(|r| r.send).collect())
     }
 
     /// Drops what expired by `now`; its senders hear "Expired: not delivered".
@@ -759,6 +784,39 @@ impl HeldStore {
             .await
         {
             tracing::warn!("held sweep: {e}");
+        }
+    }
+
+    /// Deletes what expired, or everything with `all`, and the data folders
+    /// that belong to no held send. Safe beside running holds and deliveries.
+    pub(crate) async fn prune(&self, all: bool) -> Result<Pruned> {
+        // Its records are all that is known of the sends on that drive.
+        if all && self.blobs.held_missing() {
+            return Err(CoreError::invalid("the held sends folder is missing"));
+        }
+        let (which, outcome) = match all {
+            true => (Which::All, HeldOutcome::Removed),
+            false => (Which::ExpiredBy(now_ms()), HeldOutcome::Expired),
+        };
+        let gone = self.end(which, Some(outcome)).await?;
+        Ok(Pruned {
+            sends: gone.len(),
+            bytes: gone.iter().map(|h| h.size).sum(),
+            leftovers: self.sweep_files(),
+        })
+    }
+
+    /// When this holder last delivered a held send, in ms.
+    pub(crate) fn last_delivery(&self) -> Option<u64> {
+        *lock(&self.last_delivery)
+    }
+
+    pub(crate) fn delivered_now(&self) {
+        // Locked while it saves: sends to several devices end at once.
+        let mut last = lock(&self.last_delivery);
+        *last = Some(now_ms());
+        if let Err(e) = save_json(self.storage.as_ref(), LAST_DELIVERY, &*last) {
+            tracing::warn!("the last delivery's time wasn't saved: {e}");
         }
     }
 
@@ -787,21 +845,17 @@ impl HeldStore {
         }
     }
 
-    fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Vec<HeldSend>> {
+    fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Vec<Record>> {
         let mut items = lock(&self.items);
         let (removed, kept): (Vec<_>, Vec<_>) = items.iter().cloned().partition(|r| gone(&r.send));
         if !removed.is_empty() {
             self.commit(&mut items, kept)?;
         }
         drop(items);
-        let mut sends = Vec::with_capacity(removed.len());
-        for r in removed {
-            if let Some(files) = r.files {
-                self.delete_files(&files);
-            }
-            sends.push(r.send);
+        for files in removed.iter().filter_map(|r| r.files.as_ref()) {
+            self.delete_files(files);
         }
-        Ok(sends)
+        Ok(removed)
     }
 
     fn commit(&self, items: &mut Vec<Record>, next: Vec<Record>) -> Result<()> {
@@ -826,8 +880,8 @@ impl HeldStore {
         // A missing folder's sends are all incomplete; they are dropped by a move.
         if !self.blobs.held_missing() {
             let mut broken = std::collections::HashSet::new();
+            self.sweep_files();
             let records = lock(&self.items).clone();
-            self.sweep_files(&records);
             for record in records {
                 let held = record.send;
                 let whole = record.files.as_ref().is_some_and(|f| self.whole(f));
@@ -1179,6 +1233,112 @@ mod tests {
                 .unwrap();
             s.blobs.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn prune_spares_what_is_live_unless_told_to_delete_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, whole) = holding_data(dir.path()).await;
+        // A second send is still arriving, and an old one left its folder behind.
+        let files = Files::new();
+        let arriving = s.directory(&files).unwrap();
+        let hand_off = HandOff {
+            expires_at_ms: None,
+            files: files.clone(),
+            standby: false,
+            relay: None,
+            push: None,
+            contact: None,
+        };
+        s.admit_record(
+            "b".into(),
+            "phone".into(),
+            "laptop".into(),
+            4,
+            HeldFor::MyDevices,
+            7,
+            10 * GB,
+            None,
+            Vec::new(),
+            Some(hand_off),
+        )
+        .unwrap();
+        let orphan = s.directory(&Files::new()).unwrap();
+        for dir in [&arriving, &orphan] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("0"), b"part").unwrap();
+        }
+
+        let leftovers = Pruned {
+            leftovers: 1,
+            ..Pruned::default()
+        };
+        assert_eq!(s.prune(false).await.unwrap(), leftovers);
+        assert!(whole.exists() && arriving.exists() && !orphan.exists());
+        assert_eq!(s.used(), 10);
+
+        let held = s.list().remove(0);
+        s.set_deadline(&held, now_ms());
+        let expired = s.prune(false).await.unwrap();
+        assert_eq!((expired.sends, expired.bytes, expired.leftovers), (1, 6, 0));
+        assert!(!whole.exists() && arriving.exists());
+
+        admit(&s, "c", "laptop", 5).unwrap();
+        let all = s.prune(true).await.unwrap();
+        assert_eq!((all.sends, all.bytes, all.leftovers), (2, 9, 0));
+        assert!(!arriving.exists());
+        // The send that was arriving can't come back.
+        assert!(s.publish(&files, vec![4]).is_err());
+        // Its sender hears nothing: a late notice would end its next hand-off.
+        let told: Vec<_> = (s.notices().into_iter())
+            .map(|n| (n.root, n.outcome))
+            .collect();
+        let ended = [("a", HeldOutcome::Expired), ("c", HeldOutcome::Removed)];
+        assert_eq!(told, ended.map(|(root, end)| (root.to_owned(), end)));
+        s.blobs.shutdown().await;
+    }
+
+    /// Notes a save that starts while another runs: both would write the same
+    /// temporary file.
+    #[derive(Default)]
+    struct OneSaveAtATime {
+        busy: Mutex<()>,
+        clashed: std::sync::atomic::AtomicBool,
+    }
+
+    impl Storage for OneSaveAtATime {
+        fn load(&self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn save(&self, _: &str, _: &str) -> Result<()> {
+            let free = self.busy.try_lock();
+            if free.is_err() {
+                (self.clashed).store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn deliveries_that_end_at_once_save_their_time_in_turn() {
+        let storage = Arc::new(OneSaveAtATime::default());
+        let events = crate::event::EventBus::new();
+        let platform = Arc::new(PlainPlatform::default());
+        let s = HeldStore::load(storage.clone(), events, platform, Blobs::memory());
+        assert_eq!(s.last_delivery(), None);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    s.delivered_now();
+                });
+            }
+        });
+        assert!(s.last_delivery().is_some());
+        assert!(!storage.clashed.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

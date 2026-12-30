@@ -3,7 +3,6 @@
 // Synchronous commands run on the UI thread, where AppKit and Windows UI settings live.
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 #[tauri::command]
-#[specta::specta]
 pub fn device_accent() -> Option<[u8; 3]> {
     #[cfg(windows)]
     {
@@ -34,7 +33,6 @@ pub fn device_accent() -> Option<[u8; 3]> {
 
 #[cfg(target_os = "android")]
 #[tauri::command]
-#[specta::specta]
 pub async fn device_accent() -> Option<[u8; 3]> {
     #[derive(serde::Deserialize)]
     struct Accent {
@@ -48,7 +46,6 @@ pub async fn device_accent() -> Option<[u8; 3]> {
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
-#[specta::specta]
 pub async fn device_accent() -> Option<[u8; 3]> {
     let bus = zbus::Connection::session().await.ok()?;
     let reply = bus

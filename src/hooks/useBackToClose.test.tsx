@@ -1,7 +1,10 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Drawer, DrawerPopup, DrawerTitle } from '@/components/ui/drawer'
+
+// A sheet left open by one test would wait behind the next test's.
+afterEach(cleanup)
 
 function Sheet({ busy = false }: { busy?: boolean }) {
 	const [open, setOpen] = useState(true)

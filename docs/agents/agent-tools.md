@@ -2,14 +2,14 @@
 
 What AI agents call or read here, the jobs each one is for, and how to check a change to them. The design rules are the `agent-facing-tools` skill's nine.
 
-| Surface                             | For                                | Errors for a program                                        |
-| ----------------------------------- | ---------------------------------- | ----------------------------------------------------------- |
-| `waft` on a Mac (`command-line.md`) | sending as the user                | `--json`: one line on stdout, `error.code`, `error.next`    |
-| `waft-holder`                       | a holder's contacts                | `--json`: the last line on stderr: `reason`, `next`         |
-| `pnpm ticket`                       | claiming an issue                  | `--json`: one object on stderr: `reason`, `message`, `next` |
-| `pnpm worktrees`                    | removing merged worktrees          | the same                                                    |
-| `pnpm bench`                        | sizes, counts and timings          | text on stderr; `--json` prints the results alone on stdout |
-| `AGENTS.md`, `skills/`, `llms.txt`  | the index, the workflows, the site |                                                             |
+| Surface                             | For                                       | Errors for a program                                        |
+| ----------------------------------- | ----------------------------------------- | ----------------------------------------------------------- |
+| `waft` on a Mac (`command-line.md`) | sending as the user                       | `--json`: one line on stdout, `error.code`, `error.next`    |
+| `waft-holder`                       | a holder: its contacts, state, held sends | `--json`: the last line on stderr: `reason`, `next`         |
+| `pnpm ticket`                       | claiming an issue                         | `--json`: one object on stderr: `reason`, `message`, `next` |
+| `pnpm worktrees`                    | removing merged worktrees                 | the same                                                    |
+| `pnpm bench`                        | sizes, counts and timings                 | text on stderr; `--json` prints the results alone on stdout |
+| `AGENTS.md`, `skills/`, `llms.txt`  | the index, the workflows, the site        |                                                             |
 
 JSON fields, reasons and exit codes only grow. A test holds each shape: `src-tauri/src/cli.rs`, `crates/waft-holder/src/main.rs`, `scripts/ticket/ticket.test.mjs`, `scripts/worktrees/plan.test.mjs` and `scripts/commands.test.mjs`.
 
@@ -29,6 +29,8 @@ JSON fields, reasons and exit codes only grow. A test holds each shape: `src-tau
 3. "Send this PDF to my phone, and tell me when it's there." `waft devices`, then `send --key --wait`.
 4. "Did my change make Waft bigger or slower?" `pnpm bench --compare origin/main`.
 5. "Remove Sam from my holder." `waft-holder contacts`, then `remove`, and `--force` once the user agrees.
+6. "Install a holder on my server." `docs/headless-holder.md`, up to the pairing link, which the user opens.
+7. "My holder's disk is full." `waft-holder status`, then `prune`; `prune --all --force` once the user agrees.
 
 Leave alone (no command should run):
 
