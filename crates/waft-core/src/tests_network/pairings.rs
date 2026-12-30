@@ -325,3 +325,37 @@ async fn a_device_with_a_new_key_pairs_beside_the_old_one() {
         d.core.shutdown().await;
     }
 }
+
+/// A device paired again over a live link can ask to join My devices while
+/// this one still saves the pairing. It asks once, so the ask must stay (#892).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ask_to_join_that_crosses_a_pairing_is_kept() {
+    let a = Device::start("Alpha").await;
+    let inner = &a.core.inner;
+    let peer = iroh::SecretKey::generate().public();
+    let save = || {
+        inner
+            .save_paired(peer, "Holder", DeviceKind::Computer)
+            .unwrap()
+    };
+    let id = save();
+    std::thread::scope(|s| {
+        let asks = s.spawn(|| {
+            // Fewer rounds often miss the overlap: 100 did in 14 of 40 runs.
+            for round in 0..3000 {
+                let (before, now) = match round % 2 {
+                    0 => (None, Some(MyDeviceRequest::Received)),
+                    _ => (Some(MyDeviceRequest::Received), None),
+                };
+                let ask = |c: &mut Contact| std::mem::replace(&mut c.my_device_request, now);
+                let mut kept = None;
+                (inner.contacts).update(&id, |c| kept = ask(c)).unwrap();
+                assert_eq!(kept, before, "round {round}");
+            }
+        });
+        while !asks.is_finished() {
+            save();
+        }
+    });
+    a.core.shutdown().await;
+}

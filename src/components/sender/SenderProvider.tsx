@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { paths } from '@/components/layouts/AppNav'
 import { DropOverlay } from '@/components/sections/DropOverlay'
+import { goBack } from '@/hooks/useBackToClose'
 import { useFileDrop } from '@/hooks/useFileDrop'
 import { type UseSenderReturn, useSender } from '@/hooks/useSender'
 
@@ -28,7 +29,7 @@ export function SenderProvider({ children }: { children: React.ReactNode }) {
 		const behind = navigation?.currentEntry?.index ?? 0
 		if (!behind) return home()
 		window.addEventListener('popstate', home, { once: true })
-		history.go(-behind)
+		goBack(behind)
 	})
 	const dragging = useFileDrop((items) =>
 		sender.receive({ items, to: null, unreadable: 0 })
