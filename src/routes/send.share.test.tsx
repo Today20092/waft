@@ -12,7 +12,7 @@ import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
-import type { ExternalItems, SendItem } from '@/core/types'
+import type { CoreEvent, ExternalItems, SendItem } from '@/core/types'
 import { withActivity } from '@/lib/activity-fixture'
 import { SendPage } from './send'
 
@@ -85,8 +85,13 @@ async function phone({
 	})),
 } = {}) {
 	let listener: (items: ExternalItems) => void = () => {}
+	const events = new Set<(event: CoreEvent) => void>()
+	const cancelTransfer = vi.fn(async (_id: string) => null)
 	const client = {
-		onEvent: () => () => {},
+		onEvent: (l: (event: CoreEvent) => void) => {
+			events.add(l)
+			return () => events.delete(l)
+		},
 		onExternalItems: (l: typeof listener) => {
 			listener = l
 			return () => {}
@@ -100,7 +105,7 @@ async function phone({
 		firewallBlocksWaft: async () => 'no' as const,
 		pickFiles: async () => [file('picked.pdf')],
 		createInviteLink: () => new Promise(() => {}),
-		cancelTransfer: async () => null,
+		cancelTransfer,
 		send,
 	} as unknown as WaftClient
 	render(
@@ -117,6 +122,15 @@ async function phone({
 	await settle()
 	return {
 		send,
+		cancelTransfer,
+		/** The core says who the contacts are now. */
+		setContacts: async (next: typeof contacts) => {
+			const event = { kind: 'contacts', data: next } as unknown as CoreEvent
+			act(() => {
+				for (const l of events) l(event)
+			})
+			await settle()
+		},
 		share: async (items: ExternalItems) => {
 			act(() => listener(items))
 			await settle()
@@ -237,4 +251,55 @@ it('offers a link or adding someone when there is nobody, and keeps the files', 
 		[{ kind: 'link' }]
 	)
 	expect(screen.getByText('beach.jpg')).toBeTruthy()
+})
+
+it('keeps someone picked when another of their devices comes online', async () => {
+	const sara = (phone: boolean) => [
+		{ ...contact('phone', 'Sara'), person: 'sara', online: phone },
+		{ ...contact('laptop', 'Sara'), person: 'sara', online: !phone },
+	]
+	const { send, setContacts } = await phone({
+		waiting: [shared('beach.jpg')],
+		contacts: sara(true),
+	})
+	// The last: one under the id from before may still be fading out.
+	const face = () =>
+		screen.getAllByRole('button', { name: /2 devices/ }).at(-1) as HTMLElement
+	await tap(/Sara/)
+	await setContacts(sara(false))
+	expect(face().ariaPressed).toBe('true')
+	fireEvent.click(face())
+	await settle()
+	expect(face().ariaPressed).toBe('false')
+	expect(screen.queryByRole('button', { name: 'Send to Sara' })).toBeNull()
+	fireEvent.click(face())
+	await settle()
+	await tap('Send to Sara')
+	expect(send).toHaveBeenCalledExactlyOnceWith(
+		[file('beach.jpg')],
+		[{ kind: 'contact', id: 'laptop' }]
+	)
+})
+
+it('does not cancel a share to a favourite along with the send before it', async () => {
+	let n = 0
+	const { share, cancelTransfer } = await phone({
+		waiting: [shared('direct.jpg', 'sara')],
+		send: vi.fn(async () => ({ transfer: `t${++n}`, queued: [] })),
+	})
+	await tap('Cancel')
+	await share(shared('beach.jpg', 'omar'))
+	expect(cancelTransfer.mock.calls).toEqual([['t1']])
+})
+
+it('leaves the Add sheet closed after a share to a favourite took its place', async () => {
+	const { share } = await phone({
+		waiting: [shared('beach.jpg')],
+		send: vi.fn(async () => ({ transfer: null, queued: [] })),
+	})
+	await tap('Add')
+	expect(screen.getByRole('dialog')).toBeTruthy()
+	await share(shared('direct.jpg', 'sara'))
+	expect(screen.getByText('beach.jpg')).toBeTruthy()
+	expect(screen.queryByRole('dialog')).toBeNull()
 })

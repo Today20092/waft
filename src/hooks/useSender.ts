@@ -115,6 +115,8 @@ export function useSender(onExternal?: (shared: boolean) => void) {
 		stops.current++
 		const done = sent.current
 		sent.current = false
+		// Cancel was for the send before.
+		setStopping(false)
 		setAttempts(null)
 		setLink(null)
 		setCode(null)

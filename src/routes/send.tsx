@@ -245,6 +245,8 @@ export function SendPage() {
 	const [picked, setPicked] = useState<string[]>(() =>
 		sendTo && items.length ? rowIds([sendTo].flat()) : []
 	)
+	// A person's row takes the id of whichever of their devices is online now.
+	const pickedRows = rowIds(picked)
 	const [linkOpen, setLinkOpen] = useState(false)
 	const [textOpen, setTextOpen] = useState(false)
 	const [adding, setAdding] = useState(false)
@@ -292,6 +294,7 @@ export function SendPage() {
 		linkNext.current = false
 		setPicked(request ? [request] : [])
 		setUndo(null)
+		setAdding(false)
 	}, [sender.turn])
 
 	// Face-first: picking files after a face sends after a short Undo window.
@@ -321,9 +324,10 @@ export function SendPage() {
 		// Offline devices can be picked too: their send waits in the Outbox.
 		if (!d) return
 		if (!items.length) return setFaceFirst(d.id)
-		setPicked((p) =>
-			p.includes(d.id) ? p.filter((x) => x !== d.id) : [...p, d.id]
-		)
+		setPicked((p) => {
+			const now = rowIds(p)
+			return now.includes(d.id) ? now.filter((x) => x !== d.id) : [...now, d.id]
+		})
 	}
 
 	const finish = () => {
@@ -1091,7 +1095,7 @@ export function SendPage() {
 	const hasFiles = items.length > 0
 	// Picked files ask one question: who gets them (#910). A countdown has its answer.
 	const asking = hasFiles && !undo && !request
-	const names = [...new Set(picked.map(byId))].flatMap((d) => d?.name ?? [])
+	const names = pickedRows.flatMap((id) => byId(id)?.name ?? [])
 	const [first, second] = names
 	const total = items.reduce((sum, item) => sum + item.size, 0)
 	const rows = items.map((item) => toItem(item, t))
@@ -1138,7 +1142,7 @@ export function SendPage() {
 								size="lg"
 								disabled={!first}
 								data-tap
-								onClick={() => send(picked)}
+								onClick={() => send(pickedRows)}
 							>
 								<TextMorph as="span" className="min-w-0 truncate">
 									{sendLabel}
@@ -1192,7 +1196,7 @@ export function SendPage() {
 						large
 						label={request && t('sendScreen.sendTo')}
 						contacts={targets.map((d) => d.face)}
-						selected={picked}
+						selected={pickedRows}
 						add={request ? undefined : t('sendScreen.add')}
 						onSelect={(i) => onFace(targets[i])}
 						onAdd={() => setAdding(true)}
@@ -1203,14 +1207,14 @@ export function SendPage() {
 							<FaceRow
 								label={t('contacts.myDevices')}
 								contacts={mine.map((d) => d.face)}
-								selected={picked}
+								selected={pickedRows}
 								onSelect={(i) => onFace(mine[i])}
 							/>
 						)}
 						<FaceRow
 							label={t(request ? 'sendScreen.sendTo' : 'contacts.title')}
 							contacts={people.map((d) => d.face)}
-							selected={picked}
+							selected={pickedRows}
 							add={request ? undefined : t('sendScreen.add')}
 							onSelect={(i) => onFace(people[i])}
 							onAdd={() => navigate('/contacts')}
