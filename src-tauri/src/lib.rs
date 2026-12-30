@@ -688,6 +688,17 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+/// Names an event in the log. What is inside it stays out: file names, and
+/// links that carry a token.
+fn log_event(event: &waft_core::CoreEvent) {
+    // Formatted inside the macro, so a release build skips the work.
+    log::debug!(
+        target: "waft_lib::events",
+        "{}",
+        format!("{event:?}").split('(').next().unwrap_or_default()
+    );
+}
+
 /// Brings the window back from the tray or the taskbar. On Android a
 /// notification tap already opens the activity.
 fn show_main(app: &AppHandle) {
@@ -925,7 +936,7 @@ pub fn run() {
                 loop {
                     match events.recv().await {
                         Ok(event) => {
-                            log::debug!(target: "waft_lib::events", "{event:?}");
+                            log_event(&event);
                             let _ = CoreUpdate(event).emit(&handle);
                         }
                         // Skipped events may have changed state the UI shows: send it whole.
@@ -1061,4 +1072,44 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Keep;
+
+    impl log::Log for Keep {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            if record.target() == "waft_lib::events" {
+                LOGGED.lock().unwrap().push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn an_event_is_logged_without_its_links_and_files() {
+        log::set_logger(&Keep).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        let event = serde_json::from_value(serde_json::json!({
+            "kind": "transfers",
+            "data": [{
+                "id": "1", "direction": "send", "items": [], "recipients": [],
+                "done": 0, "total": 0, "states": {}, "progress": {}, "routes": {},
+                "link": "https://example.com/#a-secret-token",
+                "cancelling": false, "results": {},
+            }],
+        }))
+        .unwrap();
+        assert!(format!("{event:?}").contains("a-secret-token"));
+        super::log_event(&event);
+        assert_eq!(*LOGGED.lock().unwrap(), ["Transfers"]);
+    }
 }
