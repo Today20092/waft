@@ -53,7 +53,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 socket2 = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # Magic Wormhole codes (ADR 0009), by the adapter crate of PeerDrop.
-peerdrop-wormhole = "0.1.0"
+peerdrop-wormhole = "0.1.1"
 
 # Free disk space before a receive (both already in the tree through iroh).
 [target.'cfg(unix)'.dependencies]

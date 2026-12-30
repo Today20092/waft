@@ -3,8 +3,7 @@
 //! `peerdrop-wormhole` (ADR 0026); this gives it the store's files, puts what
 //! arrives in the store, and turns its reports into Transfer's.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use iroh_blobs::Hash;
@@ -63,12 +62,7 @@ impl Inner {
     }
 
     /// Reports a transfer's events, until the last [`Events`] is dropped.
-    /// `staged` hears how much of a folder is unpacked.
-    fn wormhole_events(
-        &self,
-        report: &Reporter,
-        staged: impl Fn(u64) + Send + Sync + 'static,
-    ) -> Events {
+    fn wormhole_events(&self, report: &Reporter) -> Events {
         let (report, ours) = (report.clone(), net::own_ips(&self.node.endpoint));
         Events::new(move |event| match event {
             Event::Offered => report.report(Step::Connecting),
@@ -78,7 +72,6 @@ impl Inner {
                 _ => Route::Relay,
             })),
             Event::Progress { done, total } => {
-                staged(done);
                 let total = total.unwrap_or(done);
                 report.report(Step::Progress { done, total });
             }
@@ -116,7 +109,7 @@ impl Inner {
             let pending = allocated.await.map_err(send_error)?;
             report.report(Step::WormholeCode(pending.code.expose().to_owned()));
             report.report(Step::Waiting);
-            Ended::Ok(pending.send(self.wormhole_events(report, |_| {})).await)
+            Ended::Ok(pending.send(self.wormhole_events(report)).await)
         };
         let sent = telling(&canceller, cancel, sending).await?;
         if sent.arrived() {
@@ -164,9 +157,8 @@ impl Inner {
         let (name, total, staging) = match &incoming.listing {
             Listing::File { name, size } => (name_here(name), *size, None),
             Listing::Folder { name, bytes, .. } => {
-                let root = (self.staging_dir())
-                    .ok_or_else(|| CoreError::storage("there is nowhere to unpack a folder"))?;
-                let staging = Staging::new(root, *bytes, MAX_FILES);
+                // Unpacked in the store, which shows nobody anything.
+                let staging = Staging::in_destination(*bytes, MAX_FILES);
                 (name_here(name), *bytes, Some(staging))
             }
             _ => {
@@ -175,12 +167,7 @@ impl Inner {
                 ));
             }
         };
-        // A folder is unpacked beside the store before it goes in.
-        let needed = match &staging {
-            Some(_) => total.saturating_mul(2),
-            None => total,
-        };
-        let room = self.check_room(&sink, needed, total, false)?;
+        let room = self.check_room(&sink, total, total, false)?;
         let folders = HashSet::from_iter(staging.is_some().then(|| name.clone()));
         let items = vec![ItemSummary {
             name,
@@ -198,7 +185,7 @@ impl Inner {
                 };
                 let cancel = &cancel;
                 let leg = |report: Reporter| async move {
-                    let arriving = ToStore::new(&inner.node.blobs, room, needed);
+                    let arriving = ToStore::new(&inner.node.blobs, room, total);
                     let accepting =
                         inner.accept_wormhole(incoming, staging, &arriving, &canceller, &report);
                     telling(&canceller, cancel, accepting).await?;
@@ -228,13 +215,8 @@ impl Inner {
         canceller: &Canceller,
         report: &Reporter,
     ) -> Ended<()> {
-        let (unpacking, folder) = (arriving.clone(), staging.is_some());
         let mut accepted = Accepted::new(Box::new(arriving.clone()), canceller.token());
-        accepted.events = self.wormhole_events(report, move |done| {
-            if folder {
-                unpacking.landed(|a| a.staged = done);
-            }
-        });
+        accepted.events = self.wormhole_events(report);
         let received = incoming.accept(accepted, staging).await;
         if received.arrived() {
             return Ok(());
@@ -245,25 +227,6 @@ impl Inner {
             Some(error) => End::Failed(core_error(error)),
             None => End::Failed(CoreError::storage(UNWRITTEN)),
         })
-    }
-
-    /// Where a folder sent by code is unpacked before its files are stored.
-    fn staging_dir(&self) -> Option<PathBuf> {
-        (self.platform.data_dir()).map(|dir| dir.join("wormhole-staging"))
-    }
-
-    /// Deletes what a crash left half unpacked. Called before any receive, so
-    /// it lists none that is under way.
-    pub(crate) fn sweep_staging(&self) {
-        let left = (self.staging_dir()).and_then(|dir| std::fs::read_dir(dir).ok());
-        let left: Vec<_> = left.into_iter().flatten().flatten().collect();
-        if !left.is_empty() {
-            tokio::task::spawn_blocking(move || {
-                for folder in left {
-                    let _ = std::fs::remove_dir_all(folder.path());
-                }
-            });
-        }
     }
 }
 
@@ -336,53 +299,55 @@ struct ToStore {
 
 struct Arriving {
     room: Room,
-    /// The bytes that will be written before the save, and those that were.
-    needed: u64,
-    staged: u64,
-    stored: u64,
-    files: Vec<(String, Hash)>,
+    /// The bytes still to be written.
+    left: u64,
+    /// By the ids of their items.
+    files: HashMap<String, Hash>,
+    /// The id and name of each file, from `prepare`: a folder's come last.
+    names: Vec<(String, String)>,
     /// Each file's from the moment it is stored: another receive that saves
     /// the same bytes would delete them otherwise.
     lease: Lease,
 }
 
 impl ToStore {
-    fn new(blobs: &Blobs, room: Room, needed: u64) -> Self {
+    fn new(blobs: &Blobs, room: Room, total: u64) -> Self {
         Self {
             store: blobs.inbox().clone(),
             arriving: Arc::new(Mutex::new(Arriving {
                 room,
-                needed,
-                staged: 0,
-                stored: 0,
-                files: Vec::new(),
+                left: total,
+                files: HashMap::new(),
+                names: Vec::new(),
                 lease: blobs.receive_lease(),
             })),
         }
     }
 
-    /// Notes bytes written: they need no room any more.
-    fn landed(&self, note: impl FnOnce(&mut Arriving)) {
+    /// Notes `bytes` written: they need no room any more.
+    fn landed(&self, bytes: u64) {
         let mut arriving = lock(&self.arriving);
-        note(&mut arriving);
-        let left = (arriving.needed)
-            .saturating_sub(arriving.staged)
-            .saturating_sub(arriving.stored);
+        let left = arriving.left.saturating_sub(bytes);
+        arriving.left = left;
         arriving.room.left(left);
     }
 
     /// The files that arrived, for the save.
     fn take(&self, blobs: &Blobs) -> (Collection, Lease) {
         let mut arriving = lock(&self.arriving);
-        let files = std::mem::take(&mut arriving.files);
+        let names = std::mem::take(&mut arriving.names).into_iter();
+        let files = names.filter_map(|(id, name)| Some((name, *arriving.files.get(&id)?)));
+        let files = files.collect();
         let lease = std::mem::replace(&mut arriving.lease, blobs.receive_lease());
-        (files.into_iter().collect(), lease)
+        (files, lease)
     }
 }
 
 impl Destination for ToStore {
     /// The room is held already ([`Inner::check_room`]).
-    fn prepare(&self, _: &[Item]) -> BoxFuture<std::result::Result<(), DeclineReason>> {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<std::result::Result<(), DeclineReason>> {
+        let name = |item: &Item| name_here(item.path.as_deref().unwrap_or_default());
+        lock(&self.arriving).names = items.iter().map(|i| (i.id.clone(), name(i))).collect();
         Box::pin(async { Ok(()) })
     }
 
@@ -395,15 +360,14 @@ impl Destination for ToStore {
         item: &Item,
         _: u64,
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
-        let name = name_here(item.path.as_deref().unwrap_or_default());
-        let to = self.clone();
+        let (id, to) = (item.id.clone(), self.clone());
         Box::pin(async move {
             let (chunks, rx) = mpsc::channel(8);
             let store = to.store.clone();
             let adding = tokio::spawn(async move { add_chunks(&store, rx).await });
             Ok(Box::new(Writer {
                 to,
-                name,
+                id,
                 chunks,
                 adding,
             }) as Box<dyn ItemWriter>)
@@ -428,7 +392,7 @@ impl Destination for ToStore {
 /// One file on its way into the store.
 struct Writer {
     to: ToStore,
-    name: String,
+    id: String,
     chunks: mpsc::Sender<std::io::Result<bytes::Bytes>>,
     adding: JoinHandle<Result<TempTag>>,
 }
@@ -439,7 +403,7 @@ impl ItemWriter for Writer {
         Box::pin(async move {
             // Closed: the store couldn't write.
             (chunks.send(Ok(bytes)).await).map_err(|_| FailReason::NotSaved)?;
-            to.landed(|a| a.stored += len);
+            to.landed(len);
             Ok(())
         })
     }
@@ -447,7 +411,7 @@ impl ItemWriter for Writer {
     fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
         let Self {
             to,
-            name,
+            id,
             chunks,
             adding,
         } = *self;
@@ -457,7 +421,7 @@ impl ItemWriter for Writer {
                 Ok(Ok(tag)) => {
                     let mut arriving = lock(&to.arriving);
                     let hash = arriving.lease.add(tag);
-                    arriving.files.push((name, hash));
+                    arriving.files.insert(id, hash);
                     ItemResult::new("", Status::Received)
                 }
                 _ => ItemResult::failed("", FailReason::NotSaved),
@@ -502,10 +466,7 @@ mod tests {
         let room = inner.check_room(&ReceiveSink::DownloadDir, 1, 1, false);
         let to = ToStore::new(blobs, room.unwrap(), 1);
         let bytes = vec![7; 100_000];
-        let item = Item {
-            path: Some("d/a.bin".into()),
-            ..Item::default()
-        };
+        let mut item = Item::default();
         let mut writer = to.open(&item, 0).await.unwrap();
         writer.write(bytes.clone().into()).await.unwrap();
         assert!(writer.commit(Intent::default()).await.arrived());
@@ -522,6 +483,9 @@ mod tests {
         // Waits for the delete, if nothing else holds the bytes.
         retiring.finish().await;
 
+        // Its name comes last.
+        item.path = Some("d/a.bin".into());
+        to.prepare(&[item]).await.unwrap();
         let (files, _lease) = to.take(blobs);
         let (name, hash) = files.iter().next().unwrap();
         assert_eq!((name.as_str(), *hash), ("d/a.bin", same));

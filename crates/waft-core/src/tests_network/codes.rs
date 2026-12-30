@@ -72,12 +72,6 @@ async fn photos(device: &Device, size: usize) -> Vec<SendItem> {
         .unwrap()
 }
 
-/// What is left where folders are unpacked.
-fn staged(device: &Device) -> usize {
-    let dir = std::fs::read_dir(device.data_dir().join("wormhole-staging"));
-    dir.map_or(0, |dir| dir.count())
-}
-
 fn saved(device: &Device) -> usize {
     std::fs::read_dir(device.downloads_dir()).unwrap().count()
 }
@@ -123,7 +117,6 @@ async fn a_folder_goes_by_code_and_leaves_no_copy() {
     assert_eq!(a.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(b.downloaded("photos/a.txt"), b"first");
     assert_eq!(b.downloaded("photos/trip/b.bin"), vec![9; 300_000]);
-    assert_eq!(staged(&b), 0);
     assert_eq!(b.core.inner.held_room(), 0);
 }
 
@@ -141,8 +134,8 @@ async fn a_wrong_code_fails_on_both_sides() {
     assert_eq!(a.finished(&sent).await, TransferOutcome::Failed { error });
 }
 
-/// A folder needs room for two copies. Without it the offer is turned down,
-/// so the sender stops waiting.
+/// The offer is turned down, so the sender stops waiting. A folder needs its
+/// room once.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_there_is_no_room_for_is_turned_down() {
     let servers = Servers::start(Semaphore::MAX_PERMITS).await;
@@ -150,14 +143,21 @@ async fn an_offer_there_is_no_room_for_is_turned_down() {
     let b = device("B", &servers).await;
     let items = photos(&a, 8 * MIB).await;
     let (sent, code) = send_by_code(&mut a, items).await;
-    *b.core.inner.transfers.free.lock().unwrap() = Some(12 * MIB as u64);
+    let disk_has = |bytes| *b.core.inner.transfers.free.lock().unwrap() = Some(bytes);
+    disk_has(6 * MIB as u64);
     let refused = receive(&b, &code).await;
     assert!(
         matches!(refused, Err(CoreError::Storage { .. })),
         "{refused:?}"
     );
     declined(&mut a, &sent).await;
-    assert_eq!((staged(&b), saved(&b)), (0, 0));
+    assert_eq!(saved(&b), 0);
+
+    disk_has(12 * MIB as u64);
+    let items = photos(&a, 8 * MIB).await;
+    let (sent, code) = send_by_code(&mut a, items).await;
+    receive(&b, &code).await.unwrap();
+    assert_eq!(a.finished(&sent).await, TransferOutcome::Completed);
 }
 
 /// What a receive still waits for stays held against other receives until it
@@ -193,22 +193,11 @@ async fn a_folder_cancelled_half_way_leaves_nothing() {
     let (sent, code) = send_by_code(&mut a, items).await;
     let got = receive(&b, &code).await.unwrap();
     b.progress(&got).await;
-    assert_eq!(staged(&b), 1);
     b.core.cancel_transfer(&got).unwrap();
     assert_eq!(b.finished(&got).await, TransferOutcome::Cancelled);
     declined(&mut a, &sent).await;
-    assert_eq!((staged(&b), saved(&b)), (0, 0));
+    assert_eq!(saved(&b), 0);
     assert_eq!(b.core.inner.held_room(), 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_crash_s_leftovers_go_at_the_next_start() {
-    let b = Device::start("B").await;
-    let left = b.data_dir().join("wormhole-staging").join("left");
-    std::fs::create_dir_all(&left).unwrap();
-    std::fs::write(left.join("0"), b"half").unwrap();
-    let b = b.restart().await;
-    b.until(|_| !left.exists()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,7 +345,6 @@ mod interop {
         match receive(&b, &code).await {
             Ok(id) => {
                 let b = ended(b, id).await;
-                eprintln!("left in staging: {}", staged(&b));
                 for path in walk(b.downloads_dir()) {
                     let mut hasher = blake3::Hasher::new();
                     let file = std::fs::File::open(&path).unwrap();

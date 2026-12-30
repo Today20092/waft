@@ -249,7 +249,6 @@ impl Core {
         {
             // A crash leaves the part files it was writing; a day is past any live receive.
             let day = std::time::Duration::from_secs(24 * 60 * 60);
-            inner.sweep_staging();
             let dirs = inner.save_folders();
             tokio::task::spawn_blocking(move || {
                 dirs.iter().for_each(|dir| transfer::sweep_parts(dir, day))
