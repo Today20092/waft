@@ -9,6 +9,7 @@ export function FaceRow({
 	contacts,
 	selected = [],
 	add,
+	large,
 	onSelect,
 	onAdd,
 }: {
@@ -16,6 +17,8 @@ export function FaceRow({
 	contacts: Contact[]
 	selected?: string[]
 	add?: string
+	/** The faces are what the screen asks about: fewer in a row, and bigger. */
+	large?: boolean
 	onSelect?: (index: number) => void
 	onAdd?: () => void
 }) {
@@ -25,7 +28,8 @@ export function FaceRow({
 			<ul
 				className={cn(
 					'grid grid-cols-3 gap-2',
-					contacts.length + (add ? 1 : 0) >= 4 && '@min-[22rem]:grid-cols-4'
+					contacts.length + (add ? 1 : 0) >= 4 &&
+						(large ? '@min-[30rem]:grid-cols-4' : '@min-[22rem]:grid-cols-4')
 				)}
 			>
 				{/* Still when the row first shows: only a face that comes, goes or
@@ -52,6 +56,7 @@ export function FaceRow({
 									<span className="flex w-full min-w-0 flex-col items-center gap-1.5">
 										<ContactFace
 											contact={c}
+											size={large ? 80 : undefined}
 											selected={isSelected}
 											showLabel={false}
 										/>
@@ -73,7 +78,7 @@ export function FaceRow({
 					{add && (
 						<motion.li key="add" layout>
 							<button type="button" data-press onClick={onAdd} className={tile}>
-								<AddFace label={add} />
+								<AddFace label={add} size={large ? 80 : undefined} />
 							</button>
 						</motion.li>
 					)}

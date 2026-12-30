@@ -196,14 +196,12 @@ pub fn clean_exit() {
 /// The crash note from the last run, exactly as it would be sent; `None` if
 /// the last run didn't crash.
 #[tauri::command]
-#[specta::specta]
 pub fn pending_crash() -> Option<String> {
     std::fs::read_to_string(DIR.get()?.join(FILE)).ok()
 }
 
 /// Deletes the crash note, sent or not.
 #[tauri::command]
-#[specta::specta]
 pub fn dismiss_crash() {
     if let Some(dir) = DIR.get() {
         let _ = std::fs::remove_file(dir.join(FILE));

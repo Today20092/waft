@@ -52,7 +52,7 @@ pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use drop_folder::{AcceptedDropFolder, DropFolder, DropFolderStatus, PendingDropFile};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
-pub use held::{HeldFor, HeldSend, Holding};
+pub use held::{HeldFor, HeldSend, Holding, Pruned};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
@@ -167,6 +167,7 @@ pub(crate) struct Inner {
     kept: transfer::kept::KeptReceives,
     /// Held sends this device has or is receiving now (ADR 0013, decision 7).
     held_receives: transfer::held_receive::HeldReceives,
+    paused_receives: transfer::PausedReceives,
 }
 
 impl Core {
@@ -216,6 +217,7 @@ impl Core {
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
+            paused_receives: Default::default(),
             outbox: outbox::Outbox::load(
                 storage.clone(),
                 events.clone(),
@@ -1073,6 +1075,17 @@ impl Core {
         let which = held::Which::For(&id, &for_device);
         self.inner.held.end(which, removed).await?;
         Ok(())
+    }
+
+    /// Deletes expired held sends and leftover data now, not on the next sweep.
+    /// `all` deletes every held send; each sender hears that the holder removed it.
+    pub async fn prune_held(&self, all: bool) -> Result<Pruned> {
+        self.inner.held.prune(all).await
+    }
+
+    /// When this device last delivered a held send, in ms since 1970.
+    pub fn last_held_delivery(&self) -> Option<u64> {
+        self.inner.held.last_delivery()
     }
 
     /// Moves held sends to `dir` (`None`: the app's own folder): copies them

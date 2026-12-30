@@ -57,6 +57,9 @@ impl SecretStore {
 
     pub fn load(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
         let Some(keychain) = &self.keychain else {
+            if self.in_keyring(name) {
+                return Err(self.keyring_error("no keyring answered"));
+            }
             return self.read_legacy(name);
         };
         let entry =
@@ -83,7 +86,13 @@ impl SecretStore {
             };
         }
         match entry()?.get_secret() {
-            Ok(secret) => Ok(Some(secret)),
+            Ok(secret) => {
+                self.mark_in_keyring(name);
+                Ok(Some(secret))
+            }
+            // Also when it has no entry: KeePassXC says so while it is locked, and a
+            // new key could replace the old one.
+            Err(err) if self.in_keyring(name) => Err(self.keyring_error(err)),
             Err(KeyringError::NoEntry) => {
                 // Migrate a key saved as a plain file by earlier builds, and delete
                 // the file only once the keychain hands the same bytes back.
@@ -93,6 +102,9 @@ impl SecretStore {
                 self.store(name, &secret)?;
                 if entry()?.get_secret().ok().as_deref() == Some(secret.as_slice()) {
                     let _ = std::fs::remove_file(self.legacy_path(name));
+                } else {
+                    // The file stays the key's home.
+                    let _ = std::fs::remove_file(self.marker_path(name));
                 }
                 Ok(Some(secret))
             }
@@ -121,7 +133,10 @@ impl SecretStore {
         let entry =
             Entry::new_in_store(keychain, KEYCHAIN_SERVICE, name).map_err(platform_error)?;
         match entry.set_secret(secret) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.mark_in_keyring(name);
+                Ok(())
+            }
             // A Secret Service can run and still refuse writes (no default
             // keyring). Only a key just made or migrated is stored, so the file loses nothing.
             Err(err) if self.rules == Rules::Linux => {
@@ -132,6 +147,33 @@ impl SecretStore {
             }
             Err(err) => Err(platform_error(err)),
         }
+    }
+
+    /// On Linux, a file that says the keyring has this secret: without it, a
+    /// missing keyring looks like a first run (#899).
+    fn marker_path(&self, name: &str) -> PathBuf {
+        self.legacy_dir.join(format!("{name}.in-keyring"))
+    }
+
+    fn in_keyring(&self, name: &str) -> bool {
+        self.marker_path(name).exists()
+    }
+
+    fn mark_in_keyring(&self, name: &str) {
+        if self.rules != Rules::Linux || self.in_keyring(name) {
+            return;
+        }
+        // The secret itself is safe, and the next good start tries again.
+        if let Err(err) = self.write_private(&self.marker_path(name), b"") {
+            log::warn!("couldn't note that the keyring has {name}: {err}");
+        }
+    }
+
+    fn keyring_error(&self, why: impl std::fmt::Display) -> CoreError {
+        platform_error(format!(
+            "Waft can't get this device's key from your keyring ({why}). It makes no new key, because your contacts would then see a different device.\n\nStart or unlock your keyring (for example GNOME Keyring, KWallet or KeePassXC), then open Waft again.\n\nIf the key is gone for good, delete the files ending in .in-keyring in {} and open Waft again. This is then a new device, and you pair your contacts again.",
+            self.legacy_dir.display()
+        ))
     }
 
     fn legacy_path(&self, name: &str) -> PathBuf {
@@ -149,10 +191,13 @@ impl SecretStore {
     /// Written beside the old key and renamed over it: a crash or a full disk
     /// must not leave a cut-off key, which would lose this device's identity.
     fn write_legacy(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
+        self.write_private(&self.legacy_path(name), secret)
+    }
+
+    fn write_private(&self, path: &Path, bytes: &[u8]) -> waft_core::Result<()> {
         use std::io::Write;
         #[cfg(unix)]
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-        let path = self.legacy_path(name);
         let tmp = path.with_extension("key.tmp");
         // Only this user may read the key: other accounts could impersonate the device.
         let mut dir = std::fs::DirBuilder::new();
@@ -169,10 +214,10 @@ impl SecretStore {
             // `mode` only applies to a new file.
             #[cfg(unix)]
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            file.write_all(secret)?;
+            file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
-            std::fs::rename(&tmp, &path)?;
+            std::fs::rename(&tmp, path)?;
             // The rename itself survives a power cut once the folder is synced.
             #[cfg(unix)]
             std::fs::File::open(&self.legacy_dir)?.sync_all()?;
@@ -335,6 +380,68 @@ mod tests {
         assert_eq!(std::fs::read(f.file()).unwrap(), b"new");
         f.fail_next(locked());
         assert!(f.store(Rules::Other).store("device", b"new").is_err());
+    }
+
+    /// Waft opened before the keyring, or without one (#899).
+    #[test]
+    fn a_key_in_a_missing_linux_keyring_is_not_replaced() {
+        let new = Fixture::new();
+        new.store(Rules::Linux).store("device", b"kc").unwrap();
+        let moved = Fixture::new();
+        moved.write_file(b"kc");
+        moved.store(Rules::Linux).load("device").unwrap();
+        assert!(!moved.file().exists());
+        let found = Fixture::new();
+        found.entry().set_secret(b"kc").unwrap();
+        found.store(Rules::Linux).load("device").unwrap();
+        for f in [new, moved, found] {
+            // A second key, made by a version that didn't notice.
+            f.write_file(b"other");
+            let missing = SecretStore::with(f.dir.path(), None, Rules::Linux);
+            let err = missing.load("device").unwrap_err().to_string();
+            assert!(err.contains("keyring"), "{err}");
+            assert_eq!(missing.load("another").unwrap(), None);
+            f.fail_next(locked());
+            assert!(f.store(Rules::Linux).load("device").is_err());
+            // The keyring is back.
+            let key = f.store(Rules::Linux).load("device").unwrap();
+            assert_eq!(key, Some(b"kc".to_vec()));
+        }
+    }
+
+    /// KeePassXC says "no entry" while it is locked, as an emptied keyring does.
+    #[test]
+    fn a_key_gone_from_a_linux_keyring_is_replaced_only_when_asked() {
+        let f = Fixture::new();
+        let store = f.store(Rules::Linux);
+        store.store("device", b"kc").unwrap();
+        f.entry().delete_credential().unwrap();
+        let err = store.load("device").unwrap_err().to_string();
+        let dir = f.dir.path().join("secrets");
+        assert!(err.contains(&*dir.to_string_lossy()), "{err}");
+        // What the message says to do.
+        std::fs::remove_file(dir.join("device.in-keyring")).unwrap();
+        assert_eq!(store.load("device").unwrap(), None);
+        store.store("device", b"new").unwrap();
+        assert_eq!(store.load("device").unwrap(), Some(b"new".to_vec()));
+    }
+
+    #[test]
+    fn a_key_the_linux_keyring_refused_stays_in_use_without_it() {
+        let f = Fixture::new();
+        f.fail_next(locked());
+        f.store(Rules::Linux).store("device", b"new").unwrap();
+        let missing = SecretStore::with(f.dir.path(), None, Rules::Linux);
+        assert_eq!(missing.load("device").unwrap(), Some(b"new".to_vec()));
+    }
+
+    #[test]
+    fn other_systems_leave_no_marker() {
+        let f = Fixture::new();
+        let store = f.store(Rules::Other);
+        store.store("device", b"kc").unwrap();
+        store.load("device").unwrap();
+        assert!(!f.dir.path().join("secrets").exists());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { useState } from 'react'
+import { MemoryRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
@@ -19,11 +20,15 @@ const settle = () => act(async () => {})
 
 function Selection() {
 	const { items, link, shareLink } = useSenderContext()
+	const [picked, setPicked] = useState(false)
 	return (
 		<>
 			<p>{`Send: ${items.map((i) => i.name).join(', ')}`}</p>
 			<button type="button" onClick={() => void shareLink()}>
 				{link ? 'Shared' : 'Share'}
+			</button>
+			<button type="button" onClick={() => setPicked(true)}>
+				{picked ? 'Ana picked' : 'Pick Ana'}
 			</button>
 		</>
 	)
@@ -45,7 +50,10 @@ async function open(path: string) {
 				<TransfersProvider>
 					<SenderProvider>
 						<Routes>
-							<Route path="/" element={<Selection />} />
+							{/* As in routes.tsx on the web. */}
+							<Route path="/" element={<Navigate to="/send" replace />} />
+							<Route path="/send" element={<Selection />} />
+							<Route path="/request" element={<Selection />} />
 							<Route path="/settings" element={<p>Settings</p>} />
 						</Routes>
 					</SenderProvider>
@@ -82,7 +90,7 @@ it('takes files dropped on any screen to the Send screen, and adds the next ones
 })
 
 it('keeps what was picked when files are dropped beside a live link, and makes a new link', async () => {
-	const client = await open('/')
+	const client = await open('/send')
 	fireEvent.drop(document.body, { dataTransfer: files('a.jpg') })
 	await settle()
 	fireEvent.click(screen.getByText('Share'))
@@ -96,3 +104,15 @@ it('keeps what was picked when files are dropped beside a live link, and makes a
 	expect(screen.getByText('Share')).toBeTruthy()
 	expect(client.cancelTransfer).not.toHaveBeenCalled()
 })
+
+it.each(['/send', '/request'])(
+	'keeps who was picked on %s when more files are dropped',
+	async (path) => {
+		await open(path)
+		fireEvent.click(screen.getByText('Pick Ana'))
+		fireEvent.drop(document.body, { dataTransfer: files('a.jpg') })
+		await settle()
+		expect(screen.getByText('Send: a.jpg')).toBeTruthy()
+		expect(screen.getByText('Ana picked')).toBeTruthy()
+	}
+)

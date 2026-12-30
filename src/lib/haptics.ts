@@ -3,12 +3,7 @@
 import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
 export type Haptic =
-	| 'success'
-	| 'warning'
-	| 'error'
-	| 'impact'
-	| 'light'
-	| 'selection'
+	'success' | 'warning' | 'error' | 'impact' | 'light' | 'selection'
 
 /** One send to five recipients can finish five times: buzz once. */
 const REPEAT_MS = 100

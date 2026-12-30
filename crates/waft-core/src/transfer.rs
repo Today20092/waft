@@ -49,11 +49,13 @@ mod result;
 pub(crate) mod retry;
 mod status;
 pub(crate) mod target;
+#[cfg(test)]
+pub(crate) use carrier::iroh::TEST_STALL;
 use carrier::iroh::not_saved;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 pub(crate) use carrier::peerdrop::Handler as PeerDrop;
 pub(crate) use carrier::peerdrop::{
-    WAFT_EXPERIMENTS, host as peerdrop_host, profile as peerdrop_profile,
+    PausedReceives, WAFT_EXPERIMENTS, host as peerdrop_host, profile as peerdrop_profile,
 };
 use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
@@ -106,11 +108,7 @@ const PROMPT_WAIT: Duration = Duration::from_secs(10 * 60);
 /// How long a holder waits for the person at the other end to answer. Longer
 /// than [`PROMPT_WAIT`], so that their device says first that nobody did.
 /// Direct sends wait as long: it is PeerDrop's own default.
-const ANSWER_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(5)
-} else {
-    Duration::from_secs(11 * 60)
-};
+const ANSWER_WAIT: Duration = Duration::from_secs(11 * 60);
 const MAX_OFFERS_PER_DEVICE: usize = 2;
 /// The most request links open at once (#483).
 const MAX_REQUEST_LINKS: usize = 16;
@@ -2116,8 +2114,15 @@ impl Inner {
             instead_of: None,
             drop_folder: None,
         };
+        // The person has as long as for other offers (#773).
+        let gone = async {
+            tokio::select! {
+                () = answer.closed() => {}
+                () = sleep(self.transfers.prompt_wait()) => {}
+            }
+        };
         self.transfers
-            .run_receive(receive, consent, answer.closed(), carry)
+            .run_receive(receive, consent, gone, carry)
             .await;
     }
 

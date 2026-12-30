@@ -44,7 +44,9 @@ export function DropTarget({
 						<span className="hidden @3xl:inline">
 							{t('sendScreen.dropHint')}
 						</span>
-						<span className="@3xl:hidden">{t('sendScreen.choose')}</span>
+						<span className="@3xl:hidden">
+							{t(compact ? 'sendScreen.dropLabel' : 'sendScreen.choose')}
+						</span>
 					</>
 				)}
 			</p>

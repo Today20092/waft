@@ -200,6 +200,8 @@ async function main() {
 	sent = await sending
 	check('asked and accepted', sent.code === 0, sent.out)
 	check('it lands in its own folder', existsSync(at('only-here/hello.txt')))
+	// Accepting opens what arrived.
+	await page.getByRole('button', { name: 'Close', exact: true }).click()
 	sending = peerdrop('send', at('album/a.txt'), '--to', askLink, '--local')
 	await title.waitFor()
 	await page.getByRole('button', { name: 'Decline' }).click()

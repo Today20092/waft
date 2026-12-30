@@ -993,18 +993,22 @@ async fn a_held_offer_at_startup_leaves_no_cancelled_rows() {
     send_held(&mut a, &b_id, "asked.txt", b"ask first").await;
 
     let b = b.restart().await;
-    b.until(|core| !core.questions().offers.is_empty()).await;
-    // Long enough for holders to retry (HOLD_TICK) while the question waits.
-    quiet_for(Duration::from_secs(12)).await;
+    let first = b.asked().await;
+    // The holder goes away while its question waits, then asks again.
+    h.core.shutdown().await;
+    b.until(|core| core.questions().offers.iter().all(|o| o.id != first.id))
+        .await;
+    let h = h.restart().await;
     let cancelled = |core: &Core| {
         core.history()
             .iter()
             .filter(|r| r.outcome == TransferOutcome::Cancelled)
             .count()
     };
+    let again = b.asked().await;
+    assert_ne!(again.id, first.id);
     assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
-    // Accepting from the sender takes the next offer without a question to race.
-    b.accept_from(&a.id());
+    b.core.respond_to_offer(&again.id, true).unwrap();
     assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Completed);
     assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
     for d in [a, b, h] {
@@ -1297,8 +1301,11 @@ async fn a_cancel_during_a_held_download_stops_it() {
     b.progress(&got).await;
 
     a.core.cancel_outbox(&entry.id).unwrap();
+    // Not before the desktop has told the phone: the rest of the file can be in
+    // the phone's memory already, and a finished save beats a cancel (#887).
+    h.until(|core| core.inner.held.list().is_empty() && !core.busy())
+        .await;
     resume.notify_one();
-    h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(b.finished(&got).await, TransferOutcome::Cancelled);
     assert!(!b.platform.downloads.path().join("big.bin").exists());
     // Cancelled on purpose: the folder's part goes at once, not in a week.

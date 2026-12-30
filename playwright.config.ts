@@ -21,7 +21,7 @@ export default defineConfig({
 		reuseExistingServer: false,
 	},
 	projects: [
-		{ name: 'gallery', testMatch: 'gallery.spec.ts' },
+		{ name: 'gallery', testMatch: ['gallery.spec.ts', 'back.spec.ts'] },
 		{
 			name: 'firefox',
 			retries: process.env.CI ? 1 : 0,
