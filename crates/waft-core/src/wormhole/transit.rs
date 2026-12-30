@@ -4,7 +4,10 @@
 //! from `transit.md`, checked against the Python reference's `transit.py`
 //! (both MIT).
 
-use std::net::IpAddr;
+use std::collections::VecDeque;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -15,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
 
 use super::derive_key;
@@ -44,6 +47,10 @@ const MAX_DIRECT: usize = 8;
 const MAX_RELAYS: usize = 4;
 /// The most incoming connections the listener handshakes with at once.
 const MAX_ACCEPTING: usize = 8;
+/// The most addresses dialled for one hint's name, and for all the direct
+/// hints together; the relays the other side names share as many again.
+const MAX_PER_NAME: usize = 4;
+const MAX_ADDRESSES: usize = 16;
 
 /// Which end of the transfer this side is: the protocol isn't symmetric.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,13 +124,21 @@ fn is_self_ip(ip: IpAddr) -> bool {
 }
 
 /// Dials a peer's direct hint at the addresses its name resolves to, never
-/// one of this device's own (#483): a name can point at loopback.
-async fn dial_direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
-    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
-        .await?
+/// one of this device's own (#483): a name can point at loopback. `left` is
+/// how many addresses may still be dialled.
+async fn dial_direct(host: &str, port: u16, left: &Semaphore) -> std::io::Result<TcpStream> {
+    let found = tokio::net::lookup_host((host, port)).await?;
+    TcpStream::connect(&dialable(found, left)[..]).await
+}
+
+/// The addresses of one name that get dialled: at most [`MAX_PER_NAME`], and
+/// no more than `left`.
+fn dialable(found: impl Iterator<Item = SocketAddr>, left: &Semaphore) -> Vec<SocketAddr> {
+    found
         .filter(|a| !is_self_ip(a.ip()))
-        .collect();
-    TcpStream::connect(&addrs[..]).await
+        .take(MAX_PER_NAME)
+        .take_while(|_| left.try_acquire().map(|one| one.forget()).is_ok())
+        .collect()
 }
 
 /// This side's listener, opened before its hints are sent.
@@ -229,54 +244,70 @@ pub(super) async fn connect(
         let (keys, tx) = (keys.clone(), tx.clone());
         tries.spawn(async move {
             let mut accepting = JoinSet::new();
-            let room = std::sync::Arc::new(Semaphore::new(MAX_ACCEPTING));
-            // Waiting for room first leaves extra connections in the backlog.
-            while let Ok(permit) = room.clone().acquire_owned().await
-                && let Ok((stream, from)) = listener.accept().await
-            {
+            // The connections still handshaking, oldest first.
+            let mut waiting = VecDeque::new();
+            while let Ok((stream, from)) = listener.accept().await {
                 let _ = stream.set_nodelay(true);
                 while accepting.try_join_next().is_some() {}
-                let (keys, tx) = (keys.clone(), tx.clone());
-                accepting.spawn(async move {
-                    let _permit = permit;
-                    if let Ok(stream) = handshake(stream, &keys).await {
+                waiting.retain(|(task, _): &(AbortHandle, Arc<AtomicBool>)| !task.is_finished());
+                // Full: the oldest that has not shown it knows the code goes.
+                if waiting.len() >= MAX_ACCEPTING {
+                    let unknown =
+                        |(_, known): &(_, Arc<AtomicBool>)| !known.load(Ordering::Relaxed);
+                    let at = waiting.iter().position(unknown).unwrap_or(0);
+                    if let Some((task, _)) = waiting.remove(at) {
+                        task.abort();
+                    }
+                }
+                let known = Arc::new(AtomicBool::new(false));
+                let (keys, tx, shown) = (keys.clone(), tx.clone(), known.clone());
+                let task = accepting.spawn(async move {
+                    if let Ok(stream) = handshake(stream, &keys, Some(&shown)).await {
                         let _ = tx.send((stream, direct_route(from.ip()))).await;
                     }
                 });
+                waiting.push_back((task, known));
             }
         });
     }
+    let left = Arc::new(Semaphore::new(MAX_ADDRESSES));
     for (host, port) in theirs.direct.clone() {
-        let (keys, tx) = (keys.clone(), tx.clone());
+        let (keys, tx, left) = (keys.clone(), tx.clone(), left.clone());
         tries.spawn(async move {
-            let Ok(stream) = dial_direct(&host, port).await else {
+            let Ok(stream) = dial_direct(&host, port, &left).await else {
                 return;
             };
             let _ = stream.set_nodelay(true);
             let route = stream
                 .peer_addr()
                 .map_or(Route::Direct, |a| direct_route(a.ip()));
-            if let Ok(stream) = handshake(stream, &keys).await {
+            if let Ok(stream) = handshake(stream, &keys, None).await {
                 let _ = tx.send((stream, route)).await;
             }
         });
     }
-    let mut relays = theirs.relays.clone();
+    // Whether the relay is ours: theirs are dialled like their direct hints.
+    let mut relays: Vec<_> = theirs.relays.iter().map(|r| (r.clone(), false)).collect();
     for relay in listener.hints.relays {
-        if !relays.contains(&relay) {
-            relays.push(relay);
-        }
+        relays.retain(|(named, _)| *named != relay);
+        relays.push((relay, true));
     }
     let delay = if theirs.direct.is_empty() {
         Duration::ZERO
     } else {
         RELAY_DELAY
     };
-    for (host, port) in relays {
-        let (keys, tx) = (keys.clone(), tx.clone());
+    let left = Arc::new(Semaphore::new(MAX_ADDRESSES));
+    for ((host, port), ours) in relays {
+        let (keys, tx, left) = (keys.clone(), tx.clone(), left.clone());
         tries.spawn(async move {
             tokio::time::sleep(delay).await;
-            let Ok(mut stream) = TcpStream::connect((host.as_str(), port)).await else {
+            let dialled = if ours {
+                TcpStream::connect((host.as_str(), port)).await
+            } else {
+                dial_direct(&host, port, &left).await
+            };
+            let Ok(mut stream) = dialled else {
                 tracing::debug!(%host, port, "wormhole: transit relay unreachable");
                 return;
             };
@@ -286,7 +317,7 @@ pub(super) async fn connect(
             {
                 return;
             }
-            if let Ok(stream) = handshake(stream, &keys).await {
+            if let Ok(stream) = handshake(stream, &keys, None).await {
                 let _ = tx.send((stream, Route::Relay)).await;
             }
         });
@@ -335,21 +366,34 @@ fn direct_route(ip: IpAddr) -> Route {
 }
 
 /// Swaps handshakes on one connection. The receiver also waits for `go`: only
-/// the sender's chosen connection gets one.
-async fn handshake(mut stream: TcpStream, keys: &Keys) -> Result<TcpStream, ()> {
-    let theirs = match keys.role {
-        Role::Sender => Role::Receiver,
-        Role::Receiver => Role::Sender,
+/// the sender's chosen connection gets one. A connection that came in gets
+/// ours only after theirs checked out, and then `known` is set; one this side
+/// dialled sends first, so that both don't wait.
+async fn handshake(
+    mut stream: TcpStream,
+    keys: &Keys,
+    known: Option<&AtomicBool>,
+) -> std::result::Result<TcpStream, ()> {
+    let (theirs, go): (_, &[u8]) = match keys.role {
+        Role::Sender => (Role::Receiver, b""),
+        Role::Receiver => (Role::Sender, b"go\n"),
     };
+    let theirs = keys.handshake(theirs);
+    if let Some(known) = known {
+        if !expect(&mut stream, &theirs).await {
+            return Err(());
+        }
+        known.store(true, Ordering::Relaxed);
+    }
     stream
         .write_all(&keys.handshake(keys.role))
         .await
         .map_err(drop)?;
-    let mut expected = keys.handshake(theirs);
-    if keys.role == Role::Receiver {
-        expected.extend_from_slice(b"go\n");
-    }
-    if expect(&mut stream, &expected).await {
+    let rest = match known {
+        Some(_) => go.to_vec(),
+        None => [theirs.as_slice(), go].concat(),
+    };
+    if expect(&mut stream, &rest).await {
         Ok(stream)
     } else {
         Err(())
@@ -437,6 +481,12 @@ impl Pipe {
         self.read_cipher
             .decrypt_in_place_detached(Nonce::from_slice(&n), b"", body, &tag)
             .map_err(|_| CoreError::network("a Wormhole record didn't decrypt"))?;
+        // No app sends an empty one, and it would hold the transfer open for nothing.
+        if body.is_empty() {
+            return Err(CoreError::network(
+                "the other Wormhole app sent a bad record",
+            ));
+        }
         // The plaintext, in place: no second buffer.
         Ok(Bytes::from(record).slice(NONCE + TAG..))
     }
@@ -482,50 +532,109 @@ mod tests {
         assert!(hints.relays.iter().all(|(h, _)| h == "relay.example"));
     }
 
-    /// The listener handshakes with at most `MAX_ACCEPTING` connections at
-    /// once; the next waits until one of them goes.
-    #[tokio::test]
-    async fn the_listener_limits_connections_at_once() {
+    /// A listening side and where it listens.
+    async fn on_loopback() -> (Listener, SocketAddr) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let ours = Listener {
             listener: Some(listener),
             hints: Hints::default(),
         };
-        let waiting = tokio::spawn(async move {
-            let none = Hints::default();
-            connect([0; 32], Role::Receiver, ours, &none).await
-        });
-        let hello = Keys {
+        (ours, addr)
+    }
+
+    fn keys(role: Role) -> Keys {
+        Keys {
             transit: [0; 32],
-            role: Role::Receiver,
+            role,
             side: String::new(),
         }
-        .handshake(Role::Receiver);
-        let greeted = |mut s: TcpStream, wait: Duration| {
-            let len = hello.len();
-            async move {
-                let mut got = vec![0; len];
-                let ok = matches!(timeout(wait, s.read_exact(&mut got)).await, Ok(Ok(_)));
-                (s, ok)
+    }
+
+    /// A full listener drops its oldest unfinished connection for a new one,
+    /// and greets none before it showed it knows the code.
+    #[tokio::test]
+    async fn a_full_listener_still_takes_the_other_side() {
+        let (ours, addr) = on_loopback().await;
+        let waiting = tokio::spawn(async move {
+            let none = Hints::default();
+            connect([0; 32], Role::Receiver, ours, &none).await.is_ok()
+        });
+        let mut silent = Vec::new();
+        for _ in 0..MAX_ACCEPTING {
+            silent.push(TcpStream::connect(addr).await.unwrap());
+        }
+        let quiet = timeout(Duration::from_millis(300), silent[0].read(&mut [0])).await;
+        assert!(
+            quiet.is_err(),
+            "a silent connection got an answer: {quiet:?}"
+        );
+        let mut real = TcpStream::connect(addr).await.unwrap();
+        let dropped = timeout(Duration::from_secs(2), silent[0].read(&mut [0])).await;
+        assert!(matches!(dropped, Ok(Ok(0) | Err(_))), "{dropped:?}");
+        let hello = keys(Role::Sender).handshake(Role::Sender);
+        real.write_all(&hello).await.unwrap();
+        real.write_all(b"go\n").await.unwrap();
+        assert!(waiting.await.unwrap(), "the other side was kept out");
+    }
+
+    /// Someone who does not know the code cannot make either side pick them
+    /// by passing on what the other side's listener says.
+    #[tokio::test]
+    async fn a_listener_says_nothing_to_carry_across() {
+        for role in [Role::Sender, Role::Receiver] {
+            let (ours, addr) = on_loopback().await;
+            let waiting = tokio::spawn(async move {
+                let none = Hints::default();
+                let _ = connect([0; 32], role, ours, &none).await;
+            });
+            let mut stranger = TcpStream::connect(addr).await.unwrap();
+            let said = timeout(Duration::from_millis(300), stranger.read(&mut [0; 64])).await;
+            assert!(said.is_err(), "{said:?}");
+            waiting.abort();
+        }
+    }
+
+    #[test]
+    fn a_name_and_all_names_get_only_so_many_dials() {
+        let many = || (1..=100).map(|port| SocketAddr::from(([192, 168, 1, 5], port)));
+        let left = Semaphore::new(MAX_ADDRESSES);
+        let dials: Vec<_> = (0..MAX_DIRECT)
+            .map(|_| dialable(many(), &left).len())
+            .collect();
+        assert_eq!(dials, [4, 4, 4, 4, 0, 0, 0, 0]);
+    }
+
+    /// Other spellings of this device are caught once resolved.
+    #[tokio::test]
+    async fn no_spelling_of_loopback_is_dialled() {
+        let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = service.local_addr().unwrap().port();
+        for host in ["127.1", "2130706433", "localhost.", "::ffff:7f00:1"] {
+            let left = Semaphore::new(MAX_ADDRESSES);
+            let dialled = timeout(Duration::from_millis(500), dial_direct(host, port, &left)).await;
+            assert!(!matches!(dialled, Ok(Ok(_))), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_record_is_refused() {
+        let (listener, addr) = on_loopback().await;
+        let listener = listener.listener.unwrap();
+        let pipe = |stream| {
+            let cipher = XSalsa20Poly1305::new(Key::from_slice(&[0; 32]));
+            Pipe {
+                stream,
+                send_cipher: cipher.clone(),
+                read_cipher: cipher,
+                out: Vec::new(),
+                sent: 0,
+                read: 0,
             }
         };
-        let mut first = Vec::new();
-        for _ in 0..MAX_ACCEPTING {
-            let (s, ok) = greeted(
-                TcpStream::connect(addr).await.unwrap(),
-                Duration::from_secs(5),
-            )
-            .await;
-            assert!(ok, "one of the first connections got no handshake");
-            first.push(s);
-        }
-        let extra = TcpStream::connect(addr).await.unwrap();
-        let (extra, ok) = greeted(extra, Duration::from_millis(300)).await;
-        assert!(!ok, "a connection over the limit was handshaken");
-        drop(first.pop());
-        let (_extra, ok) = greeted(extra, Duration::from_secs(5)).await;
-        assert!(ok, "a freed slot wasn't reused");
-        waiting.abort();
+        let mut sender = pipe(TcpStream::connect(addr).await.unwrap());
+        let mut receiver = pipe(listener.accept().await.unwrap().0);
+        sender.send(b"").await.unwrap();
+        assert!(receiver.read().await.is_err());
     }
 }
