@@ -59,7 +59,7 @@ job until it raises the budget with `pnpm bench counts --accept "<reason>"` and 
   build output afterwards. `WAFT_NIGHTLY_REF=<ref>` tries another commit without touching the
   history. A Windows scheduled task on the owner's PC runs it; a full run took 5.5 minutes on 2026-12-07.
 - The optimiser is a scheduled agent that follows `.claude/skills/waft-optimise/SKILL.md`: one
-  measured fix per PR, at most 2 a week, auto-merge on.
+  measured fix per PR, at most 2 a week, auto-merge on after `ponytail-review` passes.
 
 ## Did a timing change?
 
