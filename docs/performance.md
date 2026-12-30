@@ -30,6 +30,7 @@ timings: they could only show noise.
 | `wasm`    | release browser core, raw and brotli                                                                                              | size   | `transfer` job       |
 | `desktop` | dmg, AppImage, deb, Windows setup                                                                                                 | size   | `package.yml`        |
 | `android` | APK (debug in CI, release locally)                                                                                                | size   | `android` job        |
+| `holder`  | `waft-holder`'s Docker image, unpacked, and its idle memory (resident, 20 s after it starts), for the machine's architecture      | size   | `holder-image` job   |
 | `counts`  | QUIC connections, to pair and to send one file                                                                                    | budget | `rust` job (Linux)   |
 | `net`     | time to find a device over mDNS, pair, send a tiny file; big-file speed; 10,000 small files; a send through a holder; peak memory | trend  | Bench comment        |
 | `wan`     | tiny send and big-file speed at a 50 and 100 ms round trip, at 100 ms with 1% loss, and through a relay                           | trend  | none: run it locally |

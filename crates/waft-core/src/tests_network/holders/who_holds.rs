@@ -205,6 +205,7 @@ async fn a_headless_holder_pairs_only_by_its_link_and_holds_for_my_devices() {
     assert_eq!(laptop.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(laptop.downloaded("away.txt"), body);
     h.until(|core| core.inner.held.list().is_empty()).await;
+    assert!(h.core.last_held_delivery().is_some());
     assert_eq!(held_ended(&phone, &l_id).await, TransferOutcome::Completed);
     for d in [phone, laptop, h, stranger] {
         d.core.shutdown().await;
