@@ -48,12 +48,14 @@ pub(in crate::transfer) fn parse_code(text: &str) -> Option<Result<Code>> {
 }
 
 impl Inner {
-    fn wormhole_options(&self) -> Options {
+    pub(crate) fn wormhole_options(&self) -> Options {
         #[cfg(test)]
         let mut options = lock(&self.wormhole).clone();
         #[cfg(not(test))]
         let mut options = Options::default();
+        // The other side is told these: not the public ones iroh learned.
         options.interfaces = net::own_ips(&self.node.endpoint);
+        options.interfaces.retain(|ip| net::is_local(*ip));
         options.bundle_name = "Waft files".to_owned();
         options
     }

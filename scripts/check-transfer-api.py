@@ -30,7 +30,7 @@ def dependencies(manifest):
 
 def check_dependency(name, spec, core):
     if name in UPSTREAM:
-        if not core or {"git", "path", "registry"} & spec.keys():
+        if not core or {"git", "path", "registry", "workspace"} & spec.keys():
             return f"Use the {name} release from crates.io, in waft-core"
     elif name.startswith(("iroh", "localsend", "local-send", "wormhole", "magic-wormhole", "sendme", "peerdrop-")):
         if not core or name not in LEGACY:
@@ -67,6 +67,7 @@ class TransferAPI(unittest.TestCase):
         self.assertTrue(check_dependency("peerdrop", {"path": "../peerdrop"}, True))
         self.assertTrue(check_dependency("iroh", {}, False))
         self.assertTrue(check_dependency("peerdrop", {"git": "https://github.com/Today20092/peerdrop"}, True))
+        self.assertTrue(check_dependency("peerdrop", {"workspace": True}, True))
         self.assertTrue(check_dependency("peerdrop-new", {}, True))
         self.assertTrue(check_dependency("peerdrop-wormhole", {}, False))
         self.assertIsNone(check_dependency("peerdrop-wormhole", {"version": "0.1.0"}, True))

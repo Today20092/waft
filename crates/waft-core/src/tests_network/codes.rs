@@ -278,6 +278,19 @@ async fn what_is_no_code_says_so() {
     }
 }
 
+/// The other side is told these addresses, also when the bytes go by relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_does_not_tell_the_public_address() {
+    let b = Device::start("B").await;
+    let endpoint = &b.core.inner.node.endpoint;
+    let public = std::net::SocketAddr::from(([203, 0, 113, 7], 4433));
+    endpoint.add_external_addr(public).await;
+    b.until(|_| crate::net::own_ips(endpoint).contains(&public.ip()))
+        .await;
+    let told = b.core.inner.wormhole_options().interfaces;
+    assert!(!told.contains(&public.ip()), "{told:?}");
+}
+
 /// By hand, against the Python program (`uv tool install magic-wormhole`).
 /// `WORMHOLE_MAILBOX` and `WORMHOLE_RELAY` name servers other than the public
 /// ones. `WORMHOLE_CANCEL=1` cancels at the first progress, and
