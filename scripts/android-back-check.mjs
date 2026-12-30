@@ -96,6 +96,16 @@ const where = () =>
 		`location.pathname + (document.querySelector('[role=dialog]') ? ' + sheet' : '')`
 	)
 
+/** Where Waft is, for a miss: also which sheet is open and which window takes the keys. */
+const state = async () =>
+	[
+		await where(),
+		await evaluate(
+			`document.querySelector('[role=dialog]')?.innerText.split('\\n')[0]`
+		),
+		adb('shell', 'dumpsys window | grep mCurrentFocus || true'),
+	].join(', ')
+
 const link = (path) => `document.querySelector('nav a[href="${path}"]')`
 const button = (text) =>
 	`[...document.querySelectorAll('button')].find((b) => /${text}/.test(b.ariaLabel || b.innerText))`
@@ -121,7 +131,8 @@ async function closeSheets() {
 	await until(() =>
 		evaluate(`localStorage.setItem('waft.setupDismissed', '1'), true`)
 	)
-	const sheet = async () => (await where())?.endsWith('sheet')
+	// No answer yet is not "no sheet".
+	const sheet = async () => (await until(where, 30))?.endsWith('sheet')
 	for (let i = 0; i < 4 && (await until(sheet, 4)); i++) {
 		adb('shell', 'input keyevent KEYCODE_BACK')
 		await until(async () => !(await sheet()))
@@ -149,7 +160,7 @@ async function checkBack(when) {
 			const tap = `!!${control} && (${control}.click(), true)`
 			await until(async () => (await where()) === shows || evaluate(tap), 15)
 			if (!(await until(async () => (await where()) === shows, 15)))
-				throw new Error(`no ${shows}, but ${await where()}`)
+				throw new Error(`no ${shows}, but ${await state()}`)
 			been.push(shows)
 		}
 		while (been.length > 1) {
@@ -160,14 +171,17 @@ async function checkBack(when) {
 			check(
 				`${when}: Back from ${from} to ${been.at(-1)}`,
 				back && stayed,
-				stayed ? `at ${await where()}` : 'Waft closed'
+				back && stayed
+					? ''
+					: `${stayed ? 'at' : 'Waft closed,'} ${await state()}`
 			)
 			if (!back || !stayed) break
 		}
 	}
 	if (!inFront()) await open()
 	adb('shell', 'input keyevent KEYCODE_BACK')
-	check(`${when}: Back on Send leaves Waft`, await windowGone())
+	const left = await windowGone()
+	check(`${when}: Back on Send leaves Waft`, left, left ? '' : await state())
 }
 
 /**
