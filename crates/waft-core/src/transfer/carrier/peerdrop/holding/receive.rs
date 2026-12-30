@@ -79,13 +79,7 @@ impl Inner {
         // only went through holders, every copy has the same sealed root.
         let attempt = opened.standby.unwrap_or_else(|| format!("held {id}"));
         let ledger = &self.held_receives;
-        // Before sync a decline was local and had no target. Never apply
-        // it to a separate device's leg or to a single-device offer.
-        let shared_here = opened.shared && instead_of.is_none();
-        let declined = || {
-            ledger.declined(&scope, &attempt)
-                || (shared_here && ledger.declined_before_sync(&sender.to_string(), &attempt))
-        };
+        let declined = || ledger.declined(&scope, &attempt);
         let decline = || self.sync_decline(&scope, &attempt);
         if declined() {
             if let Err(e) = decline().await {

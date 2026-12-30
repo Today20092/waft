@@ -57,8 +57,6 @@ async fn bench_counts() {
         serde_json::json!({
             "counts.pair.connections": pair_conns,
             "counts.send.connections": send_conns,
-            "counts.pair.messages": 0u64,
-            "counts.send.messages": 0u64,
         })
     );
     a.core.shutdown().await;

@@ -2114,8 +2114,15 @@ impl Inner {
             instead_of: None,
             drop_folder: None,
         };
+        // The person has as long as for other offers (#773).
+        let gone = async {
+            tokio::select! {
+                () = answer.closed() => {}
+                () = sleep(self.transfers.prompt_wait()) => {}
+            }
+        };
         self.transfers
-            .run_receive(receive, consent, answer.closed(), carry)
+            .run_receive(receive, consent, gone, carry)
             .await;
     }
 

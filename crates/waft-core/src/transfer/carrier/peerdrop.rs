@@ -1254,7 +1254,7 @@ impl Inner {
     /// An app offers files. Asks the person, unless its token says otherwise,
     /// answers on `answer`, and follows the receive to its `outcome`.
     /// Dropping `answer`'s receiver means the sender gave up.
-    /// A Contact's offer is treated by its rules, as over `waft/control/1`.
+    /// A Contact's offer is treated by its rules.
     async fn take_peerdrop(
         self: Arc<Self>,
         offer: Incoming,
