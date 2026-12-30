@@ -493,22 +493,26 @@ async fn a_finished_save_wins_over_a_cancel() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_keeps_the_files_already_saved() {
     let (mut a, mut b) = paired().await;
-    a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     for by_sender in SIDES {
         let name = |n: &str| format!("{n}-{by_sender}.bin");
-        // The second file stops on its way in, and waits for the cancel.
-        let resume = stop_writes_after(&a, 2 * MIB as u64, true);
-        let items = vec![b.big_file(&name("one"), 1), b.big_file(&name("two"), 8)];
-        let (sent, got) = send_to_tree(&mut a, &b, items).await;
-        a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+        let (one, two) = (b.big_file(&name("one"), 1), b.big_file(&name("two"), 8));
+        let to = Recipient::Contact { id: a.id() };
+        let sent = b.core.send_one(vec![one, two.clone()], to).await.unwrap();
+        let got = a.offered().await.id;
+        // Both files come at once and the folder takes one at a time, so the
+        // second is sent only once the first is saved (#677).
+        let let_go = stall_source(&b, &two, 2 * M);
+        a.core.respond_to_offer(&got, true).unwrap();
+        a.until(|_| a.platform.downloads.path().join(name("one")).exists())
             .await;
+        let_go.send(()).unwrap();
+        a.until(|_| part_len(&a, &name("two")) >= Some(M)).await;
         if by_sender {
             b.core.cancel_transfer(&sent).unwrap();
         } else {
             a.core.cancel_transfer(&got).unwrap();
         }
-        resume.notify_one();
         assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
         assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
         for (device, id) in [(&a, &got), (&b, &sent)] {
@@ -1139,26 +1143,23 @@ const M: u64 = MIB as u64;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_receive_holds_room_only_for_what_is_still_to_come() {
     let (mut a, b) = paired().await;
-    a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
-    let resume = stop_writes_after(&a, 6 * M, true);
     let item = b.big_file("big.bin", 8);
     b.core
-        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
         .await
         .unwrap();
-    let got = a.incoming().await;
-    a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+    let got = a.offered().await.id;
+    stall_source(&b, &item, 6 * M).send(()).unwrap();
+    a.core.respond_to_offer(&got, true).unwrap();
+    // The last piece may wait for the rest of the file.
+    a.until(|_| part_len(&a, "big.bin") >= Some(6 * M - M / 2))
         .await;
-    assert!(part_len(&a, "big.bin") >= Some(5 * M));
 
     disk_has(&a, 4 * M);
     assert!(has_room(&a, M), "2 MiB to come and 1 more fit in 4");
     assert!(!has_room(&a, 3 * M), "2 MiB to come and 3 more don't");
     a.core.cancel_transfer(&got).unwrap();
-    a.until(|core| core.transfers().iter().any(|t| t.id == got && t.cancelling))
-        .await;
-    resume.notify_one();
     assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
     assert!(has_room(&a, 3 * M), "a cancelled receive holds nothing");
 

@@ -61,7 +61,7 @@ pub async fn device_accent() -> Option<[u8; 3]> {
         )
         .await
         .ok()?;
-    let color: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    let color: zbus::OwnedVariant = reply.body().deserialize().ok()?;
     let (r, g, b): (f64, f64, f64) = color.try_into().ok()?;
     rgb([r, g, b])
 }
