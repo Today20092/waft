@@ -74,7 +74,9 @@ impl Drop for HoldWork {
 
 impl Inner {
     /// Whether this desktop holds a send from `from` for `for_device`, and
-    /// for which group (decision 2). Strangers never get a yes.
+    /// for which group (decision 2). Strangers get a yes only from a volunteer
+    /// (#298), and then count as strangers also when the send is for one of my
+    /// devices, so new identities can't fill the room for trusted sends.
     pub(crate) fn may_hold(&self, from: &str, for_device: &str) -> Option<HeldFor> {
         if self.node.blobs.held_missing() {
             return None;
@@ -84,19 +86,23 @@ impl Inner {
             return None;
         }
         let settings = self.settings.get();
+        let volunteers = &self.held.volunteers;
         let contact = self.contacts.get(&ContactId(from.into()));
         if contact.as_ref().is_some_and(|c| c.blocked) {
             return None;
         }
-        if settings.hold_for_my_devices
-            && (self.group.is_member(from) || self.group.is_member(for_device))
-        {
+        let mine = self.group.is_member(from);
+        let known = mine || contact.is_some() || !volunteers.limits().on;
+        if settings.hold_for_my_devices && (mine || (known && self.group.is_member(for_device))) {
             return Some(HeldFor::MyDevices);
         }
         if settings.hold_for_contacts && contact.is_some_and(|c| c.kind == ContactKind::Person) {
             return Some(HeldFor::Contacts);
         }
-        None
+        let to = self.contacts.get(&ContactId(for_device.into()));
+        let now = crate::history::now_ms();
+        (!mine && to.is_none_or(|c| !c.blocked) && volunteers.consents(from, for_device, now))
+            .then_some(HeldFor::Strangers)
     }
 
     /// Answers a holding request from `from` once a send is held: a cancel,
@@ -258,8 +264,10 @@ impl Inner {
                 // link and close the other: an offer on that one goes again on
                 // the link kept, not after the holding backoff (#465). There
                 // the device answers "busy" until it lets go of the first offer.
+                let dial = Mutex::new(self.stranger_dial(held.group).await);
                 ended = self
                     .on_hold_link(peer, |conn, session| {
+                        drop(lock(&dial).take());
                         let (why, again) = (&why, std::mem::replace(&mut relinked, true));
                         async move {
                             let until = Instant::now() + RELINK_WAIT;
@@ -438,6 +446,15 @@ impl Inner {
         heard
     }
 
+    /// A place to dial about a stranger's send; the others dial at once.
+    async fn stranger_dial(&self, group: HeldFor) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if group != HeldFor::Strangers {
+            return None;
+        }
+        let dials = self.held.volunteers.dials.clone();
+        dials.acquire_owned().await.ok()
+    }
+
     async fn send_notice(self: &Arc<Self>, notice: held::Notice) -> bool {
         #[cfg(test)]
         if self.mute_notices.load(Ordering::SeqCst) {
@@ -456,6 +473,10 @@ impl Inner {
             },
             receipt: notice.receipt.clone(),
             outdated: notice.outcome == HeldOutcome::Outdated,
+        };
+        let _dial = match notice.stranger {
+            true => self.stranger_dial(HeldFor::Strangers).await,
+            false => None,
         };
         // A peer that can't read it never will: told, as far as it can be.
         let heard = matches!(
@@ -510,7 +531,10 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
             .filter(|c| c.online && !c.blocked)
             .map(|c| c.id.0.clone())
             .collect();
+        let now = crate::history::now_ms();
         let held = (this.held.list().into_iter())
+            // Held back at the volunteer's data cap, when it says so.
+            .filter(|s| s.group != HeldFor::Strangers || this.held.volunteers.delivers(s.size, now))
             .map(|send| schedule::Held {
                 standby: this.held.standby(&send.id, &send.for_device),
                 wakeable: this.wakeable(&send),

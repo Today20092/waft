@@ -8,15 +8,30 @@ pub(crate) struct Files {
     key: [u8; 16],
     // Empty while the holder has reserved space but hasn't got every file.
     sizes: Vec<u64>,
+    /// The strangers' folder it was kept in, when that is a folder of its
+    /// own: choosing another later leaves this one where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<PathBuf>,
 }
 
 impl Files {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn new() -> Self {
+        Self::new_in(None)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn new_in(root: Option<PathBuf>) -> Self {
         Self {
             key: crate::platform::random_bytes(),
             sizes: Vec::new(),
+            root,
         }
+    }
+
+    /// Kept in a folder of its own that isn't there now.
+    pub(super) fn away(&self) -> bool {
+        super::volunteer::missing(self.root.as_deref())
     }
 
     fn at(&self, root: &Path) -> PathBuf {
@@ -33,7 +48,8 @@ impl Record {
 
 impl HeldStore {
     pub(crate) fn directory(&self, files: &Files) -> Option<PathBuf> {
-        Some(files.at(self.blobs.held_dir()?))
+        let root = files.root.as_deref().or_else(|| self.blobs.held_dir())?;
+        Some(files.at(root))
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -92,18 +108,17 @@ impl HeldStore {
 
     /// Deletes data folders no record names, and says how many.
     pub(super) fn sweep_files(&self) -> usize {
-        let Some(root) = self.blobs.held_dir() else {
-            return 0;
-        };
-        let Ok(entries) = root.join("held").read_dir() else {
-            return 0;
-        };
+        let strangers = self.volunteers.limits().dir;
+        let roots = [self.blobs.held_dir(), strangers.as_deref()];
+        let entries = (roots.into_iter().flatten())
+            .filter_map(|root| root.join("held").read_dir().ok())
+            .flatten();
         // Listed before the records are read: a send that arrives meanwhile
         // gets its record before its folder, so its folder is never taken.
         let entries: Vec<_> = entries.flatten().collect();
         let live: std::collections::HashSet<_> = lock(&self.items)
             .iter()
-            .filter_map(|r| Some(r.files.as_ref()?.at(root)))
+            .filter_map(|r| self.directory(r.files.as_ref()?))
             .collect();
         let mut swept = 0;
         for entry in entries {
@@ -169,7 +184,10 @@ impl HeldStore {
             .await
             .map_err(CoreError::storage)?;
         for r in records {
-            let Some(files) = r.files else { continue };
+            // A send in the strangers' own folder stays there.
+            let Some(files) = r.files.filter(|f| f.root.is_none()) else {
+                continue;
+            };
             if !self.whole(&files) {
                 lost.push((r.send.id, r.send.for_device));
                 continue;
@@ -205,6 +223,21 @@ impl HeldStore {
             let _ = &target;
         }
         Ok(())
+    }
+}
+
+/// Whether two folders are on one disk; yes when that isn't known.
+pub(super) fn same_disk(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    let disk = |p: &Path| {
+        let there = p.ancestors().find(|p| p.exists())?;
+        Some(std::os::unix::fs::MetadataExt::dev(&there.metadata().ok()?))
+    };
+    #[cfg(not(unix))]
+    let disk = |p: &Path| p.components().next().map(|c| c.as_os_str().to_owned());
+    match (disk(a), disk(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
     }
 }
 

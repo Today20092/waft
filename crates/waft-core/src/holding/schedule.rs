@@ -406,6 +406,7 @@ mod tests {
             for_device: "phone".into(),
             outcome: HeldOutcome::Delivered,
             receipt: None,
+            stranger: false,
         }];
         l.copy_notices = vec![CopyNotice {
             to: "sender".into(),

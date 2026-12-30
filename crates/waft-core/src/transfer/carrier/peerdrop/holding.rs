@@ -206,8 +206,10 @@ pub(super) fn store(
             .group(&inner, &offer.peer)
             .ok_or(DeclineReason::Unauthorized)?;
         let sizes = msg.sizes(&offer).ok_or(DeclineReason::ManifestInvalid)?;
-        let dest = destination::keeping(inner, &offer, msg, group, sizes)?;
-        Ok(Accepted::new(dest, Canceller::default().token()))
+        let cancel = Canceller::default();
+        let token = cancel.token();
+        let dest = destination::keeping(inner, &offer, msg, group, sizes, cancel)?;
+        Ok(Accepted::new(dest, token))
     })
 }
 
@@ -328,13 +330,17 @@ impl Inner {
         };
         #[cfg(not(target_family = "wasm"))]
         if let Some((dir, sizes)) = self.held.files(&root.to_string(), target) {
+            let stranger = self.held.delivery(&root.to_string(), target);
             for (i, size) in sizes.into_iter().enumerate() {
-                let path = dir.join(i.to_string());
+                let (path, stranger) = (dir.join(i.to_string()), stranger.clone());
                 add(
                     size,
                     Source::new(move || {
-                        let path = path.clone();
+                        let (path, stranger) = (path.clone(), stranger.clone());
                         Box::pin(async move {
+                            if let Some(delivery) = stranger {
+                                return Ok(Box::pin(delivery.open(path).await?) as SourceReader);
+                            }
                             Ok(Box::pin(tokio::fs::File::open(path).await?) as SourceReader)
                         })
                     }),
@@ -529,9 +535,22 @@ impl Inner {
             cancel: cancel.token(),
             ..SendOptions::default()
         };
+        let longest = (self.held.delivery(&root.to_string(), target))
+            .map(|_| crate::transfer::ANSWER_WAIT + self.held.volunteers.time_for(size));
         let mut sending = std::pin::pin!(session.send(files, None, options));
         let report = tokio::select! {
             sent = &mut sending => sent.map_err(CoreError::network)?,
+            // A stranger's recipient can't keep a place by reading slowly.
+            () = async {
+                match longest {
+                    Some(longest) => n0_future::time::sleep(longest).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                cancel.cancel();
+                let _ = timeout(WAIT, &mut sending).await;
+                return Err(CoreError::network("the delivery took too long"));
+            }
             why = withdraw => {
                 if why == Withdrawn::Delivered && session.negotiated().has(waft::X_WAFT_TAKEN) {
                     let body = Body::from_iter([("delivery_id".into(), id.into())]);

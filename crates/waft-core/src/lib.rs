@@ -52,7 +52,7 @@ pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use drop_folder::{AcceptedDropFolder, DropFolder, DropFolderStatus, PendingDropFile};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
-pub use held::{HeldFor, HeldSend, Holding, Pruned};
+pub use held::{HeldFor, HeldSend, Holding, Pruned, Volunteer, VolunteerState, Volunteering};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
@@ -1084,6 +1084,20 @@ impl Core {
     /// When this device last delivered a held send, in ms since 1970.
     pub fn last_held_delivery(&self) -> Option<u64> {
         self.inner.held.last_delivery()
+    }
+
+    /// What this device gives strangers from now on (volunteer mode, #298).
+    /// Nothing until a host sets it, at each start.
+    pub fn set_volunteer(&self, limits: Volunteer) -> Result<()> {
+        self.inner.held.volunteers.set(limits)?;
+        self.inner.held.wake.notify_one();
+        Ok(())
+    }
+
+    /// What strangers use of it.
+    pub fn volunteering(&self) -> Volunteering {
+        let limit = self.inner.settings.get().hold_limit_bytes;
+        self.inner.held.volunteering(limit)
     }
 
     /// Moves held sends to `dir` (`None`: the app's own folder): copies them

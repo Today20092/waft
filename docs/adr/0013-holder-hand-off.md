@@ -181,3 +181,19 @@ Consequences:
 
 - One contact can't hand over a send larger than half the room. It waits on their device instead.
 - A person who removes a holder may send a file twice when the holder had just delivered it. The recipient keeps one.
+
+## Addendum: volunteers hold for strangers (2026-12-30)
+
+A headless holder can also hold for people its owner doesn't know (#298), so a send gets through when neither side has a holder. It is off by default, and only `waft-holder` can turn it on.
+
+- **Who is a stranger:** anyone who is neither one of the owner's devices nor a contact the holder holds for. While volunteer mode is on, that includes an unknown sender whose send is for one of the owner's devices. Such a send used the room for trusted sends, which new identities could fill. With volunteer mode off, that rule is as before.
+- **Two budgets:** strangers' sends (`HeldFor::Strangers`) and trusted ones never count against each other, and their undelivered notices are capped apart. On a shared disk a stranger's send is also refused when it would use space that trusted sends may still need. If a stranger holds a record under the id of a trusted send, the stranger's goes.
+- **Charged first:** place, data and the sender's share are taken in full and saved before the first byte, and what didn't arrive is given back when the transfer ends. So senders at the same time can't pass a limit together. After a crash the full charge stays until the day or month is over.
+- **What the limits are worth:** identities cost nothing, so limits for one sender are a courtesy. The total space and the data cap are the protection.
+- **Speed:** Waft delays each piece it stores or reads, and QUIC's flow control slows the peer. iroh needs no support for it.
+- **No second copy, no push:** a volunteer keeps the only copy, and a stranger can't make it wake or tell other devices, apart from dialling the recipient's devices named in the hand-off.
+
+Consequences:
+
+- An older `waft-holder` can't read a list with strangers' sends in it: going back needs the backup made before the upgrade.
+- A volunteer full of sends for devices that never come back stays full until they expire. A shorter keep time is the remedy.
