@@ -568,9 +568,12 @@ impl Inner {
             // No sync comes in between: it would see neither the contact nor
             // its removal, and bring the contact back.
             let _merging = lock(&self.synced.merging);
-            let last = self.contacts.get(id).map_or(0, |c| Entry::of(&c).at_ms);
-            self.contacts.forget(id, || self.unpair(id))?;
-            let at = now_ms().max(last.saturating_add(1));
+            let mut at = 0;
+            self.contacts.forget(id, |c| {
+                // Read before the list is free: a pairing after this is newer.
+                at = now_ms().max(Entry::of(c).at_ms.saturating_add(1));
+                self.unpair(id)
+            })?;
             self.synced.set_removed(&id.0, Some(at));
         }
         let rest = self.forgotten(id);
