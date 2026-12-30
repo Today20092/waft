@@ -1,6 +1,12 @@
-import { createBrowserRouter, Navigate, useNavigate } from 'react-router-dom'
+import {
+	createBrowserRouter,
+	Navigate,
+	useLocation,
+	useNavigate,
+} from 'react-router-dom'
 import { RootLayout } from '@/components/layouts/RootLayout'
 import { WAITING_ID } from '@/components/sections/WaitingToSend'
+import { IS_WEB } from '@/lib/platform'
 import { ContactsPage } from './contacts'
 import { DevicesPage } from './devices'
 import { HistoryPage } from './history'
@@ -28,12 +34,20 @@ function DevicesRoute() {
 	)
 }
 
+/** usewaft.app/ is the website's home page: there Send lives at /send, so a reload stays in the app. */
+function HomeRoute() {
+	const { state } = useLocation()
+	return IS_WEB ? <Navigate to="/send" state={state} replace /> : <SendPage />
+}
+
+// A new screen also needs its address in site/scripts/app-pages.json and site/public/_headers (routes.test.ts).
 export const router = createBrowserRouter([
 	{
 		path: '/',
 		Component: RootLayout,
 		children: [
-			{ index: true, Component: SendPage },
+			{ index: true, Component: HomeRoute },
+			{ path: 'send', Component: SendPage },
 			{ path: 'receive', Component: ReceivePage },
 			{ path: 'history', Component: HistoryPage },
 			{ path: 'contacts', Component: ContactsRoute },
