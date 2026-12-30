@@ -18,7 +18,7 @@ mod words;
 mod zip;
 
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -136,33 +136,77 @@ pub(crate) fn parse_code(text: &str) -> Option<Result<Code>> {
     Some(Ok(Code { code, mailbox }))
 }
 
-/// Whether a link's mailbox server is reached over TLS and isn't this device
-/// or its LAN (#483): a link could otherwise point Waft at local services.
+/// Whether a link's mailbox server is reached over TLS and doesn't name this
+/// device or its LAN: a link could otherwise point Waft at local services (#483).
+/// What a name resolves to is checked again when it is dialled.
 fn public_wss(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("wss://") else {
+    let Ok(uri) = url.parse::<hyper::Uri>() else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
+    let (Some(authority), Some(host)) = (uri.authority(), uri.host()) else {
+        return false;
     };
-    let local = match host.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
-        Ok(IpAddr::V4(ip)) => {
-            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
-        }
-        Ok(IpAddr::V6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-        }
-        Err(_) => {
-            let host = host.to_ascii_lowercase();
-            host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local")
-        }
+    let plain = authority.as_str() == host
+        || uri
+            .port_u16()
+            .is_some_and(|port| authority.as_str() == format!("{host}:{port}"));
+    if uri.scheme_str() != Some("wss") || !plain {
+        return false;
+    }
+    if let Some(v6) = host.strip_prefix('[') {
+        let v6 = v6
+            .strip_suffix(']')
+            .and_then(|v6| v6.parse::<Ipv6Addr>().ok());
+        return v6.is_some_and(|ip| is_public(ip.into()));
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return is_public(ip.into());
+    }
+    let name = host.to_ascii_lowercase();
+    let name = name.strip_suffix('.').unwrap_or(&name);
+    let Some((_, last)) = name.rsplit_once('.') else {
+        return false;
     };
-    !host.is_empty() && !local && !authority.contains('@')
+    // A name ending in a number is an address in another spelling.
+    let numeric = last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
+    let local = ["localhost", "local", "lan", "internal"].contains(&last)
+        || name == "home.arpa"
+        || name.ends_with(".home.arpa");
+    let letters = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    !numeric && !local && name.bytes().all(letters)
+}
+
+/// Whether an address is on the public internet, as far as its number says.
+fn is_public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            // Also "this network", the shared space of carriers and VPNs, and
+            // the reserved top.
+            !(ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || a >= 240)
+        }
+        IpAddr::V6(ip) => {
+            let s = ip.segments();
+            let v4 = |high: u16, low: u16| {
+                let [a, b] = high.to_be_bytes();
+                let [c, d] = low.to_be_bytes();
+                is_public(Ipv4Addr::new(a, b, c, d).into())
+            };
+            match s {
+                // NAT64 and 6to4 carry an IPv4 address.
+                [0x64, 0xff9b, 0, 0, 0, 0, high, low] => v4(high, low),
+                [0x2002, high, low, ..] => v4(high, low),
+                // Otherwise only global unicast.
+                _ => s[0] & 0xe000 == 0x2000,
+            }
+        }
+    }
 }
 
 /// `<number>-<word>[-<word>…]`.
@@ -303,9 +347,10 @@ impl Wormhole {
     /// [`CoreError::WrongCode`] when the code is wrong.
     pub(crate) async fn receive(&self, code: Code) -> Result<Incoming> {
         let servers = self.servers();
+        let linked = code.mailbox.is_some();
         let url = code.mailbox.unwrap_or(servers.mailbox);
         let work = async {
-            let mut mailbox = mailbox::join(&url, &code.code).await?;
+            let mut mailbox = mailbox::join(&url, &code.code, linked).await?;
             let mut theirs = Hints::default();
             loop {
                 let message = mailbox.read().await?;
@@ -950,6 +995,50 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    /// A link's server is public, however its address is spelled.
+    #[test]
+    fn a_link_server_that_looks_local_is_refused() {
+        for server in [
+            "127.1",
+            "2130706433",
+            "0x7f.1",
+            "localhost.",
+            "LOCALHOST",
+            "router.local.",
+            "router",
+            "nas.lan",
+            "nas.home.arpa",
+            "nas.internal",
+            "100.100.1.1",
+            "0.0.0.1",
+            "169.254.169.254",
+            "[fe80::1%251]",
+            "[::ffff:10.0.0.1]",
+            "[::127.0.0.1]",
+            "[64:ff9b::a00:1]",
+            "::1",
+            "[::1",
+            "127.0.0.1:1:2",
+            "example.org\\@127.0.0.1",
+        ] {
+            let uri = format!("wormhole-transfer:4-a?rendezvous=wss://{server}");
+            assert!(parse_code(&uri).unwrap().is_err(), "{server}");
+        }
+        for server in [
+            "example.org.",
+            "a.example.org:443",
+            "8.8.8.8",
+            "[2606:4700::1111]",
+        ] {
+            let uri = format!("wormhole-transfer:4-a?rendezvous=wss://{server}");
+            assert!(parse_code(&uri).unwrap().is_ok(), "{server}");
+        }
+        for ip in ["10.0.0.1", "127.0.0.1", "::1", "fd00::1", "2002:7f00:1::"] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(is_public("64:ff9b::808:808".parse().unwrap()));
     }
 
     #[test]

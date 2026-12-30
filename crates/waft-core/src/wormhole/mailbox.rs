@@ -5,21 +5,28 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
+use hyper::Uri;
 use n0_future::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tokio_websockets::{ClientBuilder, Limits, MaybeTlsStream, Message, WebSocketStream};
+use tokio_websockets::{
+    ClientBuilder, Connector, Limits, MaybeTlsStream, Message, WebSocketStream,
+};
 
-use super::{APPID, open, phase_key, seal, tls_connector};
+use super::{APPID, is_public, open, phase_key, seal, tls_connector};
 use crate::error::{CoreError, Result};
 use crate::platform::random_bytes;
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Ws = WebSocketStream<Capped<MaybeTlsStream<TcpStream>>>;
 
 /// How long the server gets for each step that is its own to answer:
 /// connecting, its welcome, a nameplate, a mailbox, the version message. The
@@ -28,6 +35,8 @@ const SERVER_WAIT: Duration = Duration::from_secs(30);
 /// The biggest frame the server may send. Wormhole's messages are small; an
 /// offer with a long name is a few KiB.
 const MAX_FRAME: usize = 1 << 20;
+/// The most bytes read before the WebSocket upgrade is done.
+const MAX_UPGRADE: usize = 16 << 10;
 /// How many of the other side's messages may wait unread.
 const MAX_INBOX: usize = 32;
 
@@ -68,7 +77,7 @@ pub(super) struct Pending {
 /// Opens a new nameplate as the sender. Returns its full code (`words` after
 /// the nameplate) and the key exchange, waiting for whoever types it.
 pub(super) async fn allocate(url: &str, words: &str) -> Result<Pending> {
-    let mut server = Server::connect(url).await?;
+    let mut server = Server::connect(url, false).await?;
     server.send(json!({ "type": "allocate" })).await?;
     let allocated = within(server.expect("allocated")).await?;
     let nameplate = allocated["nameplate"]
@@ -80,8 +89,9 @@ pub(super) async fn allocate(url: &str, words: &str) -> Result<Pending> {
 }
 
 /// Joins the nameplate `code` names, as the receiver, and runs the PAKE.
-pub(super) async fn join(url: &str, code: &str) -> Result<Mailbox> {
-    let server = Server::connect(url).await?;
+/// `linked`: a link named `url`, so it must be a public server.
+pub(super) async fn join(url: &str, code: &str, linked: bool) -> Result<Mailbox> {
+    let server = Server::connect(url, linked).await?;
     Pending {
         server,
         code: code.to_owned(),
@@ -159,21 +169,9 @@ impl Pending {
 }
 
 impl Server {
-    async fn connect(url: &str) -> Result<Self> {
+    async fn connect(url: &str, linked: bool) -> Result<Self> {
         tracing::debug!(%url, "wormhole: connecting to the mailbox");
-        let connector = tls_connector();
-        let client = ClientBuilder::new()
-            .uri(url)
-            .map_err(|_| CoreError::invalid("the Wormhole server address is malformed"))?
-            .connector(&connector)
-            .limits(Limits::default().max_payload_len(Some(MAX_FRAME)));
-        let (ws, _) = within(async {
-            client.connect().await.map_err(|e| {
-                tracing::warn!(%url, error = %e, "wormhole: mailbox connection failed");
-                CoreError::network("can't reach the Wormhole server")
-            })
-        })
-        .await?;
+        let ws = within(dial(url, linked)).await?;
         let mut server = Self {
             ws: Some(ws),
             side: HEXLOWER.encode(&random_bytes::<5>()),
@@ -238,6 +236,12 @@ impl Server {
     async fn next(&mut self) -> Result<Value> {
         let hung_up = || CoreError::network("the Wormhole server hung up");
         loop {
+            // Reading a ping queues its pong: send it before reading more, so
+            // that a server which reads nothing cannot grow the queue.
+            timeout(SERVER_WAIT, self.ws()?.flush())
+                .await
+                .map_err(|_| CoreError::network("the Wormhole server stopped answering"))?
+                .map_err(|_| hung_up())?;
             let frame = self
                 .ws()?
                 .next()
@@ -394,6 +398,95 @@ impl Drop for Server {
     }
 }
 
+/// Opens the WebSocket to `url`. If a link named it (`linked`), every address
+/// of the server must be public, and one of those is used.
+async fn dial(url: &str, linked: bool) -> Result<Ws> {
+    let malformed = || CoreError::invalid("the Wormhole server address is malformed");
+    let unreached = |error: &dyn std::fmt::Display| {
+        tracing::warn!(%url, %error, "wormhole: mailbox connection failed");
+        CoreError::network("can't reach the Wormhole server")
+    };
+    let uri: Uri = url.parse().map_err(|_| malformed())?;
+    let host = uri.host().ok_or_else(malformed)?;
+    let host = host.trim_matches(['[', ']']).to_owned();
+    let tls = uri.scheme_str() == Some("wss");
+    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+    let found: Vec<_> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|e| unreached(&e))?
+        .collect();
+    if linked && !found.iter().all(|a| is_public(a.ip())) {
+        return Err(CoreError::invalid(
+            "this Wormhole link names a mailbox server Waft won't use",
+        ));
+    }
+    let tcp = TcpStream::connect(&found[..])
+        .await
+        .map_err(|e| unreached(&e))?;
+    let connector = if tls {
+        tls_connector()
+    } else {
+        Connector::Plain
+    };
+    let stream = connector
+        .wrap(&host, tcp)
+        .await
+        .map_err(|e| unreached(&e))?;
+    let capped = Capped {
+        stream,
+        left: Some(MAX_UPGRADE),
+    };
+    let (mut ws, _) = ClientBuilder::from_uri(uri)
+        .limits(Limits::default().max_payload_len(Some(MAX_FRAME)))
+        .connect_on(capped)
+        .await
+        .map_err(|e| unreached(&e))?;
+    ws.get_mut().left = None;
+    Ok(ws)
+}
+
+/// A stream that fails once more than `left` bytes were read, while set.
+struct Capped<S> {
+    stream: S,
+    left: Option<usize>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Capped<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
+        if let Some(left) = self.left {
+            let Some(left) = left.checked_sub(buf.filled().len() - before) else {
+                return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+            };
+            self.left = Some(left);
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Capped<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 /// A message for the server, with the id it acks.
 fn frame(mut message: Value) -> Message {
     message["id"] = HEXLOWER.encode(&random_bytes::<2>()).into();
@@ -405,4 +498,69 @@ async fn within<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     timeout(SERVER_WAIT, work)
         .await
         .map_err(|_| CoreError::network("the Wormhole server stopped answering"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio_websockets::ServerBuilder;
+
+    use super::*;
+
+    async fn server() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    /// A server a link named is checked again at the addresses its name has.
+    #[tokio::test]
+    async fn a_link_server_at_a_local_address_is_not_dialled() {
+        let (listener, url) = server().await;
+        let error = join(&url, "4-a-b", true).await.err();
+        assert!(matches!(error, Some(CoreError::InvalidInput { .. })));
+        let dialled = timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(dialled.is_err(), "nothing connects");
+    }
+
+    #[tokio::test]
+    async fn an_endless_upgrade_answer_is_cut_off() {
+        let (listener, url) = server().await;
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 101 x\r\na: ").await;
+            while stream.write_all(&[b'a'; 4096]).await.is_ok() {}
+        });
+        let joined = timeout(Duration::from_secs(5), join(&url, "1-a-b", false)).await;
+        assert!(joined.expect("the answer was read on and on").is_err());
+    }
+
+    /// A server that pings and never reads is not read on and on, as each ping
+    /// would leave a pong waiting.
+    #[tokio::test]
+    async fn a_server_that_only_pings_is_no_longer_read() {
+        let (listener, url) = server().await;
+        let pinging = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (_, ws) = ServerBuilder::new().accept(stream).await.unwrap();
+            let mut stream = ws.into_inner();
+            // Pings of 125 bytes, as raw frames: 32 MiB of them.
+            let mut ping = vec![0x89, 125];
+            ping.resize(127, 0);
+            let pings = ping.repeat(500);
+            let flood = async {
+                for _ in 0..500 {
+                    if stream.write_all(&pings).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            timeout(Duration::from_secs(3), flood).await
+        };
+        tokio::select! {
+            sent = pinging => assert!(sent.is_err(), "every ping was read"),
+            joined = join(&url, "1-a-b", false) => panic!("{:?}", joined.err()),
+        }
+    }
 }
