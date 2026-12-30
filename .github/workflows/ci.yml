@@ -329,6 +329,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     # Intel: GitHub often drops jobs that wait for an ARM Mac. `package` still builds for both on main.
+    # GitHub ends its Intel Macs in fall 2027: move back to an ARM one before that.
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
