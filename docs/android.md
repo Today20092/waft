@@ -82,7 +82,7 @@ The core, `PresenceService` and the process outlive the window (#751). Four piec
 - **`lib.rs` refuses the exit** Tauri asks for when its last window closes, and answers `RunEvent::ActivityRequested` with a new window when Waft is opened again. Without that window the screen stays blank. Its label is `main<activity id>`, since the old window can still be closing; `capabilities/` therefore allow `main*`.
 - **Plugins load once per process.** `WaftPlugin` moves to the new Activity in `onResume`, and `MainActivity` hands it the intent that opened it.
 - **`MainActivity.onDestroy` destroys the WebView.** Tauri doesn't, and a page left running would take shares meant for the new one.
-- **`MainActivity` handles Back** (#901). Tauri's `AppPlugin` does too, but only for the first Activity it loaded with. Without this, Back closes a reopened Waft from any screen. `node scripts/android-back-check.mjs` checks it on an emulator, and CI runs that after `smoke`.
+- **`MainActivity` handles Back** (#901). Tauri's `AppPlugin` does too, but only for the first Activity it loaded with. Without this, Back closes a reopened Waft from any screen. `node scripts/android-back-check.mjs` checks it on an emulator, and CI runs that after `smoke`. On Android 17 use Waft Dev for it: the ordinary build's process crashes as its window closes (#912).
 
 When no service runs (nobody may send to this phone, or Wake by push is on), Android may still end the process. To test, press Home, then `adb shell am stack remove <task id>` (from `dumpsys activity activities`); `pidof` must give the same process afterwards, and a send must arrive.
 

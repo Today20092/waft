@@ -5,7 +5,7 @@
 //     node scripts/android-back-check.mjs
 //
 // Needs a debug build. WAFT_DEVICE=<adb serial> picks the emulator (default emulator-5554), so an
-// attached phone is left alone. WAFT_DEV=1 drives Waft Dev.
+// attached phone is left alone. WAFT_DEV=1 drives Waft Dev; use it on Android 17 (#912).
 
 import { execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -127,9 +127,10 @@ async function checkBack(when) {
 		if (!inFront()) await open()
 		const been = ['/']
 		for (const [control, shows] of trail) {
-			await until(() => evaluate(`!!${control}`))
-			await evaluate(`${control}.click()`)
-			if (!(await until(async () => (await where()) === shows)))
+			// Again until the page answers: a slow emulator can lose the call.
+			const tap = `!!${control} && (${control}.click(), true)`
+			await until(async () => (await where()) === shows || evaluate(tap), 15)
+			if (!(await until(async () => (await where()) === shows, 15)))
 				throw new Error(`${when}: no ${shows}, but ${await where()}`)
 			been.push(shows)
 		}
@@ -165,14 +166,17 @@ try {
 	const first = pid()
 	await checkBack('cold start')
 	await open()
+	// Else the next round is a cold start too, and proves nothing.
+	check('the process outlived its window', pid() === first, 'a cold start')
 	await checkBack('reopened after Back')
 	await open()
 	swipeAway()
 	check('a swipe in Recents closes the window', await windowGone())
 	await open()
+	// With Wake by push no service holds the process, so Android may end it here (docs/android.md).
+	if (pid() !== first)
+		console.log('note: Android ended the process, so this is a cold start')
 	await checkBack('reopened after Recents')
-	// Else the last rounds were cold starts too, and proved nothing.
-	check('one process all along', pid() === first, `${first}, then ${pid()}`)
 } catch (error) {
 	failed++
 	console.log('FAIL', error.message)
