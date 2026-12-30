@@ -1014,6 +1014,8 @@ impl Inner {
             if asks && contact.kind == ContactKind::Person && contact.my_device_request.is_none() {
                 contact.my_device_request = Some(MyDeviceRequest::Sent);
             }
+            // A sync that forgot the old contact may have unpaired it just now.
+            self.import_paired_contact(contact);
         })?;
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);

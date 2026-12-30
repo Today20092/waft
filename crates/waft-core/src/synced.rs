@@ -268,7 +268,7 @@ pub(crate) struct View {
     pub removed: Vec<(String, u64)>,
 }
 
-/// What merging a member's [`Synced`] asks this device to do, in order.
+/// What merging a member's [`Synced`] asks this device to do.
 #[derive(Debug, Default)]
 pub(crate) struct SyncEffects {
     /// Whether it carried a digest, which only a newer member sends.
@@ -648,17 +648,21 @@ impl Inner {
                 removed: self.synced.removed(),
             };
             fx = view.merge(synced, &self.node.device_id());
+            // Here, so a new pairing's record is never the one that goes.
+            for id in &fx.forget {
+                self.unpair(id);
+            }
             (fx.forget.clone(), std::mem::take(&mut fx.upsert))
         });
         for synced in fx.reply {
             self.send_synced(from, synced);
         }
-        for (id, at) in &fx.removed {
-            self.synced.set_removed(id, *at);
-        }
         let Ok(ids) = saved else {
             return fx.digested;
         };
+        for (id, at) in &fx.removed {
+            self.synced.set_removed(id, *at);
+        }
         for id in &fx.forget {
             let _ = self.forgotten(id);
         }
@@ -1153,6 +1157,24 @@ mod tests {
         a.core.shutdown().await;
     }
 
+    /// Or my other devices would think it is gone here, and not say so again.
+    #[tokio::test]
+    async fn a_removal_that_could_not_be_saved_leaves_no_entry() {
+        let storage = Arc::new(crate::platform::MemoryStorage::default());
+        let platform = Arc::new(crate::platform::test_double::PlainPlatform::default());
+        let core = crate::Core::start(platform, storage.clone()).await.unwrap();
+        let inner = &core.inner;
+        let (me, id) = (ContactId(key()), ContactId(key()));
+        inner.contacts.upsert(person(&id.0, "Sam")).unwrap();
+        *lock(&storage.fail_saves) = Some(("contacts", 1));
+        inner.on_synced(&me, says(&id, 101, true));
+        assert!(inner.contacts.get(&id).is_some());
+        assert!(inner.synced.removed().is_empty());
+        inner.on_synced(&me, says(&id, 101, true));
+        assert!(inner.contacts.get(&id).is_none(), "taken the next time");
+        core.shutdown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pairing_that_crosses_an_older_removal_is_kept() {
         let a = crate::tests_network::Device::start("Alpha").await;
@@ -1163,16 +1185,21 @@ mod tests {
         for round in 0..1000 {
             inner.synced.set_removed(&id.0, None);
             inner.contacts.upsert(person(&id.0, "Sam")).unwrap();
+            let pairing = inner.contacts.get(&id).unwrap();
             let start = std::sync::Barrier::new(2);
             std::thread::scope(|s| {
                 s.spawn(|| {
                     start.wait();
+                    // PeerDrop keeps the pairing first.
+                    inner.import_paired_contact(&pairing);
                     (inner.save_paired(peer, "Sam", DeviceKind::Phone)).unwrap();
                 });
                 start.wait();
                 inner.on_synced(&me, says(&id, 101, true));
             });
             assert!(inner.contacts.get(&id).is_some(), "round {round}");
+            let paired = inner.app_state.paired(&id.0).unwrap();
+            assert!(paired.is_some(), "PeerDrop trusts it, round {round}");
         }
         a.core.shutdown().await;
     }
