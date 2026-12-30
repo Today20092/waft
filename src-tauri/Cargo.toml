@@ -68,6 +68,7 @@ tauri-plugin-updater = "2.14"
 tauri-plugin-haptics = "2"
 
 [target.'cfg(windows)'.dependencies]
+# windows: on 0.62 as Tauri is, or a second copy would be built.
 windows-native-keyring-store = "1"
 windows = { version = "0.62", features = [
   "UI_ViewManagement",
@@ -105,6 +106,7 @@ zbus = "5"
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 data-encoding = "2.8"
+# On 0.21: its types come from Tauri and android-native-keyring-store, which use 0.21.
 jni = "0.21"
 
 [lints]

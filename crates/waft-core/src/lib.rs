@@ -54,6 +54,9 @@ pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
 pub use held::{HeldFor, HeldSend, Holding};
 pub use history::HistoryEntry;
+/// The crypto of every TLS connection Waft opens itself: what iroh uses for its own.
+#[cfg(not(target_family = "wasm"))]
+pub use iroh::tls::default_provider as tls_provider;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use notify::{

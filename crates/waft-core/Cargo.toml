@@ -41,6 +41,7 @@ iroh-mdns-address-lookup = "0.6.1"
 # Finds contacts through the Mainline DHT while n0's DNS server can't be reached
 # (#312): the DHT that iroh-mainline-address-lookup uses, and its signed records.
 iroh-dns = "1.6"
+# On 0.7 as iroh-mainline-address-lookup 0.6 (through PeerDrop) is: 0.8 would ship a second DHT.
 n0-mainline = "0.7"
 getrandom = "0.3"
 tokio = { workspace = true, features = ["rt", "net", "fs", "io-util", "time"] }
