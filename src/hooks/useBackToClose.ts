@@ -29,8 +29,9 @@ function goBack() {
 
 /** Runs `go` once a closing sheet's back has landed, or it would undo a
  * navigation made meanwhile. */
-export const afterSheets = (go: () => void) =>
-	settling ? void settling.then(go) : go()
+export const afterSheets = (go: () => void): void =>
+	// Asks again: another sheet's back may have started meanwhile.
+	settling ? void settling.then(() => afterSheets(go)) : go()
 
 /**
  * Back (Android's swipe or button, the browser's back) closes the open sheet
@@ -55,8 +56,7 @@ export function useBackToClose(
 			depth = depthOf(history.state) + 1
 			history.pushState({ ...history.state, waftSheet: depth }, '')
 		}
-		if (settling) void settling.then(push)
-		else push()
+		afterSheets(push)
 		const onPop = () => {
 			if (depth === 0 || depthOf(history.state) >= depth) return
 			actions.current?.close()
@@ -69,8 +69,11 @@ export function useBackToClose(
 			window.removeEventListener('popstate', onPop)
 			clearTimeout(retry)
 			// Closed some other way (button, swipe down, Escape): drop our entry,
-			// unless the app already navigated on top of it.
-			if (depth > 0 && depthOf(history.state) === depth) goBack()
+			// unless the app already navigated on top of it. A sheet inside this
+			// one, closing with it, drops its own first.
+			afterSheets(() => {
+				if (depth > 0 && depthOf(history.state) === depth) goBack()
+			})
 		}
 	}, [open, actions])
 }

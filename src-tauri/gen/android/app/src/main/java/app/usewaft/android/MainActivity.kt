@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -20,9 +21,23 @@ class MainActivity : TauriActivity() {
 
   private var page: WebView? = null
 
+  // Tauri's own Back handler stays with the first Activity and its page, so one
+  // opened later had none, and Back closed Waft. On only while there is a page to
+  // go back to: otherwise Android animates leaving Waft.
+  private val back = object : OnBackPressedCallback(false) {
+    override fun handleOnBackPressed() {
+      page?.goBack()
+    }
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     page = webView
+  }
+
+  override fun onWebViewHistoryChanged(webView: WebView) {
+    super.onWebViewHistoryChanged(webView)
+    back.isEnabled = webView.canGoBack()
   }
 
   override fun onDestroy() {
@@ -60,6 +75,7 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     NetworkWatch.beforeSockets(applicationContext)
     super.onCreate(savedInstanceState)
+    onBackPressedDispatcher.addCallback(this, back)
     // The plugin reads the first Activity's intent as it loads. It loads once
     // per process, so hand it the intent that opened a later one.
     if (WakeService.coreRunning) PluginManager.onNewIntent(this.intent)

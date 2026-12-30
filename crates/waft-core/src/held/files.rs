@@ -90,26 +90,32 @@ impl HeldStore {
             })
     }
 
-    pub(super) fn sweep_files(&self, records: &[Record]) {
+    /// Deletes data folders no record names, and says how many.
+    pub(super) fn sweep_files(&self) -> usize {
         let Some(root) = self.blobs.held_dir() else {
-            return;
+            return 0;
         };
         let Ok(entries) = root.join("held").read_dir() else {
-            return;
+            return 0;
         };
-        let live: std::collections::HashSet<_> = records
+        // Listed before the records are read: a send that arrives meanwhile
+        // gets its record before its folder, so its folder is never taken.
+        let entries: Vec<_> = entries.flatten().collect();
+        let live: std::collections::HashSet<_> = lock(&self.items)
             .iter()
             .filter_map(|r| Some(r.files.as_ref()?.at(root)))
             .collect();
-        for entry in entries.flatten() {
+        let mut swept = 0;
+        for entry in entries {
             let path = entry.path();
             let ours = entry.file_name().to_str().is_some_and(|name| {
                 name.len() == 32 && data_encoding::HEXLOWER.decode(name.as_bytes()).is_ok()
             });
             if ours && !live.contains(&path) && entry.file_type().is_ok_and(|t| t.is_dir()) {
-                let _ = std::fs::remove_dir_all(path);
+                swept += usize::from(std::fs::remove_dir_all(path).is_ok());
             }
         }
+        swept
     }
 
     /// Migrates pre-PeerDrop-v2 held sends (`files: None`) from `blobs` into
