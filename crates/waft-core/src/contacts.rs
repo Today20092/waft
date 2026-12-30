@@ -630,13 +630,33 @@ impl Contacts {
                 taken.push(id);
             }
             if taken.is_empty() {
-                return Err(CoreError::invalid(format!(
-                    "Waft keeps at most {MAX_CONTACTS} contacts. Forget one to add another."
-                )));
+                return Err(too_many());
             }
             Ok(())
         })?;
         Ok(taken)
+    }
+
+    /// Edits the contact `id`, or `new` if there is none, in one step: a change
+    /// that comes in meanwhile, such as an ask to join My devices, isn't lost.
+    fn update_or_add(
+        &self,
+        id: &ContactId,
+        new: impl FnOnce() -> Contact,
+        edit: impl FnOnce(&mut Contact),
+    ) -> Result<()> {
+        self.change(|list| {
+            let at = match list.iter().position(|c| &c.id == id) {
+                Some(at) => at,
+                None if list.len() >= MAX_CONTACTS => return Err(too_many()),
+                None => {
+                    list.push(new());
+                    list.len() - 1
+                }
+            };
+            edit(&mut list[at]);
+            Ok(())
+        })
     }
 
     /// The live presence link to `peer`, if it is online.
@@ -933,6 +953,12 @@ fn link_outcome(old: Option<OldLink>, preferred: bool) -> Linked {
     }
 }
 
+fn too_many() -> CoreError {
+    CoreError::invalid(format!(
+        "Waft keeps at most {MAX_CONTACTS} contacts. Forget one to add another."
+    ))
+}
+
 /// A name with something visible in it, after [`text::clean_name`].
 fn valid_name(name: &str) -> Result<String> {
     let name = text::clean_name(name);
@@ -957,30 +983,32 @@ impl Inner {
         kind: DeviceKind,
     ) -> Result<ContactId> {
         let id = ContactId(peer.to_string());
-        let mut contact = self.contacts.get(&id).unwrap_or_else(|| {
-            let mut new = Contact::new(id.clone(), name, kind);
-            new.holder_only = self.platform.headless();
-            new
-        });
-        contact.blocked = false;
-        contact.introduced = false;
-        contact.paired_at_ms = now_ms();
-        contact.touch();
-        if let Ok(name) = valid_name(name) {
-            contact.own_name = name.clone();
-            if !contact.renamed {
-                contact.name = name;
-            }
-        }
+        let holder_only = self.platform.headless();
         // A headless holder asks to join My devices before the link is kept,
         // so the greeting on whichever link wins carries the ask (#427).
-        if self.platform.headless_invite() == crate::HeadlessInvite::Owner
-            && contact.kind == ContactKind::Person
-            && contact.my_device_request.is_none()
-        {
-            contact.my_device_request = Some(MyDeviceRequest::Sent);
-        }
-        self.contacts.upsert(contact)?;
+        let asks = self.platform.headless_invite() == crate::HeadlessInvite::Owner;
+        let new = || {
+            let mut new = Contact::new(id.clone(), name, kind);
+            new.holder_only = holder_only;
+            new
+        };
+        // In one step: a device paired again over a live link can ask to join
+        // My devices while this runs, and it asks only once (#892).
+        self.contacts.update_or_add(&id, new, |contact| {
+            contact.blocked = false;
+            contact.introduced = false;
+            contact.paired_at_ms = now_ms();
+            contact.touch();
+            if let Ok(name) = valid_name(name) {
+                contact.own_name = name.clone();
+                if !contact.renamed {
+                    contact.name = name;
+                }
+            }
+            if asks && contact.kind == ContactKind::Person && contact.my_device_request.is_none() {
+                contact.my_device_request = Some(MyDeviceRequest::Sent);
+            }
+        })?;
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
         Ok(id)
