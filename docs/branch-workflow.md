@@ -64,7 +64,7 @@ git push --force-with-lease
 
 Decided by the owner on 30 December 2026. It is the same rule as PeerDrop's.
 
-**An agent merges a pull request of this repository** when every check on its head commit is green, `ponytail-review` included. The bot reviews every pull request that is ready (owner, 30 December 2026). Pull requests that change only Markdown keep their own rule in [AGENTS.md](../AGENTS.md).
+**An agent merges a pull request of this repository** when every check on its head commit is green, `ponytail-review` included. The bot reviews every pull request that is ready (owner, 30 December 2026). Docs-only pull requests keep their own rule in [AGENTS.md](../AGENTS.md), except a change to this rule.
 
 **Two kinds of change need more than that:** security (cryptography, saved keys and secrets, pairing, codes, who may send or read, path checks) and the checks themselves (CI workflows, hooks, `deny.toml`, `pnpm check:*`, this rule). The review of the head commit is a comment on the pull request, by the bot or another agent that did not write the change. For these the bot also asks a reviewer from another model family. The comment also answers: what can a stranger now do, read or skip that they could not before? Every "must fix" is fixed before the merge.
 
@@ -83,7 +83,7 @@ A pull request that says it waits for something, such as a test on real phones, 
    gh pr merge <pr> --squash --auto
    ```
 
-A later push is reviewed again, only for what changed. A plain merge of `main` keeps the result, after a few minutes. `ponytail-review` is not a required check on GitHub: when the bot is down (the status is missing or pending for more than 3 hours, or says "error"), an agent that did not write the change reviews it and comments.
+Turn auto-merge off before you push again (`gh pr merge <pr> --disable-auto`), or GitHub can merge the new commit unreviewed. A later push is reviewed again, only for what changed. A plain merge of `main` keeps the result, after a few minutes. `ponytail-review` is not a required check on GitHub: when the bot is down (the status is missing or pending for more than 3 hours, or says "error"), an agent that did not write the change reviews it and comments.
 
 Leave out `--delete-branch` (`-d`): after the merge, gh switches the local checkout to `main`, which can be the shared one. The git guard hook blocks it.
 
