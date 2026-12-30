@@ -478,6 +478,10 @@ impl Inner {
         if crate::history::now_ms() >= local_expiry {
             return Ok((HeldOutcome::Expired, None));
         }
+        // So can unplugging the drive its data is on.
+        if self.node.blobs.held_missing() || self.held.away(&root.to_string(), target) {
+            return Err(CoreError::network("the held data isn't there"));
+        }
         let hold = SendHold {
             root,
             size,
