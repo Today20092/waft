@@ -4890,9 +4890,9 @@ dependencies = [
 
 [[package]]
 name = "peerdrop-wormhole"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13212cd400df2e8353e42ae894f9c93d73b19a2ce9c91d349ea5dfd2abb28971"
+checksum = "d7da977b769673712cf26f662d04b928fa7f3fc3df18a025230138df69ba8c5c"
 dependencies = [
  "blake3",
  "bytes",

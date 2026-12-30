@@ -218,9 +218,11 @@ still ran 0.16.0.
 
 ### Waft ↔ the Magic Wormhole program (#843, 2026-12-30)
 
-On one Windows PC: `waft-core` with the `peerdrop-wormhole` 0.1.0 crate, against the Python program 0.25.0, with
+On one Windows PC: `waft-core` with the `peerdrop-wormhole` crate, against the Python program 0.25.0, with
 a mailbox server and a transit relay of its own on loopback. Generated files, compared by hash. Waft ran as the
-ignored tests in `tests_network/codes.rs`, not as an app window.
+ignored tests in `tests_network/codes.rs`, not as an app window. The rows ran with 0.1.0; with 0.1.1, which needs
+a folder's room only once, the received folder, the refusal and the cancel ran again and passed, and a 400 MB folder
+took at most 402 MB on disk.
 
 | Case                                     | Waft sends                             | Waft receives                                |
 | ---------------------------------------- | -------------------------------------- | -------------------------------------------- |
