@@ -24,6 +24,7 @@ jobs:
       site: ${{ steps.filter.outputs.site == 'true' }}
       rust: ${{ steps.filter.outputs.rust == 'true' }}
       peerdrop: ${{ steps.filter.outputs.peerdrop == 'true' }}
+      holder: ${{ steps.filter.outputs.holder == 'true' }}
       android: ${{ steps.filter.outputs.android == 'true' }}
       ios: ${{ steps.filter.outputs.ios == 'true' }}
       ios_only: ${{ steps.filter.outputs.ios_only == 'true' }}
@@ -56,6 +57,12 @@ jobs:
               - 'scripts/bench.mjs'
               - 'bench/**'
               - '.github/actions/bench/**'
+              - '.github/workflows/ci.yml'
+            # What only the holder's image reads: a PR builds it for these, main for any Rust change.
+            holder:
+              - 'crates/waft-holder/**'
+              - 'Cargo.lock'
+              - 'scripts/{smoke-holder.sh,bench.mjs}'
               - '.github/workflows/ci.yml'
             android:
               - '{crates,src-tauri,vendor,.cargo}/**'
@@ -314,6 +321,33 @@ jobs:
       - uses: ./.github/actions/peerdrop
         if: needs.changes.outputs.peerdrop == 'true'
 
+  # The Docker image, on a machine of each architecture. Nothing is published:
+  # the images are kept as artifacts for a few days (docs/headless-holder.md).
+  holder-image:
+    needs: changes
+    if: needs.changes.outputs.holder == 'true' || (github.event_name == 'push' && needs.changes.outputs.rust == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: docker build --platform linux/${{ matrix.arch }} -f crates/waft-holder/Dockerfile -t waft-holder .
+      - run: bash scripts/smoke-holder.sh
+      - uses: ./.github/actions/bench
+        with:
+          group: holder
+      - run: docker save waft-holder | gzip > waft-holder-${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: waft-holder-${{ matrix.arch }}
+          path: waft-holder-${{ matrix.arch }}.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
   # cargo deny: licences (deny.toml) and RustSec advisories; dependency review for new packages.
   licences:
     uses: ./.github/workflows/licences.yml
@@ -461,6 +495,7 @@ jobs:
         transfer,
         rust,
         rust-macos,
+        holder-image,
         licences,
         package,
         android,
