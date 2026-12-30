@@ -14,10 +14,11 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
+use n0_future::task::AbortHandle;
 use n0_future::{BufferedStreamExt, StreamExt};
 use serde::Deserialize;
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio::time::timeout;
 
 use super::{API, Info, LocalSend, Peer, encode};
@@ -37,6 +38,9 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// Files uploading at once, each on its own connection.
 const UPLOADS_AT_ONCE: usize = 4;
 const MAX_ANSWER: usize = 4 << 20;
+/// The longest session id or file token a receiver may hand out: they go into
+/// the path of every upload.
+const MAX_SECRET: usize = 256;
 
 /// One file to upload, already in the blob store.
 pub(crate) struct OutFile {
@@ -235,7 +239,6 @@ impl LocalSend {
         // Armed before the answer: a send cancelled while the person chooses
         // still tells the device, once the session id arrives.
         let (armed, session) = oneshot::channel();
-        let mut cancel = CancelOnDrop(Some((client.clone(), session)));
         let asking = {
             let client = client.clone();
             n0_future::task::spawn(async move {
@@ -243,7 +246,7 @@ impl LocalSend {
                     .post_json(&format!("{API}/prepare-upload"), &prepare, CHOOSE_WAIT)
                     .await?;
                 let accepted: Accepted = match response.status() {
-                    StatusCode::OK => read_json(response).await?,
+                    StatusCode::OK => read_accepted(response).await?,
                     // Nothing needed sending.
                     StatusCode::NO_CONTENT => return Ok(Answer::Nothing),
                     StatusCode::FORBIDDEN => return Ok(Answer::Declined),
@@ -257,6 +260,7 @@ impl LocalSend {
                 Ok(Answer::Accepted(accepted))
             })
         };
+        let mut cancel = CancelOnDrop(Some((client.clone(), session, asking.abort_handle())));
         let accepted = match asking.await {
             Ok(Ok(Answer::Accepted(accepted))) => accepted,
             Ok(Ok(Answer::Nothing)) => return Ok(true),
@@ -275,20 +279,29 @@ impl LocalSend {
         let sent = Arc::new(AtomicU64::new(0));
         // Each upload owns what it needs: borrowing here trips the compiler's
         // `Send` check on the spawned transfer.
+        let session: Arc<str> = encode(&accepted.session_id).into();
         let uploads: Vec<_> = files
             .iter()
             .enumerate()
             .filter_map(|(i, file)| {
                 let token = accepted.files.get(&i.to_string())?;
-                let path = format!(
-                    "{API}/upload?sessionId={}&fileId={i}&token={}",
-                    encode(&accepted.session_id),
-                    encode(token)
-                );
                 let (client, size) = (client.clone(), file.size);
-                let body = file_body(store, file.hash, sent.clone());
+                let (session, token) = (session.clone(), token.clone());
+                let read = Arc::new(AtomicU64::new(0));
+                let body = file_body(store, file.hash, sent.clone(), read.clone());
                 Some(async move {
+                    // Built when its turn comes, so only a few exist.
+                    let path = format!(
+                        "{API}/upload?sessionId={session}&fileId={i}&token={}",
+                        encode(&token)
+                    );
                     check_upload(client.post(&path, body, size).await?)?;
+                    // An OK before the last byte proves nothing.
+                    if read.load(Ordering::Relaxed) < size {
+                        return Err(CoreError::network(
+                            "the device answered before it had the file",
+                        ));
+                    }
                     Ok::<_, CoreError>(i)
                 })
             })
@@ -320,6 +333,16 @@ impl LocalSend {
     }
 }
 
+/// A yes to `/prepare-upload`, with a session id and tokens of sane length.
+async fn read_accepted(response: Response<Incoming>) -> Result<Accepted> {
+    let accepted: Accepted = read_json(response).await?;
+    let tokens = accepted.files.values().map(String::len);
+    if tokens.chain([accepted.session_id.len()]).max() > Some(MAX_SECRET) {
+        return Err(CoreError::network("the device's answer is unreadable"));
+    }
+    Ok(accepted)
+}
+
 /// What a device's answer to one upload means.
 fn check_upload(response: Response<Incoming>) -> Result<()> {
     match response.status() {
@@ -334,32 +357,52 @@ fn check_upload(response: Response<Incoming>) -> Result<()> {
     }
 }
 
-/// A file's bytes from the store, counting what has been read.
-fn file_body(store: &Store, hash: Hash, sent: Arc<AtomicU64>) -> Body {
+/// A file's bytes from the store, counting what has been read: of all files in
+/// `sent`, of this one in `read`.
+fn file_body(store: &Store, hash: Hash, sent: Arc<AtomicU64>, read: Arc<AtomicU64>) -> Body {
     let chunks = crate::transfer::blob_bytes(store, hash).map(move |chunk| {
         let chunk = chunk?;
         sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         Ok(Frame::data(chunk))
     });
     BodyExt::boxed_unsync(StreamBody::new(chunks))
 }
 
-/// Tells the device a send stopped half-way, unless defused: once its session
-/// id arrives, if it hasn't yet.
-struct CancelOnDrop(Option<(Client, oneshot::Receiver<String>)>);
+/// Tells the device a send stopped half-way, unless defused: by its session id,
+/// or without one while the person there is still choosing.
+struct CancelOnDrop(Option<(Client, oneshot::Receiver<String>, AbortHandle)>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
-        if let Some((client, session)) = self.0.take() {
-            n0_future::task::spawn(async move {
-                // Declined or never answered: there's no session to cancel.
-                let Ok(session) = session.await else { return };
-                let path = format!("{API}/cancel?sessionId={}", encode(&session));
+        let Some((client, mut session, asking)) = self.0.take() else {
+            return;
+        };
+        n0_future::task::spawn(async move {
+            let cancel = async |query: String| {
+                let path = format!("{API}/cancel{query}");
                 let empty = Full::new(Bytes::new())
                     .map_err(|never| match never {})
                     .boxed_unsync();
                 let _ = within(IDLE, client.post(&path, empty, 0)).await;
-            });
-        }
+            };
+            let id = match session.try_recv() {
+                Ok(id) => id,
+                // Declined or never answered: there's no session to cancel.
+                Err(TryRecvError::Closed) => return,
+                Err(TryRecvError::Empty) => {
+                    cancel(String::new()).await;
+                    // A yes that crossed it is cancelled by name; otherwise the
+                    // question's connection closes with its task.
+                    let id = session.try_recv();
+                    asking.abort();
+                    match id {
+                        Ok(id) => id,
+                        Err(_) => return,
+                    }
+                }
+            };
+            cancel(format!("?sessionId={}", encode(&id))).await;
+        });
     }
 }

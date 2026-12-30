@@ -98,8 +98,6 @@ pub(crate) struct Opened {
     /// The direct PeerDrop delivery id, when the sender said.
     pub(crate) delivery: Option<String>,
     pub(crate) standby: Option<String>,
-    /// The signed header allows another device to collect this copy.
-    pub(crate) shared: bool,
 }
 
 pub(crate) fn new_key() -> ContentKey {
@@ -303,7 +301,6 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
         plain: body.plain,
         delivery: body.delivery,
         standby: body.standby,
-        shared: body.recipients.len() > 1,
     })
 }
 

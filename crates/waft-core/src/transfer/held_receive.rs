@@ -2,7 +2,7 @@
 //! receiving now, so a send kept twice (ADR 0013, decision 7), or asked for
 //! directly and held beside it, is taken once.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use iroh_blobs::Hash;
@@ -49,9 +49,6 @@ pub(crate) type Answer = (Hash, u64);
 struct Book {
     written_ms: u64,
     entries: Answers,
-    // Only this device's pre-sync declines can answer a legacy standby.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    legacy: BTreeSet<Hash>,
     #[serde(skip)]
     dirty: bool,
 }
@@ -60,7 +57,7 @@ struct Book {
 #[serde(untagged)]
 enum Saved {
     Book(Book),
-    Dated(Answers),
+    // Receipts from Waft 0.16.0 and earlier.
     Legacy(Vec<String>),
 }
 
@@ -70,27 +67,10 @@ impl Book {
         match load_json::<Option<Saved>>(storage, name) {
             None => {}
             Some(Saved::Book(saved)) => book = saved,
-            Some(Saved::Dated(entries)) => {
-                for (key, until) in entries {
-                    book.entries.insert(key, until.max(forget_at(now)));
-                }
-                book.dirty = true;
-            }
             Some(Saved::Legacy(keys)) => {
                 for key in keys {
-                    // Old receipts were root + target (before #483, root
-                    // only). Old declines were already fingerprints.
-                    let hash = if name == RECEIVED {
-                        Hash::new(key)
-                    } else if let Ok(hash) = key.parse() {
-                        hash
-                    } else {
-                        continue;
-                    };
-                    if name == DECLINED {
-                        book.legacy.insert(hash);
-                    }
-                    book.entries.insert(hash, forget_at(now));
+                    // Root + target (before #483, root only).
+                    book.entries.insert(Hash::new(key), forget_at(now));
                 }
                 book.dirty = true;
             }
@@ -285,10 +265,6 @@ impl HeldReceives {
                 let before = book.entries.len();
                 book.entries.retain(|_, until| *until > now);
                 if before != book.entries.len() {
-                    let Book {
-                        entries, legacy, ..
-                    } = &mut *book;
-                    legacy.retain(|key| entries.contains_key(key));
                     book.dirty = true;
                 }
             }
@@ -324,12 +300,6 @@ impl HeldReceives {
         lock(&self.declined)
             .entries
             .contains_key(&decline_key(sender, attempt))
-    }
-
-    pub(crate) fn declined_before_sync(&self, sender: &str, attempt: &str) -> bool {
-        lock(&self.declined)
-            .legacy
-            .contains(&decline_key(sender, attempt))
     }
 
     pub(crate) fn elsewhere(&self, root: &str, target: &str, same: Option<&str>) -> bool {
@@ -515,12 +485,16 @@ mod tests {
     }
 
     #[test]
-    fn holder_copy_declines_survive_upgrade_then_are_pruned_from_storage() {
+    fn declines_survive_a_restart_then_are_pruned_from_storage() {
         let storage = Arc::new(MemoryStorage::default());
         let key = decline_key("sender", "attempt");
-        // Before expiry dates the file was just a list of fingerprints.
-        save_json(storage.as_ref(), DECLINED, &[key]).unwrap();
         let start = 1_000;
+        let book = Book {
+            written_ms: start,
+            entries: [(key, forget_at(start))].into(),
+            dirty: false,
+        };
+        save_json(storage.as_ref(), DECLINED, &book).unwrap();
         let day = 86_400_000;
         for now in [start, start + 30 * day] {
             let r = HeldReceives::load_at(storage.clone(), now);

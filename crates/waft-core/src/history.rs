@@ -20,7 +20,6 @@ use crate::transfer::{
 };
 
 const KEY: &str = "history";
-const SENDING: &str = "sending";
 /// Oldest entries drop off past this many.
 pub(crate) const MAX_ENTRIES: usize = 500;
 
@@ -680,23 +679,14 @@ pub(crate) struct History {
 
 impl History {
     pub(crate) fn load(storage: Arc<dyn Storage>, events: EventBus) -> Self {
-        // A current document supersedes the old key even if its cleanup failed.
         let stored = load_json_or(storage.as_ref(), KEY, salvage);
-        let (mut doc, legacy) = match stored.unwrap_or_else(|| Stored::Legacy(Vec::new())) {
-            Stored::Current(doc) => (doc, false),
-            Stored::Legacy(entries) => {
-                let sending = load_json_or(storage.as_ref(), SENDING, |raw| {
-                    valid_rows(serde_json::from_str(raw).unwrap_or_default())
-                });
-                (
-                    Document {
-                        entries,
-                        sending,
-                        ..Default::default()
-                    },
-                    true,
-                )
-            }
+        let mut doc = match stored.unwrap_or_else(|| Stored::Legacy(Vec::new())) {
+            Stored::Current(doc) => doc,
+            // Waft 0.16.0 and earlier kept a plain list of rows.
+            Stored::Legacy(entries) => Document {
+                entries,
+                ..Default::default()
+            },
         };
         if !doc.sending.is_empty() {
             doc.sending.sort_by_key(|end| end.row.started_at_ms);
@@ -710,8 +700,6 @@ impl History {
             if let Err(e) = save_json(storage.as_ref(), KEY, &doc) {
                 doc.not_saved = true;
                 log::warn!("could not save recovered History: {e}");
-            } else if legacy && let Err(e) = save_json(storage.as_ref(), SENDING, &doc.sending) {
-                log::warn!("could not clear legacy sends: {e}");
             }
         }
         for e in &mut doc.entries {
@@ -2352,35 +2340,15 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_sender_migrates_the_legacy_keys_once() {
+    fn a_plain_list_from_waft_0_16_0_still_loads() {
         let (h, _) = history();
         sent(&h, "earlier", "earlier", &[("c", RecipientState::Done)]);
         let storage = Arc::new(MemoryStorage::default());
         save_json(storage.as_ref(), KEY, &h.list()).unwrap();
-        sent(
-            &h,
-            "later",
-            "later",
-            &[(
-                "c",
-                RecipientState::Failed {
-                    error: CoreError::Unconfirmed,
-                },
-            )],
-        );
-        let legacy = vec![SendEnd {
-            row: h.list().remove(0),
-            taken: vec![],
-        }];
-        save_json(storage.as_ref(), SENDING, &legacy).unwrap();
         let h = History::load(storage.clone(), EventBus::new());
-        assert_eq!(h.list().len(), 2);
-        assert_eq!(h.list()[0].id.0, "later");
-        assert_eq!(storage.load(SENDING).unwrap().as_deref(), Some("[]"));
-        // Even a stale legacy key left by an interrupted cleanup is ignored.
-        save_json(storage.as_ref(), SENDING, &legacy).unwrap();
-        h.clear().unwrap();
-        assert!(History::load(storage, EventBus::new()).list().is_empty());
+        assert_eq!(h.list()[0].id.0, "earlier");
+        sent(&h, "later", "later", &[("c", RecipientState::Done)]);
+        assert_eq!(History::load(storage, EventBus::new()).list().len(), 2);
     }
 
     #[test]
@@ -2401,7 +2369,6 @@ mod tests {
         let doc: Document = load_json(storage.as_ref(), KEY);
         assert_eq!(doc.sending.len(), MAX_ENTRIES);
         assert_eq!(doc.sending[0].row.id.0, "latest");
-        assert!(storage.load(SENDING).unwrap().is_none());
     }
 
     #[test]

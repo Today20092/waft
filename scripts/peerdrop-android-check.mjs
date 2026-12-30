@@ -6,6 +6,7 @@
 //
 // WAFT_DEVICE=<adb serial> picks the phone. A phone on this computer's network also tests Nearby;
 // an emulator has a network of its own, so there it is skipped and said so.
+// WAFT_DEV=1 drives Waft Dev, which was built with the same variable.
 
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -24,7 +25,7 @@ const [command, size = '30'] = process.argv.slice(2)
 if (!command)
 	throw new Error('usage: peerdrop-android-check.mjs <path to peerdrop> [MB]')
 const PORT = 9551
-const PKG = 'app.usewaft.android'
+const PKG = `app.usewaft.android${process.env.WAFT_DEV ? '.dev' : ''}`
 const device = process.env.WAFT_DEVICE
 const work = mkdtempSync(join(tmpdir(), 'peerdrop-android-'))
 const at = (name) => join(work, name)
@@ -52,7 +53,14 @@ function check(what, ok, detail = '') {
 
 /** The app's page, over the debugging port a debug build opens. */
 async function connect() {
-	adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`)
+	adb(
+		'shell',
+		'am',
+		'start',
+		'-W',
+		'-n',
+		`${PKG}/app.usewaft.android.MainActivity`
+	)
 	const pid = adb('shell', 'pidof', PKG).toString().trim()
 	adb('forward', `tcp:${PORT}`, `localabstract:webview_devtools_remote_${pid}`)
 	for (let i = 0; i < 40; i++) {
@@ -155,7 +163,7 @@ async function main() {
 		)
 			.toString()
 			.trim()
-			.split('\n')
+			.split(/\r?\n/)
 			.filter((path) => path && !before.includes(path))
 		check(
 			'the phone fetches a folder a program shares',
@@ -216,7 +224,7 @@ async function main() {
 		)
 			.toString()
 			.trim()
-			.split('\n')
+			.split(/\r?\n/)
 			.filter(Boolean)
 		check(
 			'every byte is on the phone',
@@ -229,7 +237,7 @@ async function main() {
 			adb('shell', `find /sdcard/Download -name 'to-phone*.bin' -mmin -10`)
 				.toString()
 				.trim()
-				.split('\n').length === copies
+				.split(/\r?\n/).length === copies
 		)
 
 		await call('revoke_app_token', { id: made.token.id })
