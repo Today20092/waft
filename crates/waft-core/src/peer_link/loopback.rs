@@ -433,6 +433,35 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     shutdown([a, b, stranger]).await;
 }
 
+/// Bravo's hint changed, as when Waft comes on its screen, and Alpha hasn't
+/// heard the new one: its send waits for it instead of failing (#860).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_contact_whose_hint_just_changed_still_goes() {
+    let (mut a, mut b) = bluetooth_contacts().await;
+    a.radio.set_deaf(true);
+    let old = b.radio.hint();
+    b.device.core.inner.show_over_bluetooth();
+    assert_ne!(b.radio.hint(), old);
+
+    let to = Recipient::Contact { id: b.device.id() };
+    let item = a.device.file("photo.jpg", b"a photo");
+    let before = a.radio.said().len();
+    let sent = a.device.core.send_one(vec![item], to).await.unwrap();
+    // Refused under the old hint; only then does Alpha hear the new one.
+    a.device
+        .until(|_| a.radio.said()[before..].iter().any(|m| *m == REFUSAL))
+        .await;
+    a.radio.set_deaf(false);
+
+    let offer = b.offer_from(&mut a, &sent).await;
+    b.device.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(b.device.downloaded("photo.jpg"), b"a photo");
+    a.back_to_normal().await;
+    b.back_to_normal().await;
+    shutdown([a, b]).await;
+}
+
 async fn bluetooth_contacts() -> (Phone, Phone) {
     hidden_contacts(&Arc::default()).await
 }

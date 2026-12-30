@@ -27,6 +27,8 @@ struct Shared {
     /// Its person says no to the system's question, or never answers it.
     declines: AtomicBool,
     hangs: AtomicBool,
+    /// It misses what others show, as between two Bluetooth scans.
+    deaf: AtomicBool,
     /// Every request it sent and the answer, as an eavesdropper hears them.
     said: Mutex<Vec<Vec<u8>>>,
 }
@@ -82,6 +84,10 @@ impl Radio {
         self.me.hangs.store(true, Ordering::SeqCst);
     }
 
+    pub(crate) fn set_deaf(&self, deaf: bool) {
+        self.me.deaf.store(deaf, Ordering::SeqCst);
+    }
+
     pub(crate) fn said(&self) -> Vec<Vec<u8>> {
         lock(&self.me.said).clone()
     }
@@ -95,7 +101,7 @@ impl PeerLink for Radio {
         tokio::spawn(async move {
             while !events.is_closed() {
                 let listening = match me.upgrade() {
-                    Some(me) => lock(&me.hint).is_some(),
+                    Some(me) => lock(&me.hint).is_some() && !me.deaf.load(Ordering::SeqCst),
                     None => return,
                 };
                 let heard: Vec<_> = lock(&air.radios)

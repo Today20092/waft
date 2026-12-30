@@ -115,6 +115,9 @@ const HOST_WAIT: Duration = Duration::from_secs(30);
 const JOIN_WAIT: Duration = Duration::from_secs(90);
 /// How long the two take to connect once both are on the network.
 const DIAL_WAIT: Duration = Duration::from_secs(30);
+/// How long a send to a Contact waits for its new hint after it refused an old
+/// one: until it is heard again and answers who it is.
+const HINT_WAIT: Duration = Duration::from_secs(10);
 /// How long an opened session waits for its handover.
 const SESSION_WAIT: Duration = Duration::from_secs(30);
 const MAX_SESSIONS: usize = 8;
@@ -604,15 +607,32 @@ impl Inner {
         self.node.network_changed().await;
         let addr = self.addr_at(hosted.address).await?;
 
-        // Looked up again: its Bluetooth address may have changed meanwhile.
-        let seen = self
-            .nearby
-            .bluetooth_sighting(device_id)
-            .ok_or_else(no_answer)?;
         let refused = || CoreError::network("the nearby device doesn't take files from others now");
-        let opening = self.opening(Intent::Handover, seen.hint);
-        let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
-        let (mut session, _) = opening.opened(&answer)?.ok_or_else(refused)?;
+        let mut old_hint_until = None;
+        let (seen, mut session) = loop {
+            // Looked up again: its Bluetooth address may have changed meanwhile.
+            let seen = self
+                .nearby
+                .bluetooth_sighting(device_id)
+                .ok_or_else(no_answer)?;
+            let opening = self.opening(Intent::Handover, seen.hint);
+            let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
+            if let Some((session, _)) = opening.opened(&answer)? {
+                break (seen, session);
+            }
+            // A hidden Contact knows this device only by the hint it shows now,
+            // which changes whenever Waft comes on its screen.
+            if self.contacts.get(&ContactId(device_id.into())).is_none() {
+                return Err(refused());
+            }
+            let until = *old_hint_until.get_or_insert_with(|| Instant::now() + HINT_WAIT);
+            while self.nearby.bluetooth_sighting(device_id).as_ref() == Some(&seen) {
+                if Instant::now() >= until {
+                    return Err(refused());
+                }
+                n0_future::time::sleep(HINT_WAIT / 100).await;
+            }
+        };
         if session.peer != expected {
             return Err(CoreError::network("another device answered over Bluetooth"));
         }
