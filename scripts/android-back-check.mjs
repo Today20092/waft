@@ -102,7 +102,8 @@ const ready = `!document.querySelector('[role=dialog]') || !!history.state?.waft
 const focus = () => adb('shell', 'dumpsys window | grep mCurrentFocus || true')
 
 /** Android's dialog over an app that stopped answering (#941). It takes every later key, so those Backs say nothing. */
-const frozen = () => focus().match(/Application Not Responding[^}]*/)?.[0]
+const frozen = (seen = focus()) =>
+	seen.match(/Application Not Responding[^}]*/)?.[0]
 
 /** Where Waft is, for a miss: also which sheet is open and which window takes the keys. */
 const state = async () =>
@@ -148,7 +149,11 @@ async function closeSheets() {
 		evaluate(`localStorage.setItem('waft.setupDismissed', '1'), true`)
 	)
 	// No answer yet is not "no sheet".
-	const sheet = async () => (await until(where, 30))?.endsWith('sheet')
+	const sheet = async () => {
+		const at = await until(where, 30)
+		if (!at) throw new Error('the page does not answer')
+		return at.endsWith('sheet')
+	}
 	for (let i = 0; i < 4 && (await until(sheet, 4)); i++) {
 		adb('shell', 'input keyevent KEYCODE_BACK')
 		await until(async () => !(await sheet()))
@@ -189,7 +194,8 @@ async function checkBack(when) {
 			adb('shell', 'input keyevent KEYCODE_BACK')
 			const back = await until(async () => (await where()) === been.at(-1), 15)
 			const stayed = inFront()
-			if (!back && frozen()) throw new Error(`Back from ${from} froze`)
+			const dialog = !back && frozen()
+			if (dialog) throw new Error(`Back from ${from}: ${dialog}`)
 			check(
 				`${when}: Back from ${from} to ${been.at(-1)}`,
 				back && stayed,
@@ -203,7 +209,8 @@ async function checkBack(when) {
 	if (!inFront()) await open()
 	adb('shell', 'input keyevent KEYCODE_BACK')
 	const left = await windowGone()
-	if (!left && frozen()) throw new Error('Back on Send froze')
+	const dialog = !left && frozen()
+	if (dialog) throw new Error(`Back on Send: ${dialog}`)
 	check(`${when}: Back on Send leaves Waft`, left, left ? '' : await state())
 }
 
@@ -233,8 +240,8 @@ async function round(when, prepare) {
 				`note: ${when}, try ${i} could not be driven: ${error.message}`
 			)
 			why = error.message
-			// Final: a fresh start would take the dialog away and hide it.
-			const dialog = frozen()
+			// Final: a fresh start would take the dialog away and hide it. It can be gone since the error saw it.
+			const dialog = frozen(why) ?? frozen()
 			if (dialog) return check(`${when}: ${dialog}`, false, why)
 		}
 	}
