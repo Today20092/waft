@@ -6,6 +6,14 @@ Researched 2026-12-02 against `motion` 12.43.0 (installed), `@base-ui/react` ^1.
 
 **Short answer:** keep what Waft already has. Use `motion` for anything with a spring, an exit, a layout change or a gesture. Use CSS transitions on Base UI's `data-starting-style` / `data-ending-style` for simple popups, with a `linear()` spring curve where they need a bounce. Add no new dependency.
 
+**Update, 2026-12-29: Waft runs `motion` 15.0.3.** The advice below still holds. What changed ([upgrade guide](https://motion.dev/docs/react-upgrade-guide)):
+
+- `layout`, `layoutId` and `drag` code loads on demand. Waft uses `layout`, so it loads both parts: `pnpm bench web` went from 283.0 to 284.9 KB for the first load and from 473.5 to 491.4 KB in all.
+- `AnimatePresence` marks a leaving child `inert` by itself.
+- SVG values such as `strokeDashoffset` are written as styles, so a CSS rule no longer overrides them.
+- An element that starts at `opacity: 0` is drawn at 0.001, so the browser counts its moves as layout shifts. A late web font then failed the "nothing moves by itself" test; `index.html` now preloads the font.
+- A child without an `exit` can stay for one frame beside its replacement. Use `mode="popLayout"` when both sit in the same place, as `Swap` does.
+
 ## What Waft already has
 
 - `src/lib/motion.ts`: `spring.smooth | snappy | bouncy`, all `visualDuration` + `bounce`.

@@ -63,7 +63,7 @@ describe('back closes the open sheet', () => {
 	it('a sheet opened as another closes stays open', async () => {
 		// Browsers land a back a moment later, after any pushState made meanwhile;
 		// jsdom drops it, so play the browser's part.
-		const back = vi.spyOn(history, 'back').mockImplementation(() => {
+		const back = vi.spyOn(history, 'go').mockImplementation(() => {
 			setTimeout(() => {
 				const state = { waftSheet: (history.state?.waftSheet ?? 1) - 1 }
 				history.replaceState(state, '')

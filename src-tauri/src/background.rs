@@ -68,6 +68,15 @@ impl BackgroundState {
         true
     }
 
+    /// A transfer runs and the service doesn't carry it: Android may freeze
+    /// it once Waft is off screen, so a send should pause (#886).
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub fn transfer_uncovered(&self) -> bool {
+        // Locked first, so a run of [`Self::update`] under way counts.
+        let told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        self.transfer.load(Ordering::SeqCst) && !told.transfer
+    }
+
     /// A successful start request was refused when the service tried
     /// to promote itself. Resume must ask again even for steady presence.
     #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
@@ -143,6 +152,24 @@ mod tests {
         assert_eq!(update(&state, false), (Some(PRESENT), false));
         state.set_presence(false);
         assert_eq!(update(&state, true), (None, true));
+    }
+
+    #[test]
+    fn a_transfer_is_uncovered_only_without_the_service() {
+        let state = BackgroundState::default();
+        assert!(!state.transfer_uncovered(), "nothing runs");
+        state.set_transfer(true);
+        update(&state, false);
+        assert!(state.transfer_uncovered(), "Android refused the service");
+        update(&state, true);
+        assert!(!state.transfer_uncovered());
+        state.transfer_dropped();
+        assert!(state.transfer_uncovered(), "its daily budget ran out");
+        update(&state, true);
+        state.promotion_refused();
+        assert!(state.transfer_uncovered(), "it never got to run");
+        state.set_transfer(false);
+        assert!(!state.transfer_uncovered());
     }
 
     #[test]
