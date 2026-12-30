@@ -61,13 +61,6 @@ impl Air {
     pub(crate) fn take_over(&self, name: &str, radio: &Radio) {
         lock(&self.radios).insert(name.into(), radio.me.clone());
     }
-
-    /// The radio at `from` moves to `to`; nothing answers at `from` any more.
-    pub(crate) fn move_to(&self, from: &str, to: &str) {
-        let mut radios = lock(&self.radios);
-        let radio = radios.remove(from).unwrap();
-        radios.insert(to.into(), radio);
-    }
 }
 
 impl Radio {
@@ -95,9 +88,11 @@ impl Radio {
         self.me.hangs.store(true, Ordering::SeqCst);
     }
 
-    /// It shows itself at the address `to` from now on.
+    /// It moves to the address `to`; nothing answers at its old one any more.
     pub(crate) fn move_to(&self, to: &str) {
-        self.air.move_to(&self.name, to);
+        let mut radios = lock(&self.air.radios);
+        radios.remove(&self.name);
+        radios.insert(to.into(), self.me.clone());
     }
 
     pub(crate) fn set_deaf(&self, deaf: bool) {

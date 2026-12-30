@@ -338,9 +338,14 @@ async fn a_hidden_device_refuses_strangers() {
         }
     }
     // Still listed for a moment, but it takes no Wi-Fi from a stranger.
+    let started = Instant::now();
     let sent = a.send(&b, "hi.txt", b"hi").await;
     let ended = a.device.finished(&sent).await;
     assert!(matches!(ended, TransferOutcome::Failed { .. }), "{ended:?}");
+    assert!(
+        started.elapsed() < HINT_WAIT,
+        "only a Contact is waited for"
+    );
     assert_eq!(b.radio.joined(), None);
     a.back_to_normal().await;
 
