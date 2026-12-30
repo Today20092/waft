@@ -115,8 +115,8 @@ const HOST_WAIT: Duration = Duration::from_secs(30);
 const JOIN_WAIT: Duration = Duration::from_secs(90);
 /// How long the two take to connect once both are on the network.
 const DIAL_WAIT: Duration = Duration::from_secs(30);
-/// How long a send to a Contact waits for its new hint after it refused an old
-/// one: until it is heard again and answers who it is.
+/// How long after a Contact refused, or didn't answer, a send to it may still
+/// ask again: until it is heard with a new hint and says who it is.
 const HINT_WAIT: Duration = Duration::from_secs(10);
 /// How long an opened session waits for its handover.
 const SESSION_WAIT: Duration = Duration::from_secs(30);
@@ -608,30 +608,36 @@ impl Inner {
         let addr = self.addr_at(hosted.address).await?;
 
         let refused = || CoreError::network("the nearby device doesn't take files from others now");
-        let mut old_hint_until = None;
-        let (seen, mut session) = loop {
-            // Looked up again: its Bluetooth address may have changed meanwhile.
-            let seen = self
-                .nearby
-                .bluetooth_sighting(device_id)
-                .ok_or_else(no_answer)?;
+        let mut until = None;
+        // Looked up again: its Bluetooth address may have changed meanwhile.
+        let mut seen = self
+            .nearby
+            .bluetooth_sighting(device_id)
+            .ok_or_else(no_answer)?;
+        let mut session = loop {
             let opening = self.opening(Intent::Handover, seen.hint);
-            let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
-            if let Some((session, _)) = opening.opened(&answer)? {
-                break (seen, session);
-            }
-            // A hidden Contact knows this device only by the hint it shows now,
-            // which changes whenever Waft comes on its screen.
+            let asked = call(link, &seen.peer, opening.message(), CALL_WAIT).await;
+            let error = match asked.and_then(|answer| opening.opened(&answer)) {
+                Ok(Some((session, _))) => break session,
+                Ok(None) => refused(),
+                Err(e) => e,
+            };
+            // A hidden Contact knows this device only by the hint it shows now.
+            // That changes whenever Waft comes on its screen, and its address
+            // may change too, so nothing answers at the old one.
             if self.contacts.get(&ContactId(device_id.into())).is_none() {
-                return Err(refused());
+                return Err(error);
             }
-            let until = *old_hint_until.get_or_insert_with(|| Instant::now() + HINT_WAIT);
-            while self.nearby.bluetooth_sighting(device_id).as_ref() == Some(&seen) {
+            let until = *until.get_or_insert_with(|| Instant::now() + HINT_WAIT);
+            seen = loop {
                 if Instant::now() >= until {
-                    return Err(refused());
+                    return Err(error);
                 }
-                n0_future::time::sleep(HINT_WAIT / 100).await;
-            }
+                match self.nearby.bluetooth_sighting(device_id) {
+                    Some(now) if now != seen => break now,
+                    _ => n0_future::time::sleep(HINT_WAIT / 100).await,
+                }
+            };
         };
         if session.peer != expected {
             return Err(CoreError::network("another device answered over Bluetooth"));
