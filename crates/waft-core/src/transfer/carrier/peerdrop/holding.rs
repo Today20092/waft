@@ -17,7 +17,11 @@ mod receive;
 type Body = Map<String, Value>;
 type AnswerBody = BoxFuture<Option<Body>>;
 type Proof = oneshot::Sender<Body>;
-const WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
+/// The same in tests: a busy test machine can take seconds to store a send
+/// (#716, #831).
+const WAIT: Duration = Duration::from_secs(15);
+/// How long opening a session may take. Tests dial devices that are off.
+const DIAL_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 
 #[derive(serde::Deserialize)]
 pub(super) struct Hold {
@@ -283,7 +287,7 @@ impl Inner {
             let (conn, session, own) = match self.contacts.presence(peer) {
                 Some(presence) => (presence.conn().clone(), presence.session().clone(), false),
                 None => {
-                    let opened = timeout(WAIT, self.peer_session(peer.into(), false, None))
+                    let opened = timeout(DIAL_WAIT, self.peer_session(peer.into(), false, None))
                         .await
                         .map_err(|_| CoreError::network("offline"))??;
                     let (conn, session) =
