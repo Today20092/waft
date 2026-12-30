@@ -19,7 +19,7 @@ export function Swap({
 	children: ReactNode
 }) {
 	return (
-		<AnimatePresence initial={false}>
+		<AnimatePresence initial={false} mode="popLayout">
 			<motion.span
 				key={String(on)}
 				initial={{ opacity: 0, y: 4 }}
