@@ -47,9 +47,6 @@ const PAIR_LINK_PREFIX: &str = "https://usewaft.app/pair#";
 /// code's slot; the host may still be publishing it.
 #[cfg(not(target_family = "wasm"))]
 const FIND_SLOT: Duration = Duration::from_secs(15);
-/// How long it then looks for a second device that shows the same slot.
-#[cfg(not(target_family = "wasm"))]
-const OTHERS: Duration = Duration::from_secs(2);
 /// How long a joiner waits for the new contact's profile to arrive.
 const PROFILE_WAIT: Duration = Duration::from_secs(10);
 
@@ -527,56 +524,20 @@ impl Inner {
     /// v2 §11.2). It listens apart from Nearby, which runs only while this
     /// device is visible to everyone.
     async fn find_slot(&self, slot: u16) -> Result<EndpointAddr> {
-        use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
-        use n0_future::StreamExt;
+        use peerdrop::nearby::Nearby;
 
-        let mdns = MdnsAddressLookup::builder()
-            .service_name(peerdrop::nearby::SERVICE)
-            .advertise(false)
-            .build(self.node.endpoint.id())
-            .map_err(CoreError::network)?;
-        let mut events = mdns.subscribe().await;
-        let mut found = HashMap::new();
-        let mut watch = async |until: Option<u16>| {
-            while let Some(event) = events.next().await {
-                match event {
-                    DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                        let shown = endpoint_info
-                            .data
-                            .user_data()
-                            .and_then(|d| slot_in(d.as_ref()));
-                        let addr = endpoint_info.into_endpoint_addr();
-                        if shown == Some(slot) {
-                            found.insert(addr.id, peerdrop::nearby::on_this_network(addr));
-                            if until.is_some() {
-                                return;
-                            }
-                        } else {
-                            found.remove(&addr.id);
-                        }
-                    }
-                    DiscoveryEvent::Expired { endpoint_id } => {
-                        found.remove(&endpoint_id);
-                    }
-                    _ => {}
-                }
-            }
-        };
         let nobody = || CoreError::network("no device on this network shows this code");
-        timeout(FIND_SLOT, watch(Some(slot)))
-            .await
-            .map_err(|_| nobody())?;
-        let _ = timeout(OTHERS, watch(None)).await;
-        found.remove(&self.node.endpoint.id());
-        let mut found = found.into_values();
-        match (found.next(), found.next()) {
-            (Some(addr), None) => Ok(addr),
-            (None, _) => Err(nobody()),
+        // It shows nothing of this device.
+        let search = Nearby::attach(&self.node.endpoint, false).map_err(CoreError::network)?;
+        let found = search.find_slot(slot, FIND_SLOT).await;
+        let link = found.map_err(|e| match e {
             // One of them may be after the code.
-            _ => Err(CoreError::invalid(
-                "two devices show a code with this number; ask for a new code",
-            )),
-        }
+            peerdrop::Error::Invalid(_) => {
+                CoreError::invalid("two devices show a code with this number; ask for a new code")
+            }
+            _ => nobody(),
+        })?;
+        crate::nearby::addr_of(&link).ok_or_else(nobody)
     }
 
     pub(crate) async fn request_nearby_pair(self: &Arc<Self>, device_id: &str) -> Result<Contact> {
@@ -697,14 +658,6 @@ impl Inner {
     }
 }
 
-/// The slot a PeerDrop peer's mDNS details show, as `slot=417`.
-#[cfg(not(target_family = "wasm"))]
-fn slot_in(details: &str) -> Option<u16> {
-    details
-        .split(' ')
-        .find_map(|part| part.strip_prefix("slot=")?.parse().ok())
-}
-
 #[cfg(target_family = "wasm")]
 impl Inner {
     pub(crate) async fn pair_by_code(self: &Arc<Self>, _code: &str) -> Result<Contact> {
@@ -764,13 +717,6 @@ mod tests {
         lock(&c.invites)[0].expires_at_ms = now_ms() - 1;
         assert_eq!(c.slot(), None, "expired");
         assert!(c.open().is_empty());
-    }
-
-    #[test]
-    fn a_slot_is_read_from_the_details_beside_it() {
-        assert_eq!(slot_in("v=2 rev=0a1b2c3d slot=417"), Some(417));
-        assert_eq!(slot_in("v=2 rev=0a1b2c3d"), None);
-        assert_eq!(slot_in("slot=x"), None);
     }
 
     #[tokio::test]

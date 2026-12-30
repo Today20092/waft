@@ -96,17 +96,20 @@ async fn sending_to_a_backed_off_contact_looks_for_it_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn switching_between_contacts_only_and_everyone_keeps_mdns() {
     let a = Device::start("Alpha").await;
-    let mdns = || a.core.inner.node.mdns.current().unwrap();
+    let node = &a.core.inner.node;
+    let mdns = || node.mdns.current().unwrap();
     let before = mdns();
+    assert!(node.peerdrop_mdns.current().is_none(), "for contacts only");
     a.core
         .set_discoverability(Discoverability::Everyone)
         .unwrap();
+    // Even a search that shows nothing asks the network, so hidden stops it.
+    let strangers = Arc::downgrade(&node.peerdrop_mdns.current().unwrap());
     a.core
         .set_discoverability(Discoverability::ContactsOnly)
         .unwrap();
     assert!(Arc::ptr_eq(&before, &mdns()), "mDNS was rebuilt");
-    a.core.set_discoverability(Discoverability::Off).unwrap();
-    assert!(!Arc::ptr_eq(&before, &mdns()), "off stops advertising");
+    assert!(strangers.upgrade().is_none(), "strangers can still find it");
 
     a.core.shutdown().await;
 }

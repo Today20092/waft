@@ -14,13 +14,11 @@
 
 Checked against the public Rust API at `v0.3.0` on 2026-12-29, and for Magic Wormhole at 0.3.1 on 2026-12-30.
 
-| Waft code                                           | What a release still has to offer                                                                                                                                                      |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| LocalSend, sendme tickets                           | A released adapter ([#172](https://github.com/Today20092/peerdrop/issues/172), [#200](https://github.com/Today20092/peerdrop/issues/200))                                              |
-| Finding devices over mDNS, `vendor/swarm-discovery` | `Nearby` that can stop advertising (Discoverability), user data (`rev`) in each `Sighting`, and a choice of service name (`waft`)                                                      |
-| Finding a pairing code (`find_slot`)                | The same: `Nearby::attach` has no way to stop, so a hidden device would keep listening after one code                                                                                  |
-| Saving a folder (`carrier/peerdrop/folder.rs`)      | Nothing is missing in the API. `Folder` has to match Waft on 10,000 small files (`pnpm bench net`), on reusing files already in the folder, and on the Windows and macOS replace races |
-| The endpoint and DHT lookup                         | `Node` that accepts another program's ALPNs and address lookups                                                                                                                        |
+| Waft code                                      | What a release still has to offer                                                                                                                                                      |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LocalSend, sendme tickets                      | A released adapter ([#172](https://github.com/Today20092/peerdrop/issues/172), [#200](https://github.com/Today20092/peerdrop/issues/200))                                              |
+| Saving a folder (`carrier/peerdrop/folder.rs`) | Nothing is missing in the API. `Folder` has to match Waft on 10,000 small files (`pnpm bench net`), on reusing files already in the folder, and on the Windows and macOS replace races |
+| The endpoint and DHT lookup                    | `Node` that accepts another program's ALPNs and address lookups                                                                                                                        |
 
 ## Exit tests for every move
 

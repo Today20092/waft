@@ -1489,7 +1489,7 @@ pub(crate) async fn run_address_watch(inner: Weak<Inner>) {
             .replace(lan.clone())
             .is_some_and(|before| before != lan)
         {
-            this.node.mdns.refresh(&this.node.endpoint);
+            this.node.mdns.refresh();
             // Starts PeerDrop's afresh, and forgets who was near on the old network.
             loop {
                 let value = this.settings.get().discoverability;

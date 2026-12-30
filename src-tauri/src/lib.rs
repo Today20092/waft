@@ -666,11 +666,11 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         // iroh enters a span on every packet; those lines say nothing.
         .level_for("tracing::span", log::LevelFilter::Off)
         // iroh and iroh-blobs log a line per packet or store op at Info, and
-        // swarm-discovery warns on every mDNS send a VPN refuses: they flood
+        // PeerDrop warns on every mDNS send a VPN refuses: they flood
         // logcat and the log file.
         .level_for("iroh", log::LevelFilter::Warn)
         .level_for("iroh_blobs", log::LevelFilter::Warn)
-        .level_for("swarm_discovery", log::LevelFilter::Error)
+        .level_for("peerdrop::mdns", log::LevelFilter::Error)
         .format(|out, message, record| {
             out.finish(format_args!(
                 "{} {:<5} {}: {message}",
