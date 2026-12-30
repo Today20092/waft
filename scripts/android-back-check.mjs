@@ -166,12 +166,15 @@ async function checkBack(when) {
 	check(`${when}: Back on Send leaves Waft`, await windowGone())
 }
 
-/** Waft's last crashes and ends, to say why a page was lost. */
+/**
+ * Waft's last crashes and ends, to say why a page was lost. Filtered on the device: the whole log can
+ * be more than execFileSync takes. One crash is a signal and ten frames, so 20 lines keep its cause.
+ */
 const lastEnds = () =>
-	adb('shell', 'logcat -d -b crash,events')
-		.split('\n')
-		.filter((l) => /Fatal|FATAL| #0\d |am_(kill|crash|anr|proc_died)/.test(l))
-		.slice(-8)
+	adb(
+		'shell',
+		`logcat -d -b crash,events | grep -E 'Fatal|FATAL| #0[0-9] |am_(kill|crash|anr|proc_died).*(${PKG}|webview)' | tail -n 20`
+	)
 
 /** Runs `prepare` and checks Back, from a fresh start each time the page can't be driven. */
 async function round(when, prepare) {
@@ -189,7 +192,7 @@ async function round(when, prepare) {
 			)
 		}
 	}
-	check(when, false, ['could not be driven', ...lastEnds()].join('\n'))
+	check(when, false, `could not be driven\n${lastEnds()}`)
 }
 
 async function reopenAfterBack() {
