@@ -283,11 +283,8 @@ async fn handle(
             if !info.has_fingerprint() {
                 return status(StatusCode::BAD_REQUEST);
             }
-            if proven
-                || inner
-                    .localsend
-                    .news(&info.fingerprint, Peer::of(&info, ip).addr)
-            {
+            let addr = Peer::of(&info, ip).addr;
+            if inner.localsend.news(&info.fingerprint, addr, proven) {
                 inner.nearby.saw_localsend(&info, ip, proven);
             }
             json(&inner.localsend_info(None))

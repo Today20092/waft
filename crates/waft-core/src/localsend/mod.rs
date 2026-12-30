@@ -142,6 +142,9 @@ pub(crate) struct LocalSend {
     unaccepted: Mutex<Lately>,
     /// Devices listed lately on their word alone.
     heard: Mutex<Lately>,
+    /// Devices listed lately that proved who they are. Counted apart, so that
+    /// made-up ones can't crowd them out.
+    proven: Mutex<Lately>,
     identity: tls::Identity,
     /// Whether the listener and announcer run: Discoverability `everyone`.
     enabled: watch::Sender<bool>,
@@ -162,6 +165,7 @@ impl LocalSend {
         Ok(Self {
             unaccepted: Mutex::new(Lately::new(Duration::from_secs(60), 5, 20)),
             heard: Mutex::new(Lately::new(Duration::from_secs(5), 4 * REPEATS, 256)),
+            proven: Mutex::new(Lately::new(Duration::from_secs(5), 4 * REPEATS, 256)),
             identity: tls::Identity::load(storage, secrets)?,
             enabled: watch::Sender::new(false),
             port: AtomicU16::new(0),
@@ -188,11 +192,12 @@ impl LocalSend {
         self.announce_now.notify_one();
     }
 
-    /// Whether to take notice of an unproven sighting: not the same device
-    /// over and over within a moment, nor many from one address.
-    fn news(&self, fingerprint: &str, addr: SocketAddr) -> bool {
+    /// Whether to take notice of a sighting: not the same device over and over
+    /// within a moment, nor many from one address.
+    fn news(&self, fingerprint: &str, addr: SocketAddr, proven: bool) -> bool {
         let what = format!("{fingerprint}@{}", addr.port());
-        lock(&self.heard).add(addr.ip(), &what, Instant::now())
+        let lately = if proven { &self.proven } else { &self.heard };
+        lock(lately).add(addr.ip(), &what, Instant::now())
     }
 
     /// The port the listener is on, while it runs.

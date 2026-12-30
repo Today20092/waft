@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use super::REPEATS;
 use super::tls::Identity;
 use crate::tests_network::Device;
 use crate::*;
@@ -704,6 +705,28 @@ async fn uploads_reuse_connections_four_at_once() {
         progress.windows(2).all(|w| w[0].0 <= w[1].0),
         "{progress:?}"
     );
+}
+
+/// A device that proves its key is listed though made-up ones filled the list
+/// of what was heard, and cannot change its name without end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proven_device_is_listed_but_only_so_often() {
+    let (b, port) = visible("Bravo").await;
+    let local = &b.core.inner.localsend;
+    while local.news(&"0".repeat(64), (LOCALHOST, 1).into(), false) {}
+    let phone = Identity::generate();
+    let id = format!("localsend:{}", phone.fingerprint);
+    let name = || b.core.nearby().into_iter().find(|d| d.id == id);
+    for n in 0..=REPEATS {
+        let mut info = sender_info();
+        info["alias"] = format!("Name {n}").into();
+        let body = info.to_string();
+        let register = "/api/localsend/v2/register";
+        let (status, _) = raw_post(&phone, &fingerprint(&b), port, register, body.as_bytes()).await;
+        assert_eq!(status, 200);
+        let last = n.min(REPEATS - 1);
+        assert_eq!(name().expect("listed").name, format!("Name {last}"));
+    }
 }
 
 /// A `/prepare-upload` body for one 5-byte file.

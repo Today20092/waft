@@ -49,7 +49,11 @@ pub(super) async fn run(inner: Weak<Inner>) {
                 announce(socket, &ours, &message).await;
             }
             got = heard => {
-                let Ok((n, from)) = got else { continue };
+                let Ok((n, from)) = got else {
+                    // It may fail again at once.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 let Some(this) = inner.upgrade() else { return };
                 this.localsend_heard(&buf[..n], from.ip().to_canonical());
             }
@@ -75,7 +79,7 @@ impl Inner {
         let peer = Peer::of(&info, from);
         // HTTP ones aren't listed, and mustn't count for the HTTPS one.
         let http = info.protocol.as_deref() == Some("http");
-        if !http && !self.localsend.news(&info.fingerprint, peer.addr) {
+        if !http && !self.localsend.news(&info.fingerprint, peer.addr, false) {
             return;
         }
         // Anyone can multicast: this only claims the fingerprint.
