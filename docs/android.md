@@ -39,7 +39,7 @@ gh run download <run id> -n waft-dev -D waft-dev    # waft-dev.apk and its lates
 adb install -r waft-dev/waft-dev.apk
 ```
 
-A PR that changes only docs or `services/api` has none: use `main`'s. CI keeps the file for 90 days.
+A PR that changes only docs, the website or `services/api` has none: use `main`'s. CI keeps the file for 90 days.
 
 **Build it yourself** with `WAFT_DEV=1`, which every step of `scripts/android-debug.sh` takes:
 
@@ -59,12 +59,12 @@ Rebuild without `WAFT_DEV` before installing an ordinary debug build: both write
 3. In Waft Dev, paste `http://<computer's address>:8000/latest.json` in Settings → Developer and tap Save. An unreadable feed says why there.
 4. Settings → About offers the newer version. Tap **Update** and answer Android.
 
-Any feed shaped like the release's works; `url` may be relative to it. An empty field turns updates off. A feed that names the real Waft's APK fails: Waft Dev may only replace itself.
+Any feed shaped like the release's works; `url` may be relative to it. An empty field turns updates off. Use a network you trust, or Tailscale: over plain `http`, someone on the same network can swap the feed and the APK, and anyone can sign one. A feed that names the real Waft's APK fails: Waft Dev may only replace itself.
 
 **What differs from Waft:**
 
 - Debug only: Gradle refuses a release task with `WAFT_DEV=1`. `scripts/check-waft-dev.sh` checks the package, name and Developer section of both built APKs in CI.
-- Its own signing key, `app/waft-dev.p12`, in the repo so that any build can update any other. The key is public: it proves nothing about who built an APK. A Waft Dev from before this key has to be uninstalled first (`adb uninstall app.usewaft.android.dev`), which deletes its data.
+- Its own signing key, `app/waft-dev.p12`, in the repo so that any build can update any other. The key is public: it proves nothing about who built an APK, so don't add Waft Dev to your real My devices. A Waft Dev from before this key has to be uninstalled first (`adb uninstall app.usewaft.android.dev`), which deletes its data.
 - No push: `google-services.json` registers only the real package, so Waft Dev builds without Firebase and never offers Wake by push; its presence service runs whenever it has Contacts or is discoverable.
 - No production links or counts: it drops the `https://usewaft.app` App Links (`assetlinks.json` names only the real app), never asks the release feed and never sends the daily count.
 - Still shared with Waft: the launcher icon, the `waft://` scheme (Android may ask which app opens a link) and the received-files folder in Downloads. Feedback and crash reports still go to api.usewaft.app when sent.

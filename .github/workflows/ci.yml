@@ -27,6 +27,7 @@ jobs:
       android: ${{ steps.filter.outputs.android == 'true' }}
       ios: ${{ steps.filter.outputs.ios == 'true' }}
       ios_only: ${{ steps.filter.outputs.ios_only == 'true' }}
+      app_ui: ${{ steps.filter.outputs.app_ui == 'true' }}
       android_jvm: ${{ steps.filter.outputs.android_jvm == 'true' }}
       api: ${{ steps.filter.outputs.api == 'true' }}
     steps:
@@ -61,10 +62,14 @@ jobs:
               - '{crates,src-tauri,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - 'src/i18n/notify.en.json'
-              - 'scripts/android-debug.sh'
+              - 'scripts/{android-debug,check-waft-dev}.sh'
               - 'bench/**'
               - '.github/actions/bench/**'
               - '.github/workflows/ci.yml'
+            # The screens Waft Dev packs (with package.json, in `android`), not the website.
+            app_ui:
+              - '{src,public}/**'
+              - '{index.html,vite.config.ts,tsconfig.json}'
             # What R8 reads: a PR builds the minified release APK for these (main always does).
             android_jvm:
               - 'src-tauri/gen/android/**'
@@ -331,10 +336,10 @@ jobs:
     if: needs.changes.outputs.ios == 'true' && (github.event_name == 'push' || needs.changes.outputs.ios_only == 'true')
     uses: ./.github/workflows/ios.yml
 
-  # Its debug build is Waft Dev (docs/android.md), so it runs for every change to the app, the UI included.
+  # Its debug build is Waft Dev (docs/android.md), so it runs for a change to the app's screens too.
   android:
     needs: changes
-    if: needs.changes.outputs.android == 'true' || needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.android == 'true' || needs.changes.outputs.app_ui == 'true'
     runs-on: ubuntu-latest
     outputs:
       waft_dev_url: ${{ steps.waft_dev.outputs.artifact-url }}
