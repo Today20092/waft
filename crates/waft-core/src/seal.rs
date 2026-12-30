@@ -16,7 +16,7 @@
 //!   served the bytes, and that the signed header names it among the
 //!   recipients, so a recipient can't pass the send on as the sender's.
 
-use chacha20poly1305::aead::{Aead, AeadInPlace, Payload};
+use chacha20poly1305::aead::{Aead, AeadInOut, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use hkdf::Hkdf;
@@ -413,7 +413,11 @@ impl Encryptor {
         out.extend_from_slice(&self.buf[chunk]);
         let tag = self
             .cipher
-            .encrypt_in_place_detached(&chunk_nonce(self.counter, last), b"", &mut out[start..])
+            .encrypt_inout_detached(
+                &chunk_nonce(self.counter, last),
+                b"",
+                (&mut out[start..]).into(),
+            )
             .expect("ChaCha20-Poly1305 encrypts any chunk this size");
         out.extend_from_slice(&tag);
         self.counter += 1;
@@ -481,11 +485,11 @@ impl Decryptor {
         let (body, tag) = chunk.split_at(chunk.len().checked_sub(TAG).ok_or_else(changed)?);
         let start = out.len();
         out.extend_from_slice(body);
-        let opened = self.cipher.decrypt_in_place_detached(
+        let opened = self.cipher.decrypt_inout_detached(
             &chunk_nonce(self.counter, last),
             b"",
-            &mut out[start..],
-            chacha20poly1305::Tag::from_slice(tag),
+            (&mut out[start..]).into(),
+            tag.try_into().expect("split at the tag's length"),
         );
         if opened.is_err() {
             // Never hand on a changed chunk's bytes.
@@ -533,6 +537,40 @@ mod tests {
                 assert_eq!(decrypt(&key, 3, &sealed, piece + 5).unwrap(), data);
             }
         }
+    }
+
+    /// The wipe is an optional feature of the crate: without it this doesn't compile.
+    #[test]
+    fn ciphers_wipe_their_key_on_drop() {
+        fn wipes<T: zeroize::ZeroizeOnDrop>() {}
+        wipes::<ChaCha20Poly1305>();
+    }
+
+    /// The bytes Waft 0.19 wrote, checked against OpenSSL (Python's `cryptography`):
+    /// a dependency update must not change them, or held sends stop opening.
+    #[test]
+    fn sealed_bytes_stay_what_released_versions_wrote() {
+        let key: ContentKey = std::array::from_fn(|i| i as u8);
+        let data: Vec<u8> = (0..CHUNK + 5).map(|i| (i % 251) as u8).collect();
+        let sealed = encrypt(&key, 7, &data, 4096);
+        let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
+        assert_eq!(
+            hex(&<Sha256 as sha2::Digest>::digest(&sealed)),
+            "119c15f5e47f8f54ef71eb8af965cec1e898de16c9c6fd94c4e446835332b283"
+        );
+        assert_eq!(decrypt(&key, 7, &sealed, 999).unwrap(), data);
+    }
+
+    /// A header Waft 0.19 sealed for the device whose key is all sevens.
+    #[test]
+    fn a_header_sealed_by_a_released_version_opens() {
+        let me = SecretKey::from_bytes(&[7; 32]);
+        let sealed: Sealed = serde_json::from_str(include_str!("seal.v0_19.json")).unwrap();
+        let opened = open(&me, &sealed).unwrap();
+        assert_eq!(opened.sender, SecretKey::from_bytes(&[9; 32]).public());
+        assert_eq!(opened.root, Hash::from([1; 32]));
+        assert_eq!(opened.key, [2; 32]);
+        assert_eq!(opened.files, [("a.txt".into(), 5)]);
     }
 
     /// The stream is ADR 0012's chunks, whatever pieces it is fed in: each
