@@ -2,7 +2,7 @@
 //! and a typed event stream with progress, per-recipient state and route.
 //!
 //! How bytes move is private to this module, one adapter per protocol in
-//! [`carrier`]: iroh-blobs (Waft devices and links), LocalSend and Wormhole.
+//! [`carrier`]: PeerDrop, iroh-blobs (shares and tickets), LocalSend and Wormhole.
 //! Each moves one leg (a Recipient, or a receive's sender) and reports; the
 //! state machine here turns the reports into per-recipient states, events and
 //! History, and the legs' ends into the outcome, the same for all of them.
@@ -16,10 +16,10 @@ use iroh::EndpointId;
 use iroh::endpoint::Connection;
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::ticket::BlobTicket;
-use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+use iroh_blobs::{Hash, HashAndFormat};
+use n0_future::time::sleep;
 #[cfg(not(target_family = "wasm"))]
-use n0_future::time::Instant;
-use n0_future::time::{sleep, timeout};
+use n0_future::time::{Instant, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 #[cfg(not(target_family = "wasm"))]
@@ -1786,68 +1786,15 @@ impl Inner {
         offer: Offer,
         sink: ReceiveSink,
     ) -> Result<TransferId> {
-        let ticket = offer.ticket.trim();
-        if ticket.is_empty() {
-            return Err(CoreError::invalid("the link or code is empty"));
+        match ReceiveSource::parse(&offer.ticket)? {
+            ReceiveSource::PeerDrop(link) => self.receive_peerdrop(link, sink).await,
+            #[cfg(not(target_family = "wasm"))]
+            ReceiveSource::Wormhole(code) => self.receive_wormhole(code, sink).await,
+            // Only bare tickets move to PeerDrop's sendme adapter when it ships (#843).
+            ReceiveSource::LinkShare(ticket) | ReceiveSource::BareTicket(ticket) => {
+                self.receive_collection(ticket, sink).await
+            }
         }
-        if carrier::peerdrop::is_link(ticket) {
-            return self.receive_peerdrop(ticket, sink).await;
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(code) = crate::wormhole::parse_code(ticket) {
-            return self.receive_wormhole(code?, sink).await;
-        }
-        // TODO(waft): Wormhole in the browser needs the mailbox and the transit
-        // relay over WebSocket (ADR 0009).
-        #[cfg(target_family = "wasm")]
-        if ticket.starts_with("wormhole-transfer:")
-            || ticket
-                .split_once('-')
-                .is_some_and(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return Err(CoreError::unimplemented("Wormhole codes in the browser"));
-        }
-        let ticket = parse_link(ticket)?;
-        let endpoint = net::ephemeral_endpoint().await?;
-        let conn = timeout(
-            CONNECT_TIMEOUT,
-            endpoint.connect(ticket.addr().clone(), iroh_blobs::ALPN),
-        )
-        .await
-        .map_err(|_| CoreError::network("the sender didn't answer"))?
-        .map_err(CoreError::network)?;
-        let (items, folders, total, listing) = self.fetch_listing(&conn, ticket.hash()).await?;
-        let receive = self.begin_receive(Recipient::Link, items, folders)?;
-        let id = receive.id.clone();
-        let (inner, task_id) = (self.clone(), id.clone());
-        n0_future::task::spawn(async move {
-            // The listing stays tagged until the receive is over.
-            let _listing = listing;
-            let (inner, id) = (&inner, &task_id);
-            let carry = |sink: OfferAnswer, cancel| async move {
-                let Ok(sink) = sink else {
-                    return End::Cancelled;
-                };
-                let fetch = Fetch {
-                    id,
-                    from: Recipient::Link,
-                    root: ticket.hash(),
-                    total,
-                    conn,
-                    sink,
-                };
-                let end = inner.receive_blobs(fetch, &cancel).await;
-                endpoint.close().await;
-                end
-            };
-            let given = Consent::Given(sink);
-            let gone = std::future::pending::<()>();
-            inner
-                .transfers
-                .run_receive(receive, given, gone, carry)
-                .await;
-        });
-        Ok(id)
     }
 
     /// Receives from a Wormhole sender. The code is the consent, as a link is:
@@ -2169,8 +2116,15 @@ impl Inner {
             instead_of: None,
             drop_folder: None,
         };
+        // The person has as long as for other offers (#773).
+        let gone = async {
+            tokio::select! {
+                () = answer.closed() => {}
+                () = sleep(self.transfers.prompt_wait()) => {}
+            }
+        };
         self.transfers
-            .run_receive(receive, consent, answer.closed(), carry)
+            .run_receive(receive, consent, gone, carry)
             .await;
     }
 
@@ -3008,19 +2962,52 @@ fn link_expired() -> CoreError {
     CoreError::LinkExpired
 }
 
-fn not_a_link() -> CoreError {
-    CoreError::invalid("this isn't a Waft link, a ticket or a Wormhole code")
+/// Keep the kind of offer until dispatch. A bare collection ticket (as printed
+/// by sendme) and a Waft link can carry exactly the same bytes.
+enum ReceiveSource<'a> {
+    PeerDrop(&'a str),
+    #[cfg(not(target_family = "wasm"))]
+    Wormhole(crate::wormhole::Code),
+    LinkShare(BlobTicket),
+    BareTicket(BlobTicket),
 }
 
-/// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.
-pub(crate) fn parse_link(link: &str) -> Result<BlobTicket> {
-    let raw = link
-        .rsplit_once("receive#")
-        .map_or(link, |(_, ticket)| ticket);
-    let ticket: BlobTicket = raw.parse().map_err(|_| not_a_link())?;
-    if ticket.format() != BlobFormat::HashSeq {
-        return Err(not_a_link());
+impl<'a> ReceiveSource<'a> {
+    fn parse(text: &'a str) -> Result<Self> {
+        let ticket = text.trim();
+        if ticket.is_empty() {
+            return Err(CoreError::invalid("the link or code is empty"));
+        }
+        if carrier::peerdrop::is_link(ticket) {
+            return Ok(Self::PeerDrop(ticket));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(code) = crate::wormhole::parse_code(ticket) {
+            return code.map(Self::Wormhole);
+        }
+        // TODO(waft): Wormhole in the browser needs the mailbox and the transit
+        // relay over WebSocket (ADR 0009).
+        #[cfg(target_family = "wasm")]
+        if ticket.starts_with("wormhole-transfer:")
+            || ticket
+                .split_once('-')
+                .is_some_and(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(CoreError::unimplemented("Wormhole codes in the browser"));
+        }
+        Ok(match ticket.rsplit_once("receive#") {
+            Some((_, raw)) => Self::LinkShare(carrier::iroh::collection_ticket(raw)?),
+            None => Self::BareTicket(carrier::iroh::collection_ticket(ticket)?),
+        })
     }
+}
+
+/// Network tests inspect the collection behind a link without starting a receive.
+#[cfg(test)]
+pub(crate) fn parse_link(link: &str) -> Result<BlobTicket> {
+    let ReceiveSource::LinkShare(ticket) = ReceiveSource::parse(link)? else {
+        return Err(CoreError::invalid("expected a link share"));
+    };
     Ok(ticket)
 }
 
@@ -3626,11 +3613,53 @@ mod tests {
         assert_ne!(TransferId::random(), TransferId::random());
     }
 
+    fn ticket_for(format: iroh_blobs::BlobFormat) -> BlobTicket {
+        let addr = iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
+        BlobTicket::new(addr, Hash::new(b"shared"), format)
+    }
+
     #[test]
-    fn links_parse_with_or_without_prefix() {
-        assert!(parse_link("https://example.com").is_err());
-        assert!(parse_link("waft://receive#nope").is_err());
-        assert!(parse_link(&format!("{LINK_PREFIX}nope")).is_err());
+    fn a_share_and_a_bare_ticket_remain_distinct_until_dispatch() {
+        let ticket = ticket_for(iroh_blobs::BlobFormat::HashSeq);
+        for prefix in [
+            LINK_PREFIX,
+            "waft://receive#",
+            "https://example.org/receive#",
+        ] {
+            let link = format!(" {prefix}{ticket} ");
+            assert_eq!(parse_link(&link).unwrap(), ticket);
+        }
+        let bare = format!(" {ticket} ");
+        assert!(
+            matches!(ReceiveSource::parse(&bare), Ok(ReceiveSource::BareTicket(t)) if t == ticket)
+        );
+        assert!(matches!(
+            ReceiveSource::parse("peerdrop://v2/receive#blobexample"),
+            Ok(ReceiveSource::PeerDrop(_))
+        ));
+        #[cfg(not(target_family = "wasm"))]
+        assert!(matches!(
+            ReceiveSource::parse("7-guitarist-revenge"),
+            Ok(ReceiveSource::Wormhole(_))
+        ));
+    }
+
+    #[test]
+    fn damaged_links_and_non_collection_tickets_are_rejected_before_dialling() {
+        let raw = ticket_for(iroh_blobs::BlobFormat::Raw).to_string();
+        for text in [
+            "  ",
+            "https://example.com",
+            "waft://receive#nope",
+            "waft://receive#",
+            &raw,
+            &format!("{LINK_PREFIX}{raw}"),
+        ] {
+            assert!(matches!(
+                ReceiveSource::parse(text),
+                Err(CoreError::InvalidInput { .. })
+            ));
+        }
     }
 
     #[test]

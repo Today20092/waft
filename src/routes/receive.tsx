@@ -482,7 +482,9 @@ export function ReceivePage() {
 				action={
 					<>
 						<Button size="lg" variant="secondary" onClick={reset}>
-							<TextMorph as="span">{t('receiveScreen.done')}</TextMorph>
+							<TextMorph as="span" className="w-full text-center">
+								{t('receiveScreen.done')}
+							</TextMorph>
 						</Button>
 						{failed && ticket.trim() && (
 							<Button size="lg" disabled={starting} onClick={retry}>
@@ -592,7 +594,9 @@ export function ReceivePage() {
 						else cancel()
 					}}
 				>
-					<TextMorph as="span">{t('cancel')}</TextMorph>
+					<TextMorph as="span" className="w-full text-center">
+						{t('cancel')}
+					</TextMorph>
 				</Button>
 			}
 		>

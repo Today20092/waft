@@ -472,16 +472,19 @@ async fn a_queued_send_their_cancel_stopped_partway_is_in_history() {
     a.core.set_contact_blocked(&b_id, true).unwrap();
     b.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.online))
         .await;
-    let items = vec![b.big_file("one.bin", 1), b.big_file("two.bin", 8)];
+    let (one, two) = (b.big_file("one.bin", 1), b.big_file("two.bin", 8));
     let to = Recipient::Contact { id: a_id };
-    b.core.send(items, vec![to]).await.unwrap();
+    b.core.send(vec![one, two.clone()], vec![to]).await.unwrap();
     assert_eq!(b.core.outbox().len(), 1);
     save_to_tree(&a, "content://tree/Waft");
-    stop_writes_after(&a, 2 * MIB as u64, true);
-    a.accept_from(&b_id);
     a.core.set_contact_blocked(&b_id, false).unwrap();
-    let got = a.incoming().await;
-    a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+    let got = a.offered().await.id;
+    let let_go = stall_source(&b, &two, 2 * MIB as u64);
+    a.core.respond_to_offer(&got, true).unwrap();
+    a.until(|_| a.platform.downloads.path().join("one.bin").exists())
+        .await;
+    let_go.send(()).unwrap();
+    a.until(|_| part_len(&a, "two.bin") >= Some(MIB as u64))
         .await;
     a.core.cancel_transfer(&got).unwrap();
     b.until(|core| core.outbox().is_empty() && !core.history().is_empty())

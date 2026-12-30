@@ -1067,7 +1067,7 @@ impl Host for Serving {
         // A Waft device that isn't a contact offers only while listed in Nearby.
         let unlisted = offer.sender.app == APP
             && !(offer.peer.parse().ok()).is_some_and(|p| self.inner.nearby.lists(p));
-        let nearby = offer.is_nearby() || is_custom_transport(&offer.conn) || self.on_peer_link();
+        let nearby = offer.is_nearby() || is_custom_transport(&self.conn) || self.on_peer_link();
         let stranger = unlisted || !self.inner.open_to_strangers(nearby);
         if hold.is_none() && !contact && offer.token.is_none() && stranger {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
@@ -1254,7 +1254,7 @@ impl Inner {
     /// An app offers files. Asks the person, unless its token says otherwise,
     /// answers on `answer`, and follows the receive to its `outcome`.
     /// Dropping `answer`'s receiver means the sender gave up.
-    /// A Contact's offer is treated by its rules, as over `waft/control/1`.
+    /// A Contact's offer is treated by its rules.
     async fn take_peerdrop(
         self: Arc<Self>,
         offer: Incoming,
@@ -1264,6 +1264,9 @@ impl Inner {
     ) {
         let refuse = |reason| {
             let _ = answer.try_send(Err(reason));
+        };
+        let Some(conn) = offer.conn.iroh() else {
+            return refuse(DeclineReason::Unsupported);
         };
         let contact = self.waft_contact(&offer.peer);
         // A Waft device is listed under its own id, any other app under its own.
@@ -1412,7 +1415,7 @@ impl Inner {
                 if matches!(place, Place::Host(_)) {
                     // One file is written at a time: the others that are on
                     // their way must not fill the connection meanwhile.
-                    offer.conn.set_receive_window(net::ALL_STREAMS.into());
+                    conn.set_receive_window(net::ALL_STREAMS.into());
                 }
                 let canceller = Canceller::default();
                 let total = offered.iter().map(|o| o.size).sum();
@@ -1424,7 +1427,7 @@ impl Inner {
                 // Only an offer's sender can restart it. Keep receiving with
                 // the Android service rather than stranding an incoming push.
                 let (outcome, _) = inner
-                    .with_route(&offer.conn, &report, canceller, &cancel, false, outcome)
+                    .with_route(conn, &report, canceller, &cancel, false, outcome)
                     .await;
                 let received = match outcome {
                     Ok(Ok(received)) => received,

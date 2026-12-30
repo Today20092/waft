@@ -57,8 +57,6 @@ async fn bench_counts() {
         serde_json::json!({
             "counts.pair.connections": pair_conns,
             "counts.send.connections": send_conns,
-            "counts.pair.messages": 0u64,
-            "counts.send.messages": 0u64,
         })
     );
     a.core.shutdown().await;
@@ -402,6 +400,33 @@ async fn bench_timings() {
     }
     push("net.peak_memory.bytes", peak_memory() as f64);
     println!("BENCH {}", serde_json::json!(samples));
+}
+
+/// A picked folder writes one file at a time, even when v2 fills eight streams.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two large sends over a simulated 50 ms link"]
+async fn a_picked_folder_drains_two_full_offers_on_a_far_link() {
+    let memory = memory_transport::Memory::with_link(Duration::from_millis(25), 0);
+    let hook: net::EndpointHook = Arc::new(move |builder, id| memory.only_transport(builder, id));
+    let mut a = net::ENDPOINT_HOOK
+        .scope(hook.clone(), Device::start("Alpha"))
+        .await;
+    let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
+    meet(&a, &b);
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    let mut bytes = vec![0; 10 * MIB];
+    let mut random = blake3::Hasher::new().finalize_xof();
+    for round in 0..2 {
+        let items = (0..10)
+            .map(|i| {
+                random.fill(&mut bytes);
+                b.file(&format!("{round}-{i}.bin"), &bytes)
+            })
+            .collect();
+        timed_send(&mut a, &mut b, items).await;
+    }
+    assert_eq!(std::fs::read_dir(a.downloads_dir()).unwrap().count(), 20);
 }
 
 /// Timings for `pnpm bench wan`: two devices that reach each other only over

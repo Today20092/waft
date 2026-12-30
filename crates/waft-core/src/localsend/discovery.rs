@@ -49,7 +49,11 @@ pub(super) async fn run(inner: Weak<Inner>) {
                 announce(socket, &ours, &message).await;
             }
             got = heard => {
-                let Ok((n, from)) = got else { continue };
+                let Ok((n, from)) = got else {
+                    // It may fail again at once.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 let Some(this) = inner.upgrade() else { return };
                 this.localsend_heard(&buf[..n], from.ip().to_canonical());
             }
@@ -72,23 +76,26 @@ impl Inner {
         {
             return;
         }
+        let peer = Peer::of(&info, from);
+        // HTTP ones aren't listed, and mustn't count for the HTTPS one.
+        let http = info.protocol.as_deref() == Some("http");
+        if !http && !self.localsend.news(&info.fingerprint, peer.addr, false) {
+            return;
+        }
         // Anyone can multicast: this only claims the fingerprint.
         self.nearby.saw_localsend(&info, from, false);
         // One answer per device and address at a time, a few in all; a
         // device skipped while busy is answered at its next announcement.
         let key = format!(
-            "{}{}@{from}",
+            "{}{}@{}",
             crate::nearby::LOCALSEND_LOOKUP,
-            info.fingerprint
+            info.fingerprint,
+            peer.addr
         );
-        if info.announce != Some(true)
-            || info.protocol.as_deref() == Some("http")
-            || !self.nearby.start_lookup(&key)
-        {
+        if info.announce != Some(true) || http || !self.nearby.start_lookup(&key) {
             return;
         }
         let inner = self.clone();
-        let peer = Peer::of(&info, from);
         n0_future::task::spawn(async move {
             let me = inner.localsend_info(None);
             let register = inner.localsend.register(&me, &peer);
@@ -130,15 +137,19 @@ fn own_v4(inner: &Inner) -> Vec<Ipv4Addr> {
         .collect()
 }
 
-/// Sends on every network, then once on the default route.
+/// Sends on each of this device's networks; on the default route only if that
+/// worked on none, as when its addresses are not known yet or just changed.
 async fn announce(socket: &UdpSocket, ours: &[Ipv4Addr], message: &[u8]) {
     let group = SocketAddr::from((GROUP, PORT));
     let sock = socket2::SockRef::from(socket);
+    let mut sent = false;
     for ip in ours {
         if sock.set_multicast_if_v4(ip).is_ok() {
-            let _ = socket.send_to(message, group).await;
+            sent |= socket.send_to(message, group).await.is_ok();
         }
     }
-    let _ = sock.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
-    let _ = socket.send_to(message, group).await;
+    if !sent {
+        let _ = sock.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
+        let _ = socket.send_to(message, group).await;
+    }
 }

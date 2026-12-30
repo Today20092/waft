@@ -220,6 +220,39 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
     b.core.shutdown().await;
 }
 
+/// The same collection can be pasted as a bare sendme-style ticket or
+/// opened through a Waft link. Neither proves a save to the sender.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bare_ticket_download_keeps_the_share_usable() {
+    let mut sender = Device::start("Sender").await;
+    let mut first = Device::start("First").await;
+    let mut second = Device::start("Second").await;
+    let file = sender.file("shared.txt", b"collection");
+    let (sent, url) = sender.share(file).await;
+    let raw = url.rsplit_once('#').unwrap().1.to_owned();
+    for (device, ticket) in [(&mut first, raw), (&mut second, url)] {
+        let got = device
+            .core
+            .receive(Offer { ticket }, ReceiveSink::DownloadDir)
+            .await
+            .unwrap();
+        assert_eq!(device.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(device.downloaded("shared.txt"), b"collection");
+    }
+    sender
+        .until(|core| link_result(core, &sent) == Some(Delivery::Served))
+        .await;
+    sender.core.cancel_transfer(&sent).unwrap();
+    assert_eq!(sender.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(
+        row_of(&sender.core, &sent).results["link"].delivery,
+        Delivery::Served
+    );
+    for device in [first, second, sender] {
+        device.core.shutdown().await;
+    }
+}
+
 /// What the sender's screen knows of its one link share.
 fn link_result(core: &Core, id: &TransferId) -> Option<Delivery> {
     let shown = core.transfers().into_iter().find(|t| t.id == *id)?;

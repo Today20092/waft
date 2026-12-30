@@ -34,3 +34,6 @@ ignore = [
   # nightly; rust-toolchain.toml builds on stable, which uses the safe backends.
   { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is nightly-only in 4.x; Waft builds on stable" },
 ]
+
+[bans]
+multiple-versions = "allow"
