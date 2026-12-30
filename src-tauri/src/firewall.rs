@@ -39,7 +39,6 @@ async fn blocking<T: Send + 'static>(
 
 /// Whether this device's firewall keeps others from connecting to Waft.
 #[tauri::command]
-#[specta::specta]
 pub async fn firewall_blocks_waft() -> Result<FirewallBlock> {
     #[cfg(windows)]
     return blocking(|| defender::blocks(&std::env::current_exe()?)).await;
@@ -49,7 +48,6 @@ pub async fn firewall_blocks_waft() -> Result<FirewallBlock> {
 
 /// Asks Windows (a UAC prompt) to let other devices connect to Waft.
 #[tauri::command]
-#[specta::specta]
 pub async fn allow_through_firewall() -> Result<()> {
     #[cfg(windows)]
     return blocking(defender::ask_to_allow).await;
@@ -59,7 +57,6 @@ pub async fn allow_through_firewall() -> Result<()> {
 
 /// Opens Windows' "Allow an app through the firewall" page.
 #[tauri::command]
-#[specta::specta]
 pub fn open_firewall_settings() -> Result<()> {
     #[cfg(windows)]
     return std::process::Command::new("control.exe")
