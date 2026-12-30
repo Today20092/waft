@@ -701,17 +701,10 @@ impl Core {
             .get(id)
             .filter(|c| c.kind == ContactKind::Person);
         self.inner.leave_my_device(id)?;
-        self.inner.forget_here(id)?;
-        if let Some(c) = person.filter(|c| !c.holder_only) {
-            // Never edited: its pairing is the change the removal must beat.
-            let last = if c.changed_ms == 0 {
-                c.paired_at_ms
-            } else {
-                c.changed_ms
-            };
-            self.inner.sync_forgotten(id, last);
+        if person.is_some_and(|c| !c.holder_only) {
+            return self.inner.forget_synced(id);
         }
-        Ok(())
+        self.inner.forget_here(id)
     }
 
     // Nearby
@@ -1169,8 +1162,13 @@ impl Core {
 impl Inner {
     /// Forgets a contact on this device: its links, held sends and Drop folders.
     fn forget_here(&self, id: &ContactId) -> Result<()> {
-        self.contacts.forget(id)?;
-        self.unpair(id);
+        self.contacts.forget(id, || self.unpair(id))?;
+        self.forgotten(id)
+    }
+
+    /// The rest of [`Inner::forget_here`], for a contact already off the list
+    /// and unpaired.
+    fn forgotten(&self, id: &ContactId) -> Result<()> {
         self.drop_peer(id);
         let removed = Some(held::HeldOutcome::Removed);
         self.held.end_soon(held::Which::Device(&id.0), removed);
