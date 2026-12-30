@@ -275,9 +275,11 @@ async fn reload(
     }
 }
 
-/// Puts the settings in force that need no restart.
+/// Puts the settings in force that need no restart: all of them, or none.
 fn apply(core: &Core, config: &Config) -> Result<(), String> {
     let err = |e: waft_core::CoreError| e.to_string();
+    let dir = config.volunteer.dir.as_deref().map(absolute).transpose()?;
+    let before = core.settings();
     core.patch_settings(SettingsPatch {
         device_name: Some(config.device_name.clone()),
         hold_for_my_devices: Some(true),
@@ -288,12 +290,23 @@ fn apply(core: &Core, config: &Config) -> Result<(), String> {
         ..SettingsPatch::default()
     })
     .map_err(err)?;
-    let dir = config.volunteer.dir.as_deref().map(absolute).transpose()?;
-    core.set_volunteer(Volunteer {
+    let set = core.set_volunteer(Volunteer {
         dir,
         ..config.volunteer.clone()
-    })
-    .map_err(err)
+    });
+    if set.is_err() {
+        core.patch_settings(SettingsPatch {
+            device_name: Some(before.device_name),
+            hold_for_my_devices: Some(before.hold_for_my_devices),
+            hold_for_contacts: Some(before.hold_for_contacts),
+            hold_limit_bytes: Some(before.hold_limit_bytes),
+            hold_keep_days: Some(before.hold_keep_days),
+            hold_right_away: Some(before.hold_right_away),
+            ..SettingsPatch::default()
+        })
+        .map_err(err)?;
+    }
+    set.map_err(err)
 }
 
 /// What strangers use, for a person to read; nothing with volunteer mode off.
@@ -803,6 +816,15 @@ mod tests {
             assert_eq!(core.volunteering().max_sends, 3);
             std::fs::write(&path, "volunteer_max_sends = 4\nhold_keep_days = 2").unwrap();
             until(4).await;
+            assert_eq!(core.volunteering().state, VolunteerState::Off);
+            assert_eq!(core.settings().hold_keep_days, 2);
+            // A folder can't be made inside a file: nothing of this applies.
+            let text = format!(
+                "hold_keep_days = 5\nvolunteer = true\nvolunteer_dir = '{}'",
+                path.join("no").display()
+            );
+            std::fs::write(&path, text).unwrap();
+            tokio::time::sleep(RELOAD * 2).await;
             assert_eq!(core.volunteering().state, VolunteerState::Off);
             assert_eq!(core.settings().hold_keep_days, 2);
         };
