@@ -37,7 +37,6 @@ pub enum PanelAction {
 
 /// Returns why there was nothing to send, for the panel to say.
 #[tauri::command]
-#[specta::specta]
 pub async fn panel(
     app: tauri::AppHandle,
     core: crate::CoreState<'_>,
