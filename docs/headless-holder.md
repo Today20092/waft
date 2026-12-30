@@ -85,7 +85,7 @@ services:
       WAFT_HOLDER_HOLD_KEEP_DAYS: "14"
 ```
 
-Then run `docker compose up -d --wait` again. To see all the settings:
+Then run `docker compose up -d --wait` again. To see the values you set, run `docker compose config`. To see every setting with its default:
 
 ```sh
 docker run --rm -v waft-holder_data:/data:ro alpine cat /data/waft-holder.toml
@@ -122,9 +122,11 @@ docker run --rm -v waft-holder_data:/data:ro -v ~/waft-backup:/backup alpine tar
 docker compose up -d --wait
 ```
 
+If you made a `compose.override.yaml`, copy it too, because it isn't in the volume: `cp compose.override.yaml ~/waft-backup/`.
+
 **Check:** `ls -l ~/waft-backup` shows `waft-holder.tar.gz`, and it isn't empty.
 
-To restore, on this machine or a new one that has the image and the backup in `~/waft-backup`. `down -v` deletes what the holder has now, so do the check above first:
+To restore, on this machine or a new one that has the image and the backup in `~/waft-backup`. `down -v` deletes what the holder has now, so do the check above first. On a new machine, also copy `compose.override.yaml` back into this folder before the last command:
 
 ```sh
 docker compose down -v
@@ -148,7 +150,7 @@ Never run two holders from one backup at the same time: they would be the same d
    docker image rm waft-holder
    ```
 
-3. Delete your backups in `~/waft-backup`: they still hold the device key.
+3. Delete your backups, which still hold the device key: `rm -rf ~/waft-backup`.
 
 ## If something is wrong
 
