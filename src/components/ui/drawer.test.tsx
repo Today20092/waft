@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Drawer, DrawerPopup, DrawerTitle } from '@/components/ui/drawer'
@@ -17,6 +24,7 @@ function Steps() {
 }
 
 afterEach(() => {
+	cleanup()
 	vi.unstubAllGlobals()
 	vi.restoreAllMocks()
 	Reflect.deleteProperty(HTMLElement.prototype, 'animate')
@@ -59,4 +67,84 @@ it('a sheet whose content changes step moves to its new height', async () => {
 	expect(animate.mock.calls[0]?.[0]).toMatchObject({
 		height: ['200px', '320px'],
 	})
+})
+
+/** What History and CorePrompts do: two sheets that know nothing of each other. */
+function Two({ result, question }: { result: boolean; question: boolean }) {
+	const [shown, setShown] = useState({ result, question })
+	const sheet = (name: 'result' | 'question') => ({
+		open: shown[name],
+		onOpenChange: (open: boolean) => setShown((s) => ({ ...s, [name]: open })),
+	})
+	return (
+		<>
+			<button
+				type="button"
+				onClick={() => setShown({ result: true, question: true })}
+			>
+				both
+			</button>
+			<Drawer question {...sheet('question')}>
+				<DrawerPopup>
+					<DrawerTitle>question</DrawerTitle>
+					<button type="button">Decline</button>
+				</DrawerPopup>
+			</Drawer>
+			<Drawer {...sheet('result')}>
+				<DrawerPopup>
+					<DrawerTitle>result</DrawerTitle>
+					<input aria-label="note" />
+					<Drawer open>
+						<DrawerPopup>
+							<DrawerTitle>detail</DrawerTitle>
+						</DrawerPopup>
+					</Drawer>
+				</DrawerPopup>
+			</Drawer>
+		</>
+	)
+}
+// By role, so only what a screen reader can reach counts.
+const reachable = () =>
+	screen.queryAllByRole('dialog').map((d) => d.getAttribute('aria-labelledby'))
+const titled = (name: string) => screen.getByText(name).id
+const both = () => act(() => screen.getByText('both').click())
+
+it.each([
+	['a question over an open sheet', { result: true, question: false }],
+	['a sheet that opens under a question', { result: false, question: true }],
+])(
+	'%s: the question alone is in front, then the sheet is back',
+	async (_, first) => {
+		render(<Two {...first} />)
+		await screen.findAllByRole('dialog')
+		if (first.result)
+			fireEvent.change(screen.getByLabelText('note'), {
+				target: { value: 'kept' },
+			})
+		both()
+		await waitFor(() => expect(reachable()).toEqual([titled('question')]))
+		const [question] = screen.getAllByRole('dialog')
+		await waitFor(() =>
+			expect(question?.contains(document.activeElement)).toBe(true)
+		)
+
+		fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' })
+		await waitFor(() => expect(reachable()).toContain(titled('detail')))
+		expect(screen.queryByText('question')).toBeNull()
+		if (first.result)
+			expect(screen.getByLabelText<HTMLInputElement>('note').value).toBe('kept')
+	}
+)
+
+it('back puts off the question in front and leaves the sheet under it', async () => {
+	render(<Two result question={false} />)
+	await screen.findAllByRole('dialog')
+	both()
+	await waitFor(() => expect(reachable()).toEqual([titled('question')]))
+	// Let the covered sheets' own back entries go first.
+	await act(() => new Promise((r) => setTimeout(r, 700)))
+	act(() => history.back())
+	await waitFor(() => expect(screen.queryByText('question')).toBeNull())
+	await waitFor(() => expect(reachable()).toContain(titled('detail')))
 })

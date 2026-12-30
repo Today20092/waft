@@ -16,13 +16,22 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useBackToClose } from '@/hooks/useBackToClose'
+import { useSheetInFront } from '@/hooks/useSheetInFront'
 import { fade } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 type DrawerPosition = 'right' | 'left' | 'top' | 'bottom'
 
-const DrawerContext: React.Context<{ position: DrawerPosition }> =
-	createContext<{ position: DrawerPosition }>({
+type DrawerContextValue = {
+	position: DrawerPosition
+	/** Waft: open, though it may wait behind another sheet. */
+	wanted?: boolean
+	/** Waft: the one that shows; undefined outside any sheet. */
+	showing?: boolean
+}
+
+const DrawerContext: React.Context<DrawerContextValue> =
+	createContext<DrawerContextValue>({
 		position: 'bottom',
 	})
 
@@ -42,18 +51,28 @@ export const DrawerCreateHandle: typeof DrawerPrimitive.createHandle =
 export function Drawer({
 	swipeDirection,
 	position = 'bottom',
+	question = false,
+	open: wanted,
 	...props
 }: DrawerPrimitive.Root.Props & {
 	position?: DrawerPosition
+	/** Waft: the core waits for an answer, so it shows before any other sheet. */
+	question?: boolean
 }): React.ReactElement {
+	// Waft: one sheet shows at a time; one inside another shows and waits with it.
+	const outer = useContext(DrawerContext).showing
+	const inside = outer !== undefined
+	const front = useSheetInFront(!!wanted && !inside, question)
+	const open = wanted && (inside ? outer : front)
 	// Waft: back closes the sheet (not part of the coss registry component).
 	const actions = useRef<DrawerPrimitive.Root.Actions | null>(null)
-	useBackToClose(props.open, actions)
+	useBackToClose(open, actions)
 	return (
-		<DrawerContext.Provider value={{ position }}>
+		<DrawerContext.Provider value={{ position, wanted, showing: !!open }}>
 			<DrawerPrimitive.Root
 				actionsRef={actions}
 				swipeDirection={swipeDirection ?? directionMap[position]}
+				open={open}
 				{...props}
 			/>
 		</DrawerContext.Provider>
@@ -217,13 +236,14 @@ export function DrawerPopup({
 	showBar?: boolean
 	portalProps?: DrawerPrimitive.Portal.Props
 }): React.ReactElement {
-	const { position: contextPosition } = useContext(DrawerContext)
+	const { position: contextPosition, wanted } = useContext(DrawerContext)
 	const position = positionProp ?? contextPosition
 	const [popupElement, setPopupElement] = useState<HTMLElement | null>(null)
 	useSmoothHeight(popupElement)
 
 	const popup = (
-		<DrawerPortal {...portalProps}>
+		// Waft: a waiting sheet keeps what was typed in it.
+		<DrawerPortal keepMounted={wanted} {...portalProps}>
 			<DrawerBackdrop />
 			<DrawerViewport position={position} variant={variant}>
 				<DrawerPrimitive.Popup
