@@ -49,6 +49,8 @@ mod result;
 pub(crate) mod retry;
 mod status;
 pub(crate) mod target;
+#[cfg(test)]
+pub(crate) use carrier::iroh::TEST_STALL;
 use carrier::iroh::not_saved;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 pub(crate) use carrier::peerdrop::Handler as PeerDrop;
