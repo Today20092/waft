@@ -212,14 +212,14 @@ On one Windows PC: `waft-core` with the `peerdrop-wormhole` 0.1.0 crate, against
 a mailbox server and a transit relay of its own on loopback. Generated files, compared by hash. Waft ran as the
 ignored tests in `tests_network/codes.rs`, not as an app window.
 
-| Case                                     | Waft sends                             | Waft receives                           |
-| ---------------------------------------- | -------------------------------------- | --------------------------------------- |
-| A file, and an empty file                | pass                                   | pass                                    |
-| A folder with a subfolder                | pass                                   | pass                                    |
-| A folder of 2.6 GB                       | not run                                | BIGRESULT                               |
-| Refused                                  | pass: Declined                         | pass: no room, and the program hears it |
-| Waft cancels midway, a file and a folder | pass: Cancelled, and the program stops | pass: Cancelled, nothing left           |
-| The program is killed midway, both kinds | pass: Failed                           | pass: Failed, nothing left              |
+| Case                                     | Waft sends                             | Waft receives                                |
+| ---------------------------------------- | -------------------------------------- | -------------------------------------------- |
+| A file, and an empty file                | pass                                   | pass                                         |
+| A folder with a subfolder                | pass                                   | pass                                         |
+| A folder of 2.6 GB                       | not run                                | pass: hashes equal, nothing left to clean up |
+| Refused                                  | pass: Declined                         | pass: no room, and the program hears it      |
+| Waft cancels midway, a file and a folder | pass: Cancelled, and the program stops | pass: Cancelled, nothing left                |
+| The program is killed midway, both kinds | pass: Failed                           | pass: Failed, nothing left                   |
 
 **Not run** with the crate: app windows, a phone, the public servers, two computers, macOS, Linux, and other
 Wormhole programs. The rows for Wormhole in the tables above and below are from Waft's own code before #843.
