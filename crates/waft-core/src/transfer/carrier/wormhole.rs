@@ -223,7 +223,6 @@ impl Inner {
         canceller: &Canceller,
         report: &Reporter,
     ) -> Ended<()> {
-        report.report(Step::Transferring);
         let (unpacking, folder) = (arriving.clone(), staging.is_some());
         let mut accepted = Accepted::new(Box::new(arriving.clone()), canceller.token());
         accepted.events = self.wormhole_events(report, move |done| {
