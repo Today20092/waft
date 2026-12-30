@@ -96,6 +96,9 @@ const where = () =>
 		`location.pathname + (document.querySelector('[role=dialog]') ? ' + sheet' : '')`
 	)
 
+/** The window that takes the keys. A system dialog can, while Waft still counts as in front. */
+const focus = () => adb('shell', 'dumpsys window | grep mCurrentFocus || true')
+
 /** Where Waft is, for a miss: also which sheet is open and which window takes the keys. */
 const state = async () =>
 	[
@@ -103,7 +106,7 @@ const state = async () =>
 		await evaluate(
 			`document.querySelector('[role=dialog]')?.innerText.split('\\n')[0]`
 		),
-		adb('shell', 'dumpsys window | grep mCurrentFocus || true'),
+		focus(),
 	].join(', ')
 
 const link = (path) => `document.querySelector('nav a[href="${path}"]')`
@@ -196,6 +199,7 @@ const lastEnds = () =>
 
 /** Runs `prepare` and checks Back, from a fresh start each time the page can't be driven. */
 async function round(when, prepare) {
+	let why
 	for (let i = 1; i <= 3; i++) {
 		try {
 			adb('shell', `am force-stop ${PKG}`)
@@ -208,9 +212,13 @@ async function round(when, prepare) {
 			console.log(
 				`note: ${when}, try ${i} could not be driven: ${error.message}`
 			)
+			why = error.message
+			// Final: a fresh start would take the dialog away and hide it.
+			const [stuck] = focus().match(/Application Not Responding[^}]*/) ?? []
+			if (stuck) return check(when, false, stuck)
 		}
 	}
-	check(when, false, `could not be driven\n${lastEnds()}`)
+	check(when, false, `could not be driven: ${why}\n${lastEnds()}`)
 }
 
 async function reopenAfterBack() {
