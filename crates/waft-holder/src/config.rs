@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::relay::{self, RelayFor, RelaySettings};
+
 /// Where the config file is when neither `--config` nor this says otherwise.
 pub const CONFIG_ENV: &str = "WAFT_HOLDER_CONFIG";
 pub const DEFAULT_NAME: &str = "Waft holder";
@@ -27,6 +29,10 @@ struct File {
     allow_contacts: Option<bool>,
     invite_reusable: Option<bool>,
     invite_minutes: Option<u32>,
+    relay_domain: Option<String>,
+    relay_for: Option<String>,
+    relay_cert: Option<PathBuf>,
+    relay_key: Option<PathBuf>,
 }
 
 /// The settings in force: file, then env, then defaults.
@@ -46,6 +52,8 @@ pub struct Config {
     pub allow_contacts: bool,
     pub invite_reusable: bool,
     pub invite_minutes: u32,
+    /// `None` runs no relay.
+    pub relay: Option<RelaySettings>,
 }
 
 /// `$HOME/.local/share/waft-holder`, or `waft-holder` here without a home.
@@ -91,6 +99,34 @@ impl Config {
             .ok()
             .filter(|v| *v > 0)
             .ok_or("invite_minutes must be between 1 and 4294967295")?;
+        let open_to = match env("WAFT_HOLDER_RELAY_FOR").or(file.relay_for).as_deref() {
+            None | Some("my-devices") => RelayFor::MyDevices,
+            Some("contacts") => RelayFor::Contacts,
+            Some(other) => {
+                return Err(format!(
+                    "relay_for must be \"my-devices\" or \"contacts\", not {other:?}"
+                ));
+            }
+        };
+        let path = |key: &str, value: Option<PathBuf>| env(key).map(PathBuf::from).or(value);
+        let cert = match (
+            path("WAFT_HOLDER_RELAY_CERT", file.relay_cert),
+            path("WAFT_HOLDER_RELAY_KEY", file.relay_key),
+        ) {
+            (Some(cert), Some(key)) => Some((cert, key)),
+            (None, None) => None,
+            _ => return Err("relay_cert and relay_key go together: set both or neither".into()),
+        };
+        let relay = env("WAFT_HOLDER_RELAY_DOMAIN")
+            .or(file.relay_domain)
+            .map(|domain| {
+                relay::url(&domain).map(|_| RelaySettings {
+                    domain,
+                    open_to,
+                    cert,
+                })
+            })
+            .transpose()?;
         let level = env("WAFT_HOLDER_LOG")
             .or(file.log_level)
             .unwrap_or_else(|| "info".into());
@@ -116,6 +152,7 @@ impl Config {
             allow_contacts: boolean("WAFT_HOLDER_ALLOW_CONTACTS", file.allow_contacts)?,
             invite_reusable: boolean("WAFT_HOLDER_INVITE_REUSABLE", file.invite_reusable)?,
             invite_minutes,
+            relay,
         })
     }
 }
@@ -164,6 +201,21 @@ pub fn template(default_data: &Path) -> String {
 # invite_reusable = false
 # WAFT_HOLDER_INVITE_MINUTES
 # invite_minutes = 10
+
+# Run a relay, for when Waft's usual ones can't be reached: the name that points
+# to this machine. Off until set. Read docs/holder-relay.md first.
+# WAFT_HOLDER_RELAY_DOMAIN
+# relay_domain = "relay.example.org"
+
+# Who may use the relay: "my-devices", or "contacts" for them and your contacts.
+# WAFT_HOLDER_RELAY_FOR
+# relay_for = "my-devices"
+
+# Your own certificate chain and key (PEM). Unset gets one from Let's Encrypt.
+# WAFT_HOLDER_RELAY_CERT
+# relay_cert = "/etc/ssl/relay.pem"
+# WAFT_HOLDER_RELAY_KEY
+# relay_key = "/etc/ssl/relay.key"
 "#,
         data = default_data.display().to_string(),
     )
@@ -198,6 +250,10 @@ hold_right_away = true
 allow_contacts = true
 invite_reusable = true
 invite_minutes = 45
+relay_domain = "file.example.org"
+relay_for = "contacts"
+relay_cert = "/file/cert"
+relay_key = "/file/key"
 "#;
 
     fn load(text: &str, env: &[(&str, &str)]) -> Result<Config, String> {
@@ -224,6 +280,7 @@ invite_minutes = 45
                 allow_contacts: false,
                 invite_reusable: false,
                 invite_minutes: 10,
+                relay: None,
             }
         );
         let core = waft_core::Settings::default();
@@ -246,6 +303,14 @@ invite_minutes = 45
         assert!(config.hold_right_away);
         assert!(config.allow_contacts && config.invite_reusable);
         assert_eq!(config.invite_minutes, 45);
+        assert_eq!(
+            config.relay,
+            Some(RelaySettings {
+                domain: "file.example.org".into(),
+                open_to: RelayFor::Contacts,
+                cert: Some(("/file/cert".into(), "/file/key".into())),
+            })
+        );
     }
 
     #[test]
@@ -261,6 +326,10 @@ invite_minutes = 45
             ("WAFT_HOLDER_ALLOW_CONTACTS", "false"),
             ("WAFT_HOLDER_INVITE_REUSABLE", "false"),
             ("WAFT_HOLDER_INVITE_MINUTES", "10"),
+            ("WAFT_HOLDER_RELAY_DOMAIN", "env.example.org"),
+            ("WAFT_HOLDER_RELAY_FOR", "my-devices"),
+            ("WAFT_HOLDER_RELAY_CERT", "/env/cert"),
+            ("WAFT_HOLDER_RELAY_KEY", "/env/key"),
         ];
         let config = load(FILE, &env).unwrap();
         assert_eq!(
@@ -276,6 +345,11 @@ invite_minutes = 45
                 allow_contacts: false,
                 invite_reusable: false,
                 invite_minutes: 10,
+                relay: Some(RelaySettings {
+                    domain: "env.example.org".into(),
+                    open_to: RelayFor::MyDevices,
+                    cert: Some(("/env/cert".into(), "/env/key".into())),
+                }),
             }
         );
         // The template names every one of them.
@@ -302,6 +376,22 @@ invite_minutes = 45
         assert!(
             load("hold_limit = 5", &[]).is_err(),
             "a typo is not ignored"
+        );
+        assert!(load("relay_for = \"everyone\"", &[]).is_err());
+        assert!(load("relay_domain = \"https://relay.example.org\"", &[]).is_err());
+        assert!(load("relay_cert = \"/only/cert\"", &[]).is_err());
+    }
+
+    #[test]
+    fn a_relay_is_for_my_devices_unless_opened() {
+        let config = load("relay_domain = \"relay.example.org\"", &[]).unwrap();
+        assert_eq!(
+            config.relay,
+            Some(RelaySettings {
+                domain: "relay.example.org".into(),
+                open_to: RelayFor::MyDevices,
+                cert: None,
+            })
         );
     }
 

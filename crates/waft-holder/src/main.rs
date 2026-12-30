@@ -5,6 +5,7 @@
 
 mod config;
 mod platform;
+mod relay;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -150,7 +151,7 @@ async fn cli(json: bool) -> Result<(), Problem> {
 
     let invite = invite_policy(command, &config)?;
     let _lock = lock_data_dir(&config.data_dir)?;
-    let core = start(&config, invite).await?;
+    let core = Arc::new(start(&config, invite).await?);
     let result = match command {
         ["init"] => pair(&core).await.map_err(Problem::from),
         ["contacts"] => {
@@ -181,7 +182,7 @@ async fn cli(json: bool) -> Result<(), Problem> {
             }
             Err(err) => Err(err),
         },
-        _ => run(&core, invite).await.map_err(Problem::from),
+        _ => run(&core, invite, &config).await.map_err(Problem::from),
     };
     core.shutdown().await;
     result
@@ -273,7 +274,19 @@ async fn remove_contact(core: &Core, id: &str, force: bool) -> Result<Removed, P
     Ok(removed)
 }
 
-async fn run(core: &Core, invite: HeadlessInvite) -> Result<(), String> {
+async fn run(core: &Arc<Core>, invite: HeadlessInvite, config: &Config) -> Result<(), String> {
+    let mut server = match &config.relay {
+        Some(settings) => {
+            let ports = relay::Ports::default();
+            let server = relay::start(settings, &config.data_dir, ports, core.clone()).await?;
+            log::info!(
+                "relay running at https://{}: add it in Waft, under Settings, Advanced",
+                settings.domain
+            );
+            Some(server)
+        }
+        None => None,
+    };
     if let HeadlessInvite::Contacts { minutes, reusable } = invite {
         let link = core.create_invite_link().await.map_err(|e| e.to_string())?;
         let uses = if reusable { "reusable" } else { "single use" };
@@ -286,8 +299,16 @@ async fn run(core: &Core, invite: HeadlessInvite) -> Result<(), String> {
         log::warn!("no devices yet: run `waft-holder init` to pair your phone");
     }
     log::info!("holding sends as {:?}", core.my_device().name);
-    stopped().await;
-    Ok(())
+    let relay_ended = async {
+        match &mut server {
+            Some(server) => server.join().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = stopped() => Ok(()),
+        ended = relay_ended => Err(format!("the relay stopped: {ended:?}")),
+    }
 }
 
 /// Starts the core on the configured folders, with holding for My devices on.
@@ -560,6 +581,7 @@ mod tests {
             allow_contacts: false,
             invite_reusable: false,
             invite_minutes: 10,
+            relay: None,
         };
         let core = start(&config, HeadlessInvite::Closed).await.unwrap();
         assert!(held.is_dir());

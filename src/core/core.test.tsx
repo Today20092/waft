@@ -42,6 +42,8 @@ const settings: Settings = {
 	wakeByPush: true,
 	appsMaySend: false,
 	bluetoothNearby: false,
+	relays: [],
+	relaysAtMs: 0,
 }
 
 describe('unwrap', () => {

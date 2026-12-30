@@ -282,6 +282,7 @@ mod tests {
                 saves: None,
                 profile_ms: 3,
                 faces: None,
+                relays_ms: None,
                 contacts: vec![("c".into(), 9, true)],
             })),
             ..Synced::default()

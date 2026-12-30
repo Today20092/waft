@@ -47,6 +47,7 @@ pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod dht;
+pub(crate) mod own_relays;
 
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
@@ -143,7 +144,8 @@ fn test_builder() -> iroh::endpoint::Builder {
 }
 
 /// A throwaway endpoint for link shares and link receives: it keeps the device
-/// key out of tickets that can be forwarded, and publishes nothing to DNS.
+/// key out of tickets that can be forwarded, and publishes nothing to DNS. On
+/// n0's relays only, never the person's own (see `own_relays`).
 pub(crate) async fn ephemeral_endpoint() -> Result<Endpoint> {
     Endpoint::builder(presets::Minimal)
         .relay_mode(relay_mode())

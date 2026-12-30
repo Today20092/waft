@@ -954,6 +954,14 @@ export const en = {
 	'webPromo.privacy': 'Privacy',
 
 	// Feedback
+	'settingsScreen.advanced': 'Advanced',
+	'relays.hint':
+		"When two devices can't link directly, a relay passes their encrypted files along. Waft uses yours when its usual relays can't be reached, on all your devices.",
+	'relays.list': 'Your relays',
+	'relays.address': 'Relay address',
+	'relays.add': 'Add',
+	'relays.remove': 'Remove',
+	'relays.removeLabel': 'Remove {url}',
 	'settingsScreen.help': 'Help & feedback',
 	'settingsScreen.sendFeedback': 'Send feedback',
 	'settingsScreen.sendFeedbackHint': 'Tell us about a problem or an idea',

@@ -22,6 +22,7 @@ mod offers;
 mod pairings;
 mod queued_sends;
 mod receiving;
+mod relays;
 mod rest;
 mod sending;
 

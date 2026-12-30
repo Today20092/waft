@@ -1,5 +1,7 @@
 # Invite friends to a Waft holder
 
+To run a relay on the holder, read [Run your own relay](../../docs/holder-relay.md).
+
 Use `waft-holder init` privately to pair your own phone. Anyone with that link can join My devices. It always works once within ten minutes.
 
 Stop the holder before switching commands. Use the same data folder and `--config <file>` for each command. By default the holder refuses to issue friend links and only holds for My devices.
