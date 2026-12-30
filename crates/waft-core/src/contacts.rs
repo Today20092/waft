@@ -1504,7 +1504,7 @@ fn holders_to_meet(contacts: &[Contact], me: &str, removed: &[(String, u64)]) ->
     meet
 }
 
-/// Keeps a control connection to every contact that is reachable, so presence
+/// Keeps a PeerDrop session to every contact that is reachable, so presence
 /// and sends use a warm route.
 pub(crate) async fn run_presence(inner: Weak<Inner>) {
     let Some((wake, redial)) = inner
