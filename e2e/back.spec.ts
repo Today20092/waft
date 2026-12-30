@@ -167,6 +167,35 @@ test('two pages opened under it: still one Back for each', async ({ page }) => {
 	}
 })
 
+// These pages replace their own entry as they open, to use the link once.
+for (const [url, path, sheet] of [
+	['waft://receive#blobabc', '/receive', null],
+	['waft://request#abc', '/', 'Send to Whoever sent the link'],
+] as const)
+	test(`a link opened ${path} under it: one Back for each`, async ({
+		page,
+	}) => {
+		await openSettings(page)
+		await ask(page)
+		await page.evaluate((url) => window.tell('external-link', { url }), url)
+		await at(page, path)
+		// The link is used, and the question is on top again.
+		await expect
+			.poll(() => page.evaluate(() => history.state))
+			.toMatchObject({ usr: null, waftSheet: 1 })
+
+		await back(page)
+		await expect(question(page)).toBeHidden()
+		if (sheet) {
+			await expect(page.getByRole('dialog', { name: sheet })).toBeVisible()
+			await back(page)
+			await expect(page.getByRole('dialog')).toBeHidden()
+		}
+		await at(page, path)
+		await back(page)
+		await at(page, '/settings')
+	})
+
 test('two sheets: one Back for each, then the old page', async ({ page }) => {
 	await openSettings(page)
 	await page.getByRole('heading', { name: 'Help & feedback' }).click()

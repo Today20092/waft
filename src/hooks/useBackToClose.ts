@@ -106,12 +106,17 @@ export function useBackToClose(
 	// Read this way because sheets also render without a router, as in tests.
 	const page = useContext(LocationContext)?.location?.key
 	useEffect(() => {
-		shown = pageOf(history.state)
-		if (page === undefined) return
-		// All of them, lowest first: whichever sheet's effect comes first does it.
-		afterSheets(() => {
-			for (const entry of [...entries].sort((a, b) => a.depth - b.depth))
-				if (entry.depth) place(entry)
-		})
+		// A task later, and only for the page history is on: it moves on before the
+		// screen does, and a page opened by a link first replaces its own entry. A
+		// sheet's entry added before that would keep the old one, link and all.
+		setTimeout(() =>
+			afterSheets(() => {
+				if (page !== pageOf(history.state)) return
+				shown = page
+				// All of them, lowest first: whichever sheet's comes first does it.
+				for (const entry of [...entries].sort((a, b) => a.depth - b.depth))
+					if (entry.depth) place(entry)
+			})
+		)
 	}, [page])
 }
