@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# A new push to a PR cancels its older run; main keeps every run.
+# A new push to a PR cancels its older run. On main the running one finishes, and only the newest waits.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -32,12 +32,23 @@ jobs:
       api: ${{ steps.filter.outputs.api == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # On main a newer merge replaces the run that waits, so compare with the last commit that passed:
+      # comparing with the push before would skip the tests of every replaced run.
+      - name: Find the last commit that passed on main
+        if: github.event_name == 'push'
+        id: passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          test -n "$sha" || { echo "::error::Found no passed run on main to compare with"; exit 1; }
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
       # Two steps: predicate-quantifier applies to every filter in a step.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
-          # On a push, what the push changed (on a PR this is ignored).
-          base: ${{ github.event.before }}
+          # On a push, what changed since main last passed (on a PR this is ignored).
+          base: ${{ steps.passed.outputs.sha }}
           filters: |
             peerdrop:
               - 'crates/waft-core/src/transfer/carrier{.rs,/**}'
@@ -107,7 +118,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: ui
         with:
-          base: ${{ github.event.before }}
+          base: ${{ steps.passed.outputs.sha }}
           predicate-quantifier: every
           filters: |
             ui:
@@ -275,9 +286,20 @@ jobs:
           bash scripts/ci-retry.sh sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev clang lld
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # A test that passed but never closed (#826) leaves a dump to read.
+      - name: Watch for stuck tests
+        if: runner.os == 'Windows'
+        run: Start-Process pwsh -WindowStyle Hidden '-NoProfile', '-File', 'scripts/ci-stuck-tests.ps1', '-Out', "$env:RUNNER_TEMP/stuck-tests"
       # .config/nextest.toml: a failing test gets two more tries and shows as FLAKY.
       - name: Tests (core, holder, shell)
         run: cargo nextest run -p waft-core -p waft-holder -p waft --profile ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: stuck-tests
+          path: ${{ runner.temp }}/stuck-tests
+          if-no-files-found: ignore
+          retention-days: 14
       - name: File an issue for each FLAKY test (main only)
         if: always() && github.ref == 'refs/heads/main'
         env:
