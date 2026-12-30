@@ -107,6 +107,7 @@ What to know first:
 - Your own devices and contacts keep their room. Strangers have a budget of their own, and nothing of yours is dropped or refused for them. On a shared disk, the holder also keeps free what your own sends may still need, plus 1 GB.
 - Someone who isn't your contact counts as a stranger here, also when they send to one of your devices.
 - A new identity costs a sender nothing, so the limits for one sender only slow a determined one. The total space and the data cap protect you.
+- By default the data cap stops only new sends. Held sends still go out, and a recipient who keeps cutting off is offered them again, so uploads can pass the cap until those sends expire. If your data costs money, set `volunteer_cap_pauses_deliveries` to `true`.
 - Recipients and senders can see your holder's internet address, as with any direct connection.
 
 Every limit has a default. This turns it on with some of them changed, in `compose.override.yaml`:

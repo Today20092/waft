@@ -42,7 +42,7 @@ pub(super) fn keeping(
 pub(super) fn keeping(
     inner: Arc<Inner>,
     offer: &Incoming,
-    msg: Hold,
+    mut msg: Hold,
     group: HeldFor,
     sizes: Vec<u64>,
     cancel: Canceller,
@@ -61,7 +61,9 @@ pub(super) fn keeping(
         if sizes.len() > STRANGER_FILES {
             return Err(full("too many files"));
         }
-        files = Files::new_in(held.volunteers.limits().dir);
+        let limits = held.volunteers.limits();
+        (msg.also).retain(|id| plain_id(id) && !limits.refused.contains(id));
+        files = Files::new_in(limits.dir);
         let taken = (held.volunteers).take_in(&from, msg.size, crate::history::now_ms());
         passage = Some(Arc::new(taken.map_err(full)?));
     }

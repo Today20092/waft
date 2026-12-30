@@ -52,12 +52,17 @@ fn header<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Sealed,
     serde_json::from_slice(&bytes).map_err(D::Error::custom)
 }
 
+/// Whether `id` is a device id in the one spelling Waft compares by.
+fn plain_id(id: &str) -> bool {
+    net::parse_id(id).is_ok_and(|parsed| parsed.to_string() == id)
+}
+
 impl Hold {
     fn group(&self, inner: &Inner, peer: &str) -> Option<HeldFor> {
         let signer = self.header.sender().to_string();
-        let group = inner.may_hold(&signer, &self.target)?;
-        (signer == peer || (inner.group.is_member(peer) && group == HeldFor::MyDevices))
-            .then_some(group)
+        let relayed = inner.group.is_member(peer);
+        let group = inner.may_hold(&signer, &self.target, relayed)?;
+        (signer == peer || (relayed && group == HeldFor::MyDevices)).then_some(group)
     }
 
     fn gate(&self, inner: &Inner, peer: EndpointId) -> Gate {
@@ -148,7 +153,10 @@ impl Holds {
             return Some(Map::from_iter([("busy".into(), true.into())]));
         }
         msg.id.parse::<Hash>().ok()?;
-        net::parse_id(&msg.target).ok()?;
+        // Its other spelling (base32) would pass a list of blocked or refused ids.
+        if !plain_id(&msg.target) {
+            return None;
+        }
         let id = msg.delivery_id.clone();
         self.pending
             .retain(|_, (at, _)| at.elapsed() < Duration::from_secs(120));
@@ -655,6 +663,42 @@ mod tests {
         for d in [sender, r, holder] {
             d.core.shutdown().await;
         }
+    }
+
+    /// A device id has a second spelling, which a refused or blocked one
+    /// would pass under.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_target_has_one_spelling() {
+        use crate::tests_network::Device;
+        let v = Device::start("Victor").await;
+        let (root, target, header) = sealed_sample();
+        let volunteer = |refused| crate::Volunteer {
+            on: true,
+            refused,
+            ..crate::Volunteer::default()
+        };
+        let hear = |target: &str| {
+            let hold = SendHold {
+                root,
+                size: 21,
+                header: &header,
+                target,
+                ask: Some(&HoldAsk::default()),
+                expires_at_ms: None,
+            };
+            let body = hold.body("d", true).unwrap();
+            let from = header.sender().to_string();
+            Holds::default().hear(&v.core.inner, &from, body.as_object().unwrap().clone())
+        };
+        let other = data_encoding::BASE32_NOPAD.encode(net::parse_id(&target).unwrap().as_bytes());
+        v.core.set_volunteer(volunteer(Vec::new())).unwrap();
+        assert_eq!(hear(&target), Some(Body::new()));
+        v.core
+            .set_volunteer(volunteer(vec![target.clone()]))
+            .unwrap();
+        assert_eq!(hear(&target), None);
+        assert_eq!(hear(&other), None);
+        v.core.shutdown().await;
     }
 
     #[test]

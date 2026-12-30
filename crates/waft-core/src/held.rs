@@ -1067,7 +1067,7 @@ impl HeldStore {
             return Ok(false);
         }
         let parent = target.parent().unwrap_or(&target);
-        if crate::transfer::free_space(parent).is_some_and(|free| free < self.used()) {
+        if crate::transfer::free_space(parent).is_some_and(|free| free < self.to_move()) {
             return Err(CoreError::invalid(
                 "that drive hasn't room for what is held",
             ));
@@ -1294,6 +1294,7 @@ mod tests {
         assert!(take("d", "phone", GB - OVERHEAD, mine).is_ok(), "all of it");
         assert!(take("e", "phone", 0, mine).is_err());
         assert_eq!(s.used(), GB - OVERHEAD);
+        assert_eq!(s.to_move(), GB + 5 * OVERHEAD, "strangers' go along");
         // The owner's being full changes nothing for strangers, nor back.
         assert!(take("e", "sam3", OVERHEAD, strange).is_ok());
         assert_eq!(s.volunteering(GB).state, VolunteerState::Full);
@@ -1358,6 +1359,7 @@ mod tests {
             s.admit_record(id, from, to, 6, group, 7, GB, None, Vec::new(), incoming)
         };
         take("x", &files).unwrap();
+        assert_eq!(s.to_move(), 6, "only the phone's send: this one stays");
         std::fs::create_dir_all(&at).unwrap();
         std::fs::write(at.join("0"), b"sealed").unwrap();
         s.publish(&files, vec![6]).unwrap();

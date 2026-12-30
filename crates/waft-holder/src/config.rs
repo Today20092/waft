@@ -356,7 +356,8 @@ pub fn template(default_data: &Path) -> String {
 # volunteer_keep_hours = {keep}
 
 # Data for strangers, in and out together, for each day and month in UTC. At
-# the cap it takes no new sends. The last setting also holds back deliveries.
+# the cap it takes no new sends, but deliveries go on and can pass it. Set the
+# last one to true to hold them back too, such as when your data costs money.
 # WAFT_HOLDER_VOLUNTEER_DAY_GB
 # volunteer_day_gb = {day}
 # WAFT_HOLDER_VOLUNTEER_MONTH_GB

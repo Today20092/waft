@@ -47,6 +47,24 @@ impl Record {
 }
 
 impl HeldStore {
+    /// Whether a held send's data is in a strangers' folder that isn't there.
+    pub(crate) fn away(&self, id: &str, for_device: &str) -> bool {
+        lock(&self.items).iter().any(|r| {
+            r.send.id == id
+                && r.send.for_device == for_device
+                && r.files.as_ref().is_some_and(Files::away)
+        })
+    }
+
+    /// The bytes a move of the held folder copies: strangers' sends too,
+    /// unless they are in a folder of their own.
+    pub(super) fn to_move(&self) -> u64 {
+        (lock(&self.items).iter())
+            .filter(|r| r.files.as_ref().is_none_or(|f| f.root.is_none()))
+            .map(|r| r.send.size)
+            .sum()
+    }
+
     pub(crate) fn directory(&self, files: &Files) -> Option<PathBuf> {
         let root = files.root.as_deref().or_else(|| self.blobs.held_dir())?;
         Some(files.at(root))

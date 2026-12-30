@@ -77,7 +77,8 @@ impl Inner {
     /// for which group (decision 2). Strangers get a yes only from a volunteer
     /// (#298), and then count as strangers also when the send is for one of my
     /// devices, so new identities can't fill the room for trusted sends.
-    pub(crate) fn may_hold(&self, from: &str, for_device: &str) -> Option<HeldFor> {
+    /// `relayed`: one of my own devices hands it over, and so vouches for it.
+    pub(crate) fn may_hold(&self, from: &str, for_device: &str, relayed: bool) -> Option<HeldFor> {
         if self.node.blobs.held_missing() {
             return None;
         }
@@ -92,7 +93,7 @@ impl Inner {
             return None;
         }
         let mine = self.group.is_member(from);
-        let known = mine || contact.is_some() || !volunteers.limits().on;
+        let known = mine || relayed || contact.is_some() || !volunteers.limits().on;
         if settings.hold_for_my_devices && (mine || (known && self.group.is_member(for_device))) {
             return Some(HeldFor::MyDevices);
         }
@@ -216,7 +217,7 @@ impl Inner {
     /// Tries the device it is for, then the recipient's others (decision 8).
     async fn deliver_held(self: &Arc<Self>, held: HeldSend) -> bool {
         // Its data is on a drive that isn't there: wait for it.
-        if self.node.blobs.held_missing() {
+        if self.node.blobs.held_missing() || self.held.away(&held.id, &held.for_device) {
             return false;
         }
         let (Ok(root), Some(header)) = (

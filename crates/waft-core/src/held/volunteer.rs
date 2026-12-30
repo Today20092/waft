@@ -4,7 +4,8 @@
 //! a restart doesn't hand it out again.
 //!
 //! Identities cost nothing, so the limits for one sender only slow a sender
-//! who makes new ones. The total space and the data cap are what protect.
+//! who makes new ones. The total space and the data cap are what protect; the
+//! cap holds deliveries back only with `cap_pauses_deliveries`.
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 use std::collections::BTreeMap;
@@ -206,6 +207,13 @@ struct State {
     active: u32,
 }
 
+impl State {
+    fn delivers(&mut self, size: u64, now_ms: u64) -> bool {
+        self.usage.roll(now_ms);
+        !self.limits.cap_pauses_deliveries || self.usage.room(&self.limits, size)
+    }
+}
+
 pub(crate) struct Volunteers {
     storage: Arc<dyn Storage>,
     state: Mutex<State>,
@@ -266,9 +274,7 @@ impl Volunteers {
 
     /// Whether a held send of `size` may be delivered now.
     pub(crate) fn delivers(&self, size: u64, now_ms: u64) -> bool {
-        let mut state = lock(&self.state);
-        state.usage.roll(now_ms);
-        !state.limits.cap_pauses_deliveries || state.usage.room(&state.limits, size)
+        lock(&self.state).delivers(size, now_ms)
     }
 
     /// Takes a place for a send of `size` from `from`, and charges it in full.
@@ -316,10 +322,11 @@ impl Volunteers {
 
     /// Takes a place to deliver `size`; `Ok(None)` when all are taken.
     fn take_out(self: &Arc<Self>, size: u64, now_ms: u64) -> std::io::Result<Option<Passage>> {
-        if !self.delivers(size, now_ms) {
+        // One lock for the look and the charge, or two could take the last room.
+        let mut state = lock(&self.state);
+        if !state.delivers(size, now_ms) {
             return Err(std::io::Error::other("the data cap is reached"));
         }
-        let mut state = lock(&self.state);
         if state.active >= state.limits.transfers {
             return Ok(None);
         }
@@ -685,6 +692,22 @@ mod tests {
         let after = v.now(&[], NOON);
         assert_eq!((after.day_bytes, after.transfers), (0, 0), "nothing came");
         assert_eq!(after.senders_today, 0);
+
+        let (v, _) = with(|l| {
+            l.transfers = 64;
+            l.day_bytes = 50;
+            l.cap_pauses_deliveries = true;
+        });
+        let out: Vec<_> = std::thread::scope(|s| {
+            let tries: Vec<_> = (0..32)
+                .map(|_| s.spawn(|| v.take_out(10, NOON).ok().flatten()))
+                .collect();
+            tries
+                .into_iter()
+                .filter_map(|t| t.join().unwrap())
+                .collect()
+        });
+        assert_eq!(out.len(), 5, "deliveries too");
 
         let (v, _) = with(|l| l.transfers = 1);
         let first = v.take_in("a", 1, NOON).unwrap();
