@@ -1297,8 +1297,11 @@ async fn a_cancel_during_a_held_download_stops_it() {
     b.progress(&got).await;
 
     a.core.cancel_outbox(&entry.id).unwrap();
+    // Not before the desktop has told the phone: the rest of the file can be in
+    // the phone's memory already, and a finished save beats a cancel (#887).
+    h.until(|core| core.inner.held.list().is_empty() && !core.busy())
+        .await;
     resume.notify_one();
-    h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(b.finished(&got).await, TransferOutcome::Cancelled);
     assert!(!b.platform.downloads.path().join("big.bin").exists());
     // Cancelled on purpose: the folder's part goes at once, not in a week.
