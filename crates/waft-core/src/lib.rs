@@ -56,7 +56,6 @@ pub use held::{HeldFor, HeldSend, Holding, Pruned};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
-#[cfg(not(target_family = "wasm"))]
 pub use net::DEVICE_KEY;
 pub use notify::{
     ContentKind, ContentSummary, Notification, RunningSummary, SendAction, TransferPeer, wording,
@@ -65,6 +64,7 @@ pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeSta
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use peer_link::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
+#[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
 pub use platform::{
     BoxFuture, DeviceKind, Existing, FileSink, HeadlessInvite, ItemData, MemoryStorage, Platform,
