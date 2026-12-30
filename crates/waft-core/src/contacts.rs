@@ -580,15 +580,15 @@ impl Contacts {
         })
     }
 
-    pub(crate) fn forget(&self, id: &ContactId) -> Result<()> {
+    /// Takes `id` off the list. `unpair` runs first and under the list's lock:
+    /// if the save fails, the contact is listed but refused, never the reverse.
+    pub(crate) fn forget(&self, id: &ContactId, unpair: impl FnOnce()) -> Result<()> {
         self.change(|list| {
-            let before = list.len();
-            list.retain(|c| &c.id != id);
-            if list.len() == before {
-                Err(CoreError::not_found("contact"))
-            } else {
-                Ok(())
-            }
+            let at = (list.iter().position(|c| &c.id == id))
+                .ok_or_else(|| CoreError::not_found("contact"))?;
+            unpair();
+            list.remove(at);
+            Ok(())
         })
     }
 
@@ -2234,8 +2234,8 @@ mod tests {
     fn forget_removes_once() {
         let (c, _) = contacts();
         let id = ContactId("a".into());
-        c.forget(&id).unwrap();
+        c.forget(&id, || {}).unwrap();
         assert!(c.list().is_empty());
-        assert!(c.forget(&id).is_err());
+        assert!(c.forget(&id, || {}).is_err());
     }
 }

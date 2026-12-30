@@ -21,7 +21,7 @@ use crate::my_devices::x_waft::{Reply, Request};
 use crate::my_devices::{self, SharedDevice};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::waft_profile::{Profile, valid_push_id};
-use crate::{DeviceKind, Inner, net, text};
+use crate::{DeviceKind, Inner, Result, net, text};
 
 const KEY: &str = "synced";
 /// Removal entries kept; the oldest go first.
@@ -175,7 +175,7 @@ struct State {
 pub(crate) struct SyncStore {
     storage: Arc<dyn Storage>,
     state: Mutex<State>,
-    /// Held while merging, so two members' entries can't interleave.
+    /// Held while merging or forgetting, so neither lands halfway in another.
     merging: Mutex<()>,
 }
 
@@ -563,11 +563,19 @@ impl Inner {
     }
 
     /// Forgets a contact here and leaves a removal entry for my other devices.
-    /// `last_ms` is when the contact last changed, so the removal comes after.
-    pub(crate) fn sync_forgotten(self: &Arc<Self>, id: &ContactId, last_ms: u64) {
-        let at = now_ms().max(last_ms.saturating_add(1));
-        self.synced.set_removed(&id.0, Some(at));
+    pub(crate) fn forget_synced(self: &Arc<Self>, id: &ContactId) -> Result<()> {
+        {
+            // No sync comes in between: it would see neither the contact nor
+            // its removal, and bring the contact back.
+            let _merging = lock(&self.synced.merging);
+            let last = self.contacts.get(id).map_or(0, |c| Entry::of(&c).at_ms);
+            self.contacts.forget(id, || self.unpair(id))?;
+            let at = now_ms().max(last.saturating_add(1));
+            self.synced.set_removed(&id.0, Some(at));
+        }
+        let rest = self.forgotten(id);
         self.sync_contact(id);
+        rest
     }
 
     /// For a member that just connected or joined: a digest of what I have.
@@ -648,7 +656,8 @@ impl Inner {
                 removed: self.synced.removed(),
             };
             fx = view.merge(synced, &self.node.device_id());
-            // Here, so a new pairing's record is never the one that goes.
+            // Here, so a new pairing's record is never the one that goes, and
+            // before the save, so a failed one leaves nobody unlisted but let in.
             for id in &fx.forget {
                 self.unpair(id);
             }
@@ -1202,5 +1211,50 @@ mod tests {
             assert!(paired.is_some(), "PeerDrop trusts it, round {round}");
         }
         a.core.shutdown().await;
+    }
+
+    /// A sync that still has the contact must not bring back what the person
+    /// forgets at that moment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contact_forgotten_while_a_sync_carries_it_stays_forgotten() {
+        let a = crate::tests_network::Device::start("Alpha").await;
+        let inner = &a.core.inner;
+        let (me, id) = (ContactId(key()), ContactId(key()));
+        for round in 0..300 {
+            inner.synced.set_removed(&id.0, None);
+            inner.contacts.upsert(person(&id.0, "Sam")).unwrap();
+            inner.import_paired_contact(&inner.contacts.get(&id).unwrap());
+            std::thread::scope(|s| {
+                let forget = s.spawn(|| a.core.forget_contact(&id).unwrap());
+                while !forget.is_finished() {
+                    inner.on_synced(&me, says(&id, 101, false));
+                }
+            });
+            assert_eq!(inner.contacts.get(&id), None, "round {round}");
+            assert_eq!(inner.app_state.paired(&id.0).unwrap(), None);
+        }
+        a.core.shutdown().await;
+    }
+
+    /// Still listed but refused is safe; gone from the list but let in is not.
+    #[tokio::test]
+    async fn a_forget_that_could_not_be_saved_leaves_the_contact_listed_but_refused() {
+        let storage = Arc::new(crate::platform::MemoryStorage::default());
+        let platform = Arc::new(crate::platform::test_double::PlainPlatform::default());
+        let core = crate::Core::start(platform, storage.clone()).await.unwrap();
+        let inner = &core.inner;
+        let id = ContactId(key());
+        inner.contacts.upsert(person(&id.0, "Sam")).unwrap();
+        inner.import_paired_contact(&inner.contacts.get(&id).unwrap());
+        assert!(inner.app_state.paired(&id.0).unwrap().is_some());
+        *lock(&storage.fail_saves) = Some(("contacts", 1));
+        assert!(core.forget_contact(&id).is_err());
+        assert!(inner.contacts.get(&id).is_some());
+        assert!(inner.app_state.paired(&id.0).unwrap().is_none());
+        assert!(inner.synced.removed().is_empty());
+        core.forget_contact(&id).unwrap();
+        assert!(inner.contacts.get(&id).is_none());
+        assert_eq!(inner.synced.removed().len(), 1);
+        core.shutdown().await;
     }
 }
