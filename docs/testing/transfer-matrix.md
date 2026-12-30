@@ -335,6 +335,21 @@ Waft Dev (`app.usewaft.android.dev`, a debug build of 97d0727b) on a physical Sa
 
 Before the fix in 71f48b24 the kill test left a 107,898,512-byte hidden pending file next to the saved one, because a fetch into Downloads always started a new file. `a_fetch_cut_off_by_a_restart_carries_on_in_its_part` in `crates/waft-core/src/transfer/carrier/peerdrop/loopback.rs` fails without that fix.
 
+### PeerDrop 0.3.0, the frozen v2 (#651, 2026-12-30)
+
+Waft at `3ebf9bc0` in debug builds, against the `peerdrop` 0.3.0 command from its GitHub release. The phone is an emulator (Android 17, x86_64) on the same Windows PC running Waft Dev, so these rows say nothing about speed, Nearby or a phone maker's behaviour. Files were compared by SHA-256.
+
+| Path                             | What was run                                                                                                 | Result                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| Windows app ↔ command            | `node scripts/peerdrop-app-check.mjs`, with a v1 link among its steps, without the Python implementation     | All passed, once the script closed the "Received" sheet that covered the next offer (#893) |
+| Emulator ↔ command               | `WAFT_DEV=1 node scripts/peerdrop-android-check.mjs` with 20 MB and with 100 MB                              | pass (7 of 7) both times; Nearby skipped                                                   |
+| Windows app ↔ emulator, Contacts | Paired by invite link. 3 MB and an empty file to the phone, 3.1 MB back, then an offer declined on the phone | pass; the sender saw Declined and nothing was saved                                        |
+| The phone's app killed midway    | `am force-stop` at 8.7 of 67.1 MB, then started again                                                        | pass: it asked again, one identical file                                                   |
+| Physical phone                   | Wi-Fi discovery, background, network change                                                                  | **not run** with 0.3.0                                                                     |
+| Mac, Linux, iOS and browsers     | by hand                                                                                                      | **not run** with 0.3.0                                                                     |
+
+One more case from the kill test: an interrupted receive was still unfinished when a second send of the same file completed. Accepting the first send again saved it as `name (2)`, beside the identical file. From the code, a kept part is carried on before Waft looks for the same file (`reuse` in `carrier/peerdrop.rs`). No data was lost.
+
 ## Findings
 
 No Core bug turned up. The new tests passed on the first real run (one test-harness mistake of
