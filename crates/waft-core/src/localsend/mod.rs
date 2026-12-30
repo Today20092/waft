@@ -17,6 +17,7 @@ mod tls;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -84,7 +85,66 @@ impl Peer {
     }
 }
 
+/// An announcement is repeated a few times in case the answer to one fails.
+const REPEATS: usize = 3;
+
+/// What happened lately: it counts for `window`. One address gets only so much
+/// of it; all together, past `in_all`, get one more each `window / in_all`, so
+/// the list holds about twice that at most.
+struct Lately {
+    window: Duration,
+    per_ip: usize,
+    in_all: usize,
+    entries: Vec<(IpAddr, String, Instant)>,
+}
+
+impl Lately {
+    const fn new(window: Duration, per_ip: usize, in_all: usize) -> Self {
+        Self {
+            window,
+            per_ip,
+            in_all,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Whether there is no room for more from `ip`.
+    fn full(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.entries
+            .retain(|(.., at)| now.duration_since(*at) < self.window);
+        let here = self.entries.iter().filter(|(from, ..)| *from == ip);
+        let spacing = self.window / self.in_all as u32;
+        let just_now = |(.., at): &(IpAddr, String, Instant)| now.duration_since(*at) < spacing;
+        here.count() >= self.per_ip
+            || self.entries.len() >= self.in_all && self.entries.last().is_some_and(just_now)
+    }
+
+    /// Counts `what` from `ip`; false when there's no room, or when it isn't
+    /// empty and counted [`REPEATS`] times already.
+    fn add(&mut self, ip: IpAddr, what: &str, now: Instant) -> bool {
+        let full = self.full(ip, now);
+        let known = |(from, key, _): &(IpAddr, String, Instant)| *from == ip && key == what;
+        if full || !what.is_empty() && self.entries.iter().filter(|e| known(e)).count() >= REPEATS {
+            return false;
+        }
+        self.entries.push((ip, what.to_owned(), now));
+        true
+    }
+
+    fn forget(&mut self, ip: IpAddr) {
+        self.entries.retain(|(from, ..)| *from != ip);
+    }
+}
+
 pub(crate) struct LocalSend {
+    /// Offers that ended without a yes. Past the limit, an address's next
+    /// offer waits out the window.
+    unaccepted: Mutex<Lately>,
+    /// Devices listed lately on their word alone.
+    heard: Mutex<Lately>,
+    /// Devices listed lately that proved who they are. Counted apart, so that
+    /// made-up ones can't crowd them out.
+    proven: Mutex<Lately>,
     identity: tls::Identity,
     /// Whether the listener and announcer run: Discoverability `everyone`.
     enabled: watch::Sender<bool>,
@@ -103,6 +163,9 @@ impl LocalSend {
         secrets: &dyn crate::platform::Platform,
     ) -> Result<Self> {
         Ok(Self {
+            unaccepted: Mutex::new(Lately::new(Duration::from_secs(60), 5, 20)),
+            heard: Mutex::new(Lately::new(Duration::from_secs(5), 4 * REPEATS, 256)),
+            proven: Mutex::new(Lately::new(Duration::from_secs(5), 4 * REPEATS, 256)),
             identity: tls::Identity::load(storage, secrets)?,
             enabled: watch::Sender::new(false),
             port: AtomicU16::new(0),
@@ -127,6 +190,14 @@ impl LocalSend {
     /// on the new one haven't heard of it.
     pub(crate) fn announce_now(&self) {
         self.announce_now.notify_one();
+    }
+
+    /// Whether to take notice of a sighting: not the same device over and over
+    /// within a moment, nor many from one address.
+    fn news(&self, fingerprint: &str, addr: SocketAddr, proven: bool) -> bool {
+        let what = format!("{fingerprint}@{}", addr.port());
+        let lately = if proven { &self.proven } else { &self.heard };
+        lock(lately).add(addr.ip(), &what, Instant::now())
     }
 
     /// The port the listener is on, while it runs.
@@ -229,6 +300,29 @@ pub(crate) fn query(raw: Option<&str>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_happened_lately_is_bounded_and_runs_out() {
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        let now = Instant::now();
+        let window = Duration::from_secs(6);
+        let mut lately = Lately::new(window, 4, 6);
+        for _ in 0..REPEATS {
+            assert!(lately.add(ip(1), "a@1", now));
+        }
+        assert!(!lately.add(ip(1), "a@1", now), "counted enough");
+        assert!(lately.add(ip(1), "a@2", now), "another port");
+        assert!(lately.full(ip(1), now) && !lately.full(ip(2), now));
+        assert!(lately.add(ip(2), "", now) && lately.add(ip(2), "", now));
+        // Full in all: one more at a time, spaced out.
+        assert!(lately.full(ip(3), now));
+        let later = now + window / 6;
+        assert!(lately.add(ip(3), "", later));
+        assert!(lately.full(ip(4), later));
+        lately.forget(ip(1));
+        assert!(!lately.full(ip(1), later));
+        assert!(!lately.full(ip(1), now + window + window));
+    }
 
     #[test]
     fn query_values_round_trip() {
