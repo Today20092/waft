@@ -1,6 +1,6 @@
 // Measures Waft's size, connection counts and speed (#268, #269).
 //   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>]
-//     [--same-code] [--json]
+//     [--same-code] [--report-only] [--json]
 // Groups: web, wasm, desktop, android, holder are sizes, shown against bench/budgets.json and never
 // failing; counts are held to it (over budget exits 1); net, wan and start are timings, shown as a
 // trend and never failing, though one with a ceiling in bench/budgets.json says `over` past it.
@@ -630,6 +630,7 @@ Groups: ${Object.keys(groups).join(', ')}. With none: every built group except $
   --explain             show what a size is made of
   --same-code           time net and wan even when the core did not change
   --markdown <file>     write the table for a pull request
+  --report-only         report counts over budget without failing the command
   --json                print the results as one JSON document on stdout; the rest goes to stderr
 Example: pnpm bench net --compare origin/main
 Exit codes: 0 done, 1 a count over budget, a missing build or a wrong command.
@@ -642,10 +643,11 @@ const FLAGS = [
 	'--json',
 	'--json-out',
 	'--markdown',
+	'--report-only',
 	'--same-code',
 ]
 
-async function main(argv) {
+export async function main(argv) {
 	if (argv.includes('--help') || argv.includes('-h')) {
 		console.log(USAGE)
 		return 0
@@ -817,7 +819,7 @@ async function main(argv) {
 			`${summary(results, timed.length > 0, sameCode)}${table(results, ref)}`
 		)
 	for (const r of failures(results)) {
-		failed = true
+		if (!argv.includes('--report-only')) failed = true
 		console.error(
 			`\n${r.metric} is ${show(r.value, r.unit)}, over its budget of ${show(r.budget, r.unit)}.\n` +
 				`  Find the cause: ${explain[r.metric]}\n` +
