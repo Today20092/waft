@@ -843,6 +843,7 @@ async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on(
 /// One more address of `device`. What comes in goes on after `delay`, and its
 /// answers come back only if `answers`.
 async fn way_to(device: &Device, delay: Duration, answers: bool) -> std::net::SocketAddr {
+    use std::collections::hash_map::Entry;
     use tokio::net::UdpSocket;
     let sockets = device.core.inner.node.endpoint.bound_sockets();
     let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
@@ -857,7 +858,7 @@ async fn way_to(device: &Device, delay: Duration, answers: bool) -> std::net::So
             let Ok((n, from)) = here.recv_from(&mut packet).await else {
                 continue;
             };
-            if !dialers.contains_key(&from) {
+            if let Entry::Vacant(new) = dialers.entry(from) {
                 let there = Arc::new(UdpSocket::bind(any).await.unwrap());
                 there.connect(("127.0.0.1", port)).await.unwrap();
                 let (back, here) = (there.clone(), here.clone());
@@ -871,7 +872,7 @@ async fn way_to(device: &Device, delay: Duration, answers: bool) -> std::net::So
                         }
                     }
                 });
-                dialers.insert(from, there);
+                new.insert(there);
             }
             let (there, packet) = (dialers[&from].clone(), packet[..n].to_vec());
             tokio::spawn(async move {
