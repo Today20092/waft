@@ -2,7 +2,9 @@ allowBuilds:
   esbuild: true
   workerd: true
 # svgo 4.1.0 (Astro's, at build time) asks for versions with open security alerts.
-# Remove both once a newer svgo takes css-select 7 and css-what 8.
+# Remove both svgo lines once a newer svgo takes css-select 7 and css-what 8.
+# miniflare (Wrangler's local server) pins ws 8.23.1, which a peer can crash. Remove once it takes 8.23.2 or newer.
 overrides:
+  miniflare>ws: ^8.23.2
   svgo>css-select: ^7.0.0
   svgo>css-what: ^8.1.0

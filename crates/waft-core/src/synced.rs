@@ -568,9 +568,12 @@ impl Inner {
             // No sync comes in between: it would see neither the contact nor
             // its removal, and bring the contact back.
             let _merging = lock(&self.synced.merging);
-            let last = self.contacts.get(id).map_or(0, |c| Entry::of(&c).at_ms);
-            self.contacts.forget(id, || self.unpair(id))?;
-            let at = now_ms().max(last.saturating_add(1));
+            let mut at = 0;
+            self.contacts.forget(id, |c| {
+                // Read before the list is free: a pairing after this is newer.
+                at = now_ms().max(Entry::of(c).at_ms.saturating_add(1));
+                self.unpair(id)
+            })?;
             self.synced.set_removed(&id.0, Some(at));
         }
         let rest = self.forgotten(id);
@@ -658,9 +661,16 @@ impl Inner {
             fx = view.merge(synced, &self.node.device_id());
             // Here, so a new pairing's record is never the one that goes, and
             // before the save, so a failed one leaves nobody unlisted but let in.
-            for id in &fx.forget {
-                self.unpair(id);
-            }
+            // A contact that can't be unpaired stays, with no removal entry, so
+            // the next sync tries again.
+            let removed = &mut fx.removed;
+            fx.forget.retain(|id| {
+                let unpaired = self.unpair(id).is_ok();
+                if !unpaired {
+                    removed.retain(|(r, _)| r != &id.0);
+                }
+                unpaired
+            });
             (fx.forget.clone(), std::mem::take(&mut fx.upsert))
         });
         for synced in fx.reply {
@@ -703,6 +713,8 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::MyDeviceRequest;
 
@@ -1256,5 +1268,70 @@ mod tests {
         assert!(inner.contacts.get(&id).is_none());
         assert_eq!(inner.synced.removed().len(), 1);
         core.shutdown().await;
+    }
+
+    /// Makes PeerDrop's record of `id` unusable, so unpairing fails. Writing
+    /// back what this returns ends that.
+    fn break_record(a: &crate::tests_network::Device, id: &ContactId) -> (PathBuf, String) {
+        let path = a
+            .data_dir()
+            .join("peerdrop")
+            .join(format!("paired-{}.json", id.0));
+        let good = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "broken").unwrap();
+        (path, good)
+    }
+
+    fn paired_person(a: &crate::tests_network::Device) -> ContactId {
+        let id = ContactId(key());
+        let inner = &a.core.inner;
+        inner.contacts.upsert(person(&id.0, "Sam")).unwrap();
+        inner.import_paired_contact(&inner.contacts.get(&id).unwrap());
+        id
+    }
+
+    /// Or the device would be gone from the list and still be let in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contact_that_cannot_be_unpaired_is_not_forgotten() {
+        let a = crate::tests_network::Device::start("Alpha").await;
+        let inner = &a.core.inner;
+        let id = paired_person(&a);
+        let (path, good) = break_record(&a, &id);
+        let error = a.core.forget_contact(&id).unwrap_err().to_string();
+        assert!(error.contains("still in your contacts"), "{error}");
+        assert!(inner.contacts.get(&id).is_some());
+        assert!(inner.synced.removed().is_empty());
+
+        std::fs::write(path, good).unwrap();
+        a.core.forget_contact(&id).unwrap();
+        assert!(inner.contacts.get(&id).is_none());
+        assert_eq!(inner.app_state.paired(&id.0).unwrap(), None);
+        assert_eq!(inner.synced.removed().len(), 1);
+        a.core.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sync_forgets_the_others_when_one_contact_cannot_be_unpaired() {
+        let a = crate::tests_network::Device::start("Alpha").await;
+        let inner = &a.core.inner;
+        let (me, stuck, other) = (ContactId(key()), paired_person(&a), paired_person(&a));
+        let removals = || {
+            let mut both = says(&stuck, 101, true);
+            both.contacts.extend(says(&other, 101, true).contacts);
+            both
+        };
+        let (path, good) = break_record(&a, &stuck);
+        inner.on_synced(&me, removals());
+        assert!(inner.contacts.get(&stuck).is_some());
+        assert!(inner.contacts.get(&other).is_none());
+        assert_eq!(inner.app_state.paired(&other.0).unwrap(), None);
+        assert_eq!(inner.synced.removed(), [(other.0.clone(), 101)]);
+
+        std::fs::write(path, good).unwrap();
+        inner.on_synced(&me, removals());
+        assert!(inner.contacts.get(&stuck).is_none(), "taken the next time");
+        assert_eq!(inner.app_state.paired(&stuck.0).unwrap(), None);
+        assert_eq!(inner.synced.removed().len(), 2);
+        a.core.shutdown().await;
     }
 }
