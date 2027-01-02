@@ -2242,22 +2242,8 @@ impl Inner {
                             at.or(landed)
                         }
                         None => {
-                            let hashes: Vec<Hash> = files.iter().map(|(_, hash)| *hash).collect();
-                            let here = self.carried(root).await?;
-                            let mine = here.is_empty() || partial.kept().await;
-                            // A small receive isn't worth resuming: the listing's temp
-                            // tag keeps it, and no tag write commits the store.
-                            if fetch.total >= RESUME_FROM {
-                                partial.keep().await?;
-                            }
-                            // What another link brought is not this one's to carry on.
-                            // The two can't be told apart once both are in the store.
-                            let mine = mine && !self.node.blobs.receives_share(&hashes);
-                            if !mine {
-                                self.node.blobs.drop_partials().await;
-                            }
                             // Held through the save, which may write the files anew.
-                            let _room = self.fetch_blobs(&fetch, here, mine, &report).await?;
+                            let _room = self.fetch_blobs(&fetch, &lease, partial, &report).await?;
                             let saved = self
                                 .save(
                                     id,

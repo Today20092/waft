@@ -568,17 +568,12 @@ async fn a_cut_off_download_resumes_when_sent_again() {
 
     let kept = a.core.inner.node.blobs.partials().await;
     assert_eq!(kept.len(), 1, "the partial download is kept");
-    let have = a
-        .core
-        .inner
-        .node
-        .blobs
-        .inbox()
-        .remote()
-        .local(kept[0])
+    let inbox = a.core.inner.node.blobs.inbox();
+    let files = iroh_blobs::format::collection::Collection::load(kept[0].hash, inbox)
         .await
-        .unwrap()
-        .local_bytes();
+        .unwrap();
+    let hash = files.iter().next().unwrap().1;
+    let have = inbox.observe(hash).await.unwrap().total_bytes();
     assert!(have > 0, "some bytes arrived before the cut");
 
     let got = a
@@ -622,14 +617,18 @@ async fn a_cut_off_download_is_carried_on_by_its_own_link() {
     let got = open(&a, &first).await;
     assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
     let blobs = &a.core.inner.node.blobs;
-    let [kept] = blobs.partials().await[..] else {
-        panic!("the partial download is kept")
-    };
-    let (own, have) = a.core.inner.wanted(kept.hash, true).await.unwrap();
+    assert_eq!(
+        blobs.partials().await.len(),
+        1,
+        "the partial download is kept"
+    );
+    let have = blobs
+        .inbox()
+        .observe(iroh_blobs::Hash::new(&data))
+        .await
+        .unwrap()
+        .total_bytes();
     assert!(have > 0, "some bytes arrived before the cut");
-    let (all, listed) = a.core.inner.wanted(kept.hash, false).await.unwrap();
-    assert_eq!(listed, 0);
-    assert_ne!(own, all);
 
     // The other one asks for everything, so nothing stays to carry on.
     a.core.inner.cut_download.store(true, SeqCst);

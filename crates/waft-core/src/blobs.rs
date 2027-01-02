@@ -53,6 +53,7 @@ struct Stores {
     serving_leases: Leases,
     inbox: Store,
     inbox_leases: Leases,
+    partials: tokio::sync::Mutex<()>,
     /// `inbox` is `serving`.
     one_store: bool,
     /// The chosen held-sends folder isn't there: holding pauses (issue #178).
@@ -104,6 +105,7 @@ impl Blobs {
             serving_leases,
             inbox,
             inbox_leases,
+            partials: Default::default(),
             one_store,
             held_missing,
             held_dir: dir,
@@ -143,6 +145,7 @@ impl Blobs {
             serving_leases,
             inbox: store,
             inbox_leases,
+            partials: Default::default(),
             one_store,
             held_missing: false,
             held_dir: None,
@@ -228,15 +231,9 @@ impl Blobs {
         Partial::new(&self.0.inbox, link, root)
     }
 
-    /// Whether another receive holds any of `files` too, which one lease on
-    /// them counts for.
-    pub(crate) fn receives_share(&self, files: &[Hash]) -> bool {
-        self.0.inbox_leases.shared(files)
-    }
-
-    /// Lets every partial download go: its next receive starts over.
-    pub(crate) async fn drop_partials(&self) {
-        lease::drop_partials(&self.0.inbox).await;
+    /// Read the local ranges and claim them together, before any download starts.
+    pub(crate) async fn planning_partial(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.partials.lock().await
     }
 
     /// The partial downloads kept, by content.

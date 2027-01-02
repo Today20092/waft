@@ -24,6 +24,7 @@ use tokio::sync::watch;
 use super::{End, Ended, Race, Reporter, Step, cancelled};
 use crate::ContactId;
 use crate::Inner;
+use crate::blobs::{Blobs, Lease, Partial};
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::net;
@@ -31,10 +32,10 @@ use crate::text::safe_relative_path;
 use crate::transfer::kept::StreamedReceive;
 use crate::transfer::{
     CONNECT_TIMEOUT, Consent, Content, Fetch, ItemSummary, LINK_PREFIX, Landing, MAX_LISTING,
-    MAX_META, OfferAnswer, PROGRESS_EVERY, ReceiveSink, Recipient, Room, TransferId, UNWRITTEN,
-    folder_names, top_level,
+    MAX_META, OfferAnswer, PROGRESS_EVERY, RESUME_FROM, ReceiveSink, Recipient, Room, TransferId,
+    UNWRITTEN, folder_names, top_level,
 };
-use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, ChunkRangesSeq, GetRequest};
 
 /// How long a send to a person waits for its other offers to be withdrawn.
 const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
@@ -44,6 +45,10 @@ const SMALL_FILE: u64 = 1024;
 /// How much of an offer's small files its listing keeps before anyone said
 /// yes (64 KiB in tests, so a test needn't send 16,384 files).
 const KEEP_BEFORE_CONSENT: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
+
+fn fits_listing(size: u64, kept: u64) -> bool {
+    size <= SMALL_FILE && kept + size <= KEEP_BEFORE_CONSENT
+}
 
 /// How long a fetch waits for the peer's next bytes (#483): QUIC keep-alives
 /// hold a connection open while a peer sends nothing.
@@ -395,7 +400,7 @@ impl Inner {
         // which proves its size and, for a small file, is the whole file.
         let request = GetRequest::new(
             root,
-            iroh_blobs::protocol::ChunkRangesSeq::from_ranges_infinite([
+            ChunkRangesSeq::from_ranges_infinite([
                 ChunkRanges::all(),
                 ChunkRanges::all(),
                 ChunkRanges::last_chunk(),
@@ -452,8 +457,7 @@ impl Inner {
             let (mut content, size) = within(child.next(hash).next())
                 .await?
                 .map_err(CoreError::network)?;
-            let mut whole = (size <= SMALL_FILE && kept + size <= KEEP_BEFORE_CONSENT)
-                .then(|| Vec::with_capacity(size as usize));
+            let mut whole = fits_listing(size, kept).then(|| Vec::with_capacity(size as usize));
             end = loop {
                 match within(content.next()).await? {
                     BlobContentNext::More((more, item)) => {
@@ -502,93 +506,43 @@ impl Inner {
         Ok((files, listing))
     }
 
-    /// Fetches a collection into the store once the disks have room for it:
-    /// what is missing when it carries on its `own`, else all of it. A file
-    /// `carried` on is read back whole before it may be saved, and fetched
-    /// again when it's damaged. Returns the room the save still holds.
+    /// Check carried files before saving. After damage, plan once more with
+    /// the bad entries gone and any intervening receives taken into account.
     pub(in crate::transfer) async fn fetch_blobs(
         &self,
         fetch: &Fetch<'_>,
-        carried: Vec<Hash>,
-        own: bool,
+        lease: &Lease,
+        partial: &Partial,
         report: &Reporter,
     ) -> Result<Room> {
-        let room = self.fetch_once(fetch, own, report).await?;
-        if carried.is_empty() || self.node.blobs.drop_damaged(carried.clone()).await? {
+        let blobs = &self.node.blobs;
+        let keep = fetch.total >= RESUME_FROM;
+        let plan = || wanted(blobs, lease, partial, fetch.root, keep);
+        let (request, local, carried) = plan().await?;
+        let room = self.fetch_once(fetch, request, local, report).await?;
+        if carried.is_empty() || blobs.drop_damaged(carried.clone()).await? {
             return Ok(room);
         }
         drop(room);
-        let room = self.fetch_once(fetch, own, report).await?;
-        match self.node.blobs.drop_damaged(carried).await? {
+        let (request, local, _) = plan().await?;
+        let room = self.fetch_once(fetch, request, local, report).await?;
+        match blobs.drop_damaged(carried).await? {
             true => Ok(room),
             false => Err(CoreError::storage(UNWRITTEN)),
         }
     }
 
-    /// The files of `root` an earlier try stored at least the start of. Small
-    /// ones come with the listing, so they don't count.
-    pub(in crate::transfer) async fn carried(&self, root: Hash) -> Result<Vec<Hash>> {
-        let store = self.node.blobs.inbox();
-        let seq = store.get_bytes(root).await.map_err(CoreError::storage)?;
-        let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
-        let mut carried = Vec::new();
-        // The first is the list of names.
-        for hash in seq.iter().skip(1) {
-            let has = store.observe(hash).await.map_err(CoreError::storage)?;
-            if has.size() > SMALL_FILE && !has.ranges.is_empty() {
-                carried.push(hash);
-            }
-        }
-        Ok(carried)
-    }
-
-    /// What to ask for, and the bytes it leaves out: with `own`, all that is
-    /// here; else only the small files that came with the listing.
-    pub(crate) async fn wanted(&self, root: Hash, own: bool) -> Result<(GetRequest, u64)> {
-        let store = self.node.blobs.inbox();
-        let mut request = GetRequest::builder().root(ChunkRanges::empty());
-        // A link is always asked for a chunk of names, so its sender hears it
-        // was downloaded, also when everything is here.
-        let names = ChunkRanges::last_chunk();
-        if own {
-            let here = (store.remote().local(HashAndFormat::hash_seq(root)).await)
-                .map_err(CoreError::storage)?;
-            let request = match here.is_complete() {
-                true => request.next(names).build(root),
-                false => here.missing(),
-            };
-            return Ok((request, here.local_bytes()));
-        }
-        let seq = store.get_bytes(root).await.map_err(CoreError::storage)?;
-        let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
-        let (mut kept, mut files) = (0, Vec::with_capacity(seq.len()));
-        for hash in seq.iter().skip(1) {
-            let has = store.observe(hash).await.map_err(CoreError::storage)?;
-            let listed = has.is_complete()
-                && has.size() <= SMALL_FILE
-                && kept + has.size() <= KEEP_BEFORE_CONSENT;
-            kept += if listed { has.size() } else { 0 };
-            files.push(match listed {
-                true => ChunkRanges::empty(),
-                false => ChunkRanges::all(),
-            });
-        }
-        request = request.next(
-            match files.iter().all(|ranges| *ranges == ChunkRanges::empty()) {
-                true => names,
-                false => ChunkRanges::empty(),
-            },
-        );
-        let request = files.into_iter().fold(request, |r, ranges| r.next(ranges));
-        Ok((request.build(root), kept))
-    }
-
-    async fn fetch_once(&self, fetch: &Fetch<'_>, own: bool, report: &Reporter) -> Result<Room> {
+    async fn fetch_once(
+        &self,
+        fetch: &Fetch<'_>,
+        request: GetRequest,
+        local: u64,
+        report: &Reporter,
+    ) -> Result<Room> {
         let store = self.node.blobs.inbox();
         let conn = fetch.conn.clone();
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.clone(), report.clone());
-        let (request, local) = self.wanted(fetch.root, own).await?;
         let missing = fetch.total.saturating_sub(local);
         let mut room = self.check_room(&fetch.sink, missing, fetch.total, false)?;
         // A resumed download says at once what it already has.
@@ -783,6 +737,53 @@ impl Inner {
     }
 }
 
+/// Plan from one snapshot. A new link skips only what its listing brought.
+async fn wanted(
+    blobs: &Blobs,
+    lease: &Lease,
+    partial: &Partial,
+    root: Hash,
+    keep: bool,
+) -> Result<(GetRequest, u64, Vec<Hash>)> {
+    let _planning = blobs.planning_partial().await;
+    let mut files = Vec::with_capacity(lease.children().len());
+    let mut carried = Vec::new();
+    let mut local = 0;
+    for &hash in lease.children() {
+        let has = blobs
+            .inbox()
+            .observe(hash)
+            .await
+            .map_err(CoreError::storage)?;
+        let listed = has.is_complete() && fits_listing(has.size(), local);
+        if listed {
+            local += has.size();
+        } else if !has.ranges.is_empty() {
+            carried.push(hash);
+        }
+        files.push((listed, has));
+    }
+    let own = partial.prepare(lease, !carried.is_empty(), keep).await?;
+    // The root and names came with the listing.
+    let mut ranges = vec![ChunkRanges::empty(), ChunkRanges::empty()];
+    for (listed, has) in files {
+        ranges.push(if listed {
+            ChunkRanges::empty()
+        } else if own {
+            local += has.total_bytes();
+            ChunkRanges::all().difference(&has.ranges)
+        } else {
+            ChunkRanges::all()
+        });
+    }
+    // Even a complete download asks for names so its sender hears it was taken.
+    if ranges.iter().all(|range| range.is_empty()) {
+        ranges[1] = ChunkRanges::last_chunk();
+    }
+    let request = GetRequest::new(root, ChunkRangesSeq::from_ranges(ranges));
+    Ok((request, local, carried))
+}
+
 /// Whether a request on a link is a receiver's download, not its listing:
 /// every Waft version reads the hash sequence (the root) first and asks for
 /// none of it again when it downloads.
@@ -866,6 +867,92 @@ pub(crate) enum Withdrawn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn link_partial(blobs: &Blobs, link: u8, files: &[Hash]) -> (GetRequest, u64) {
+        let collection: Collection = files
+            .iter()
+            .enumerate()
+            .map(|(i, hash)| (i.to_string(), *hash))
+            .collect();
+        let tag = collection.store(blobs.inbox()).await.unwrap();
+        let root = tag.hash();
+        let mut lease = blobs.receive_lease();
+        lease.add_seq(tag, files.iter().copied());
+        let partial = blobs.partial(Hash::new([link]), root);
+        let (request, local, _) = wanted(blobs, &lease, &partial, root, true).await.unwrap();
+        (request, local)
+    }
+
+    #[tokio::test]
+    async fn link_partial_cannot_claim_a_file_it_never_reached() {
+        let blobs = Blobs::memory();
+        let first = vec![1; 2048];
+        let second = vec![2; 2048];
+        let folder = [Hash::new(&first), Hash::new(&second)];
+        let other = link_partial(&blobs, 3, &[Hash::new(b"unrelated")]).await.0;
+        let (whole, _) = link_partial(&blobs, 1, &folder).await;
+        let _first = blobs.inbox().add_bytes(first).temp_tag().await.unwrap();
+        let (rest, have) = link_partial(&blobs, 1, &folder).await;
+        assert_eq!(have, 2048);
+        assert_ne!(rest, whole);
+        link_partial(&blobs, 2, &folder[1..]).await;
+        let _second = blobs.inbox().add_bytes(second).temp_tag().await.unwrap();
+        assert_eq!(link_partial(&blobs, 1, &folder).await, (whole, 0));
+        assert_eq!(
+            blobs.partials().await,
+            [HashAndFormat::hash_seq(other.hash)]
+        );
+    }
+
+    #[tokio::test]
+    async fn link_partial_needs_the_same_link_and_no_other_writer() {
+        let blobs = Blobs::memory();
+        let data = vec![1; 2048];
+        let files = [Hash::new(&data); 2];
+        let (whole, _) = link_partial(&blobs, 1, &files).await;
+        let file = blobs.inbox().add_bytes(data).temp_tag().await.unwrap();
+        // Two names in one download are still one writer.
+        let (done, have) = link_partial(&blobs, 1, &files).await;
+        assert_eq!(have, 4096);
+        assert!(is_download(&done));
+        assert_eq!(link_partial(&blobs, 2, &files).await, (whole.clone(), 0));
+        assert!(blobs.partials().await.is_empty());
+
+        let mut writer = blobs.receive_lease();
+        writer.add(file);
+        blobs
+            .partial(Hash::new([1]), whole.hash)
+            .keep()
+            .await
+            .unwrap();
+        assert_eq!(link_partial(&blobs, 1, &files).await, (whole, 0));
+        assert!(blobs.partials().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn link_partial_skips_only_small_files_that_fit_the_listing() {
+        let blobs = Blobs::memory();
+        let file = blobs
+            .inbox()
+            .add_bytes(vec![1; 1024])
+            .temp_tag()
+            .await
+            .unwrap();
+        let extra = blobs
+            .inbox()
+            .add_bytes(vec![2; 1])
+            .temp_tag()
+            .await
+            .unwrap();
+        let mut files = vec![file.hash(); (KEEP_BEFORE_CONSENT / SMALL_FILE) as usize];
+        files.push(extra.hash());
+        let (request, have) = link_partial(&blobs, 1, &files).await;
+        assert_eq!(have, KEEP_BEFORE_CONSENT);
+        assert_eq!(
+            request.ranges.iter_non_empty_infinite().next(),
+            Some((files.len() as u64 + 1, &ChunkRanges::all()))
+        );
+    }
 
     #[test]
     fn a_sender_that_overruns_its_offer_is_refused() {

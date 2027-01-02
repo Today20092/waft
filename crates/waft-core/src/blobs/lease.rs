@@ -54,17 +54,6 @@ impl Leases {
         }
     }
 
-    /// Whether a lease other than the one on `files` holds any of them.
-    pub(super) fn shared(&self, files: &[Hash]) -> bool {
-        let mut own: HashMap<Hash, usize> = HashMap::new();
-        for hash in files {
-            *own.entry(*hash).or_default() += 1;
-        }
-        let map = lock(&self.0);
-        own.iter()
-            .any(|(hash, own)| map.get(hash).is_some_and(|held| held.leases > *own))
-    }
-
     /// Entries to delete together once the returned guard drops.
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn retiring(&self, blobs: &Blobs) -> Retiring {
@@ -169,6 +158,10 @@ impl Drop for Retiring {
 }
 
 impl Lease {
+    pub(crate) fn children(&self) -> &[Hash] {
+        &self.children
+    }
+
     /// Adds the entry `tag` protects; returns its hash.
     pub(crate) fn add(&mut self, tag: TempTag) -> Hash {
         self.join(tag, |_| ())
@@ -300,13 +293,47 @@ impl Partial {
         }
     }
 
-    /// Whether an earlier download of the link was kept.
-    pub(crate) async fn kept(&self) -> bool {
-        let link = format!("{PARTIAL_TAG}{}-", self.link);
-        match self.blobs.tags().list_prefix(link.as_str()).await {
-            Ok(mut list) => matches!(list.next().await, Some(Ok(_))),
-            Err(_) => false,
+    /// A tag covers even files the link hasn't reached yet. Retire overlapping
+    /// tags before writing, or those links could later resume with our bytes.
+    pub(crate) async fn prepare(&self, lease: &Lease, has_data: bool, keep: bool) -> Result<bool> {
+        let mut files = HashMap::<Hash, usize>::new();
+        for hash in &lease.children {
+            *files.entry(*hash).or_default() += 1;
         }
+        let shared = {
+            let held = lock(&lease.leases.0);
+            files.iter().any(|(hash, count)| held[hash].leases > *count)
+        };
+        let tags = self.blobs.tags();
+        let list: Vec<_> = tags
+            .list_prefix(PARTIAL_TAG)
+            .await
+            .map_err(CoreError::storage)?
+            .collect()
+            .await;
+        let prefix = format!("{PARTIAL_TAG}{}-", self.link);
+        let mut own = false;
+        for tag in list {
+            let tag = tag.map_err(CoreError::storage)?;
+            if !shared && tag.hash == self.root && tag.name.as_ref().starts_with(prefix.as_bytes())
+            {
+                own = true;
+                continue;
+            }
+            // An unreadable listing can't establish ownership either.
+            if tag.hash != self.root
+                && let Ok(bytes) = self.blobs.get_bytes(tag.hash).await
+                && let Ok(seq) = iroh_blobs::hashseq::HashSeq::try_from(bytes)
+                && !seq.iter().skip(1).any(|hash| files.contains_key(&hash))
+            {
+                continue;
+            }
+            tags.delete(tag.name).await.map_err(CoreError::storage)?;
+        }
+        if keep && !shared && (own || !has_data) {
+            self.keep().await?;
+        }
+        Ok(own)
     }
 
     /// Keeps what arrives from now on, replacing older downloads of the link.
@@ -319,8 +346,7 @@ impl Partial {
             .set(&self.name, HashAndFormat::hash_seq(root))
             .await
             .map_err(CoreError::storage)?;
-        // A range delete, not a listing: listing forces the store to commit
-        // to disk at once, on every receive.
+        // A range delete avoids another listing and its forced commit.
         let older = format!("{PARTIAL_TAG}{}-", self.link);
         let _ = blobs
             .tags()
@@ -333,11 +359,6 @@ impl Partial {
     pub(crate) async fn release(&self) {
         let _ = self.blobs.tags().delete(&self.name).await;
     }
-}
-
-/// Lets every partial download go; GC takes what no receive holds.
-pub(super) async fn drop_partials(blobs: &Blobs) {
-    let _ = blobs.tags().delete_prefix(PARTIAL_TAG).await;
 }
 
 /// Drops partial downloads nobody resumed within a week, and the oldest past
