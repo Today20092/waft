@@ -217,7 +217,7 @@ impl Inner {
     /// Tries the device it is for, then the recipient's others (decision 8).
     async fn deliver_held(self: &Arc<Self>, held: HeldSend) -> bool {
         // Its data is on a drive that isn't there: wait for it.
-        if self.node.blobs.held_missing() || self.held.away(&held.id, &held.for_device) {
+        if self.held.away(&held.id, &held.for_device) {
             return false;
         }
         let (Ok(root), Some(header)) = (
