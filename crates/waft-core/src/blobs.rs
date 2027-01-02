@@ -17,7 +17,7 @@ use std::time::Duration;
 use iroh_blobs::Hash;
 #[cfg(test)]
 use iroh_blobs::HashAndFormat;
-use iroh_blobs::api::{Store, TempTag};
+use iroh_blobs::api::Store;
 use iroh_blobs::provider::events::EventSender;
 use iroh_blobs::store::GcConfig;
 
@@ -266,7 +266,7 @@ impl Blobs {
     pub(crate) async fn take_in(
         &self,
         chunks: tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>,
-    ) -> Result<TempTag> {
+    ) -> Result<iroh_blobs::api::TempTag> {
         let blobs = self.clone();
         let adding = tokio::spawn(async move {
             let tag = crate::transfer::add_chunks(blobs.inbox(), chunks).await?;
@@ -379,6 +379,7 @@ async fn open_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iroh_blobs::api::TempTag;
     use iroh_blobs::format::collection::Collection;
     use n0_future::StreamExt;
 
