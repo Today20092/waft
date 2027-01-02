@@ -432,6 +432,8 @@ impl Links {
 pub(crate) struct Contacts {
     storage: Arc<dyn Storage>,
     events: EventBus,
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+    pub(crate) relay_changed: tokio::sync::watch::Sender<()>,
     list: Mutex<Vec<Contact>>,
     /// The live presence link to each online contact, each with whether it
     /// is the one both sides keep (see `connected`).
@@ -457,6 +459,8 @@ impl Contacts {
         Self {
             storage,
             events,
+            #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+            relay_changed: tokio::sync::watch::Sender::new(()),
             list: Mutex::new(list),
             links: Mutex::default(),
             wake: Arc::new(Notify::new()),
@@ -845,6 +849,8 @@ impl Contacts {
         }
         *list = next.clone();
         drop(list);
+        #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+        self.relay_changed.send_replace(());
         self.events.emit(CoreEvent::Contacts(next));
         Ok(())
     }

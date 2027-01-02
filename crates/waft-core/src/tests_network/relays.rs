@@ -25,7 +25,7 @@ async fn shutdown_stops_the_relay_listener_even_with_an_empty_list() {
 }
 
 /// The relay `d` runs, on a free port with a certificate of its own, and its address.
-async fn relay_at(d: &Device, open_to: RelayFor) -> (RunningRelay, String) {
+async fn relay_at(d: &Device, open_to: RelayFor) -> Result<(RunningRelay, String)> {
     let made = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let files = ["cert.pem", "key.pem"].map(|name| d.data_dir().join(name));
     std::fs::write(&files[0], made.cert.pem()).unwrap();
@@ -43,8 +43,8 @@ async fn relay_at(d: &Device, open_to: RelayFor) -> (RunningRelay, String) {
         listener.local_addr().unwrap().port()
     );
     let dialled = url.parse().unwrap();
-    let relay = relay_server::serve(&d.core.inner, &config, dialled, listener, None).unwrap();
-    (relay, url)
+    let relay = relay_server::serve(&d.core.inner, &config, dialled, listener, None)?;
+    Ok((relay, url))
 }
 
 /// An endpoint with the key of `of` that knows only the relay at `url`.
@@ -71,6 +71,7 @@ async fn let_in(endpoint: &iroh::Endpoint, expected: bool) {
                 return;
             }
         }
+        panic!("relay status ended before the expected answer: {expected}");
     };
     (tokio::time::timeout(WAIT, answered).await)
         .unwrap_or_else(|_| panic!("let in: expected {expected}"));
@@ -84,7 +85,7 @@ async fn a_holders_relay_serves_my_devices_and_cuts_off_one_that_leaves() {
     pair(&mut holder, &friend).await;
     let stranger = Device::start("Stranger").await;
 
-    let (mut relay, url) = relay_at(&holder, RelayFor::MyDevices).await;
+    let (mut relay, url) = relay_at(&holder, RelayFor::MyDevices).await.unwrap();
     let running = tokio::spawn(async move { relay.run().await });
     let [own, mine, other, unknown] = [&holder, &phone, &friend, &stranger].map(|d| {
         let url = url.clone();
@@ -112,7 +113,7 @@ async fn a_holders_relay_serves_my_devices_and_cuts_off_one_that_leaves() {
 
     // Opened to contacts, it takes them, but never a blocked one.
     holder.core.set_contact_blocked(&phone.id(), true).unwrap();
-    let (relay, url) = relay_at(&holder, RelayFor::Contacts).await;
+    let (relay, url) = relay_at(&holder, RelayFor::Contacts).await.unwrap();
     let (mine, other) = tokio::join!(at_relay(&phone, &url), at_relay(&friend, &url));
     tokio::join!(let_in(&other, true), let_in(&mine, false));
     relay.stop().await;
@@ -125,7 +126,8 @@ async fn a_holders_relay_serves_my_devices_and_cuts_off_one_that_leaves() {
     let before = bytes(&holder);
     assert!(before > 0);
     // A restart goes on counting.
-    relay_at(&holder, RelayFor::Contacts).await.0.stop().await;
+    let (relay, _) = relay_at(&holder, RelayFor::Contacts).await.unwrap();
+    relay.stop().await;
     assert_eq!(bytes(&holder), before);
 
     for endpoint in [mine, other] {
@@ -136,12 +138,61 @@ async fn a_holders_relay_serves_my_devices_and_cuts_off_one_that_leaves() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contacts_relay_cuts_off_a_device_forgotten_on_another_member() {
+    let (mut phone, holder) = paired().await;
+    make_mine(&phone, &holder).await;
+    let laptop = Device::start("Laptop").await;
+    pair(&mut phone, &laptop).await;
+    make_mine(&phone, &laptop).await;
+    let id = laptop.id();
+    holder
+        .until(|core| kind_of(core, &id) == Some(ContactKind::MyDevice))
+        .await;
+    let (mut relay, url) = relay_at(&holder, RelayFor::Contacts).await.unwrap();
+    let running = tokio::spawn(async move { relay.run().await });
+    let live = at_relay(&laptop, &url).await;
+    let_in(&live, true).await;
+    phone.core.forget_contact(&id).unwrap();
+    holder
+        .until(|core| kind_of(core, &id) == Some(ContactKind::Person))
+        .await;
+    let_in(&live, false).await;
+    live.close().await;
+    running.abort();
+    let _ = running.await;
+
+    let (platform, storage) = off(holder).await;
+    let holder = Device::open(platform, storage).await;
+    let (relay, url) = relay_at(&holder, RelayFor::Contacts).await.unwrap();
+    let fresh = at_relay(&laptop, &url).await;
+    let_in(&fresh, false).await;
+    fresh.close().await;
+    relay.stop().await;
+    for d in [holder, phone, laptop] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_preserves_an_unreadable_monthly_count() {
+    let holder = Device::start("Holder").await;
+    let path = holder.data_dir().join("relay-usage.json");
+    std::fs::write(&path, "incomplete").unwrap();
+    let result = relay_at(&holder, RelayFor::MyDevices).await;
+    assert!(
+        matches!(result, Err(CoreError::Storage { reason }) if reason.contains("relay-usage.json"))
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "incomplete");
+    holder.core.shutdown().await;
+}
+
 /// Neither device has an IP path, and n0's relay never answers in tests. The
 /// relay is the one a holder runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_goes_over_our_own_relay_while_n0s_cannot_be_reached() {
     let holder = Device::start("Holder").await;
-    let (relay, own) = relay_at(&holder, RelayFor::Contacts).await;
+    let (relay, own) = relay_at(&holder, RelayFor::Contacts).await.unwrap();
     let addresses = iroh::address_lookup::MemoryLookup::new();
     let lookup = addresses.clone();
     let hook: net::EndpointHook = Arc::new(move |builder, _| {

@@ -62,13 +62,15 @@ The speed is limited too: 4 MiB a second in and out together, and 2 MiB a second
 
 ## Who gets in
 
-The relay lets in the holder itself and your own devices. It checks each device's key, so nobody can pretend to be one. Remove a device from My devices, or block a contact, and the relay cuts it off within seconds of the holder hearing of it.
+The relay lets in the holder itself and your own devices. It checks each device's key. Remove a device from My devices, or block a contact, and the relay cuts it off within seconds of the holder hearing of it. Even with `relay_for = "contacts"`, a removed device must rejoin My devices to use the relay again.
 
 While n0's relays are down, a contact can't reach you through a relay that is only for your devices. With `relay_for = "contacts"` they can, and your machine then carries their traffic with you. People who are new to you still need n0's relays.
 
 ## Limit who can reach the port
 
 A stranger can't use the relay, but can knock. What they send before they are refused counts towards `relay_month_gb`. Somebody who keeps at it can use up the month, and then the relay is closed until the next one. The log says so: `the relay reached its data limit`.
+
+If the holder can't read an existing `relay-usage.json`, it stops at startup to protect the count. Check the file permissions or restore the file from a backup. Removing it resets the count to zero.
 
 Pick what fits you:
 

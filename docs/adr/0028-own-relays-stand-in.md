@@ -21,7 +21,7 @@ The issue asks for them "alongside" n0's. iroh gives each device one home relay,
 
 - **It is PeerDrop's relay server** (ADR 0026), `peerdrop::relay_server`, which limits traffic and connections and asks the app who gets in. Only `waft-core` may use PeerDrop, so the relay is in its module `relay_server`, behind a Cargo feature that only `waft-holder` turns on. The apps don't carry a server.
 - **Off by default. When on, it serves only the owner's devices**, unless the config opens it to contacts (the owner, 2027-01-02). There is no setting for everybody: `peerdrop relay run` does that.
-- **Who gets in** is a small set of device IDs, made again whenever the contacts change. PeerDrop asks it for each connection and again every second, so a device that is removed or blocked is cut off.
+- **Who gets in** is a small set of device IDs, made again whenever contacts or My devices change. A group removal overrides contact access until the device rejoins. PeerDrop checks each connection when it opens and again every second.
 - **Strangers who are refused still count** towards the month's data. The guide says how to keep them from the port.
 
 ## Not chosen

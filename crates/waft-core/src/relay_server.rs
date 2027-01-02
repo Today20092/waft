@@ -13,15 +13,13 @@ use iroh::{EndpointId, RelayUrl};
 use n0_future::StreamExt;
 use peerdrop::relay_server::{Access, Config, Limits, Relay, Tls};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio_rustls_acme::caches::DirCache;
 use tokio_rustls_acme::{AcmeConfig, AcmeState, EventOk};
 
 use crate::Inner;
 use crate::contacts::ContactKind;
 use crate::error::{CoreError, Result};
-use crate::event::CoreEvent;
 use crate::net::own_relays;
 
 /// A relay's address in Waft is a name without a port, and Let's Encrypt checks
@@ -36,7 +34,7 @@ const SAVE: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayFor {
     MyDevices,
-    /// My devices and every Person contact.
+    /// My devices and Person contacts, except devices removed from the group.
     Contacts,
 }
 
@@ -74,7 +72,7 @@ type Allowed = Arc<RwLock<HashSet<EndpointId>>>;
 pub struct RunningRelay {
     relay: Relay,
     inner: Weak<Inner>,
-    events: broadcast::Receiver<CoreEvent>,
+    changed: watch::Receiver<()>,
     open_to: RelayFor,
     allowed: Allowed,
     certificate: Option<AcmeState<io::Error>>,
@@ -122,7 +120,7 @@ pub(crate) fn serve(
         }
     };
     // Before the first look at the contacts, so no change falls in between.
-    let events = inner.events.subscribe();
+    let changed = inner.contacts.relay_changed.subscribe();
     let allowed: Allowed = Arc::new(RwLock::new(users(inner, config.open_to)));
     let ids = allowed.clone();
     let access = Access::Check(Arc::new(move |id| {
@@ -135,14 +133,17 @@ pub(crate) fn serve(
     let usage = folder.join("relay-usage.json");
     match server.usage().load(&usage) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            log::warn!("the relay counts this month's data from zero: {e}");
+            return Err(CoreError::storage(format!(
+                "can't read {}: {e}",
+                usage.display()
+            )));
         }
         _ => {}
     }
     Ok(RunningRelay {
         relay: server.start(listener).map_err(CoreError::network)?,
         inner: Arc::downgrade(inner),
-        events,
+        changed,
         open_to: config.open_to,
         allowed,
         certificate,
@@ -166,8 +167,13 @@ fn lets_encrypt(domain: &str, cache: PathBuf) -> Result<(Tls, AcmeState<io::Erro
 }
 
 fn users(inner: &Inner, open_to: RelayFor) -> HashSet<EndpointId> {
+    // The group remembers removals even after the device becomes a Person.
+    let group = inner.group.entries();
     let mut ids: HashSet<_> = (inner.contacts)
-        .peers_that(|c| c.kind == ContactKind::MyDevice || open_to == RelayFor::Contacts)
+        .peers_that(|c| match group.iter().find(|entry| entry.id == c.id.0) {
+            Some(entry) => entry.member,
+            None => c.kind == ContactKind::Person && open_to == RelayFor::Contacts,
+        })
         .into_iter()
         .collect();
     ids.insert(inner.node.endpoint.id());
@@ -189,16 +195,11 @@ impl RunningRelay {
             };
             tokio::select! {
                 () = self.relay.closed() => return,
-                event = self.events.recv() => match event {
-                    Ok(CoreEvent::Contacts(_)) | Err(RecvError::Lagged(_)) => {
-                        let Some(inner) = self.inner.upgrade() else { return };
-                        // The server asks again each second, which cuts off
-                        // whoever is no longer in here.
-                        let users = users(&inner, self.open_to);
-                        *self.allowed.write().unwrap_or_else(|e| e.into_inner()) = users;
-                    }
-                    Ok(_) => {}
-                    Err(RecvError::Closed) => return,
+                changed = self.changed.changed() => {
+                    if changed.is_err() { return }
+                    let Some(inner) = self.inner.upgrade() else { return };
+                    let users = users(&inner, self.open_to);
+                    *self.allowed.write().unwrap_or_else(|e| e.into_inner()) = users;
                 },
                 Some(event) = certificate => match event {
                     Ok(EventOk::DeployedNewCert | EventOk::DeployedCachedCert) => {
