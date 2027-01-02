@@ -14,7 +14,7 @@
 		"deploy": "wrangler deploy"
 	},
 	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20261223.1",
+		"@cloudflare/workers-types": "^5.20261227.1",
 		"@types/node": "^26.6.12",
 		"tsrs": "^7.1.0",
 		"wrangler": "4.177.0"
