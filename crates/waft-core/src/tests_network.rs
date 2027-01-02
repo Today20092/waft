@@ -357,6 +357,7 @@ impl FileSink for TreeSink {
             Some(crate::Existing {
                 at: format!("content://saved/{path}"),
                 len: f.metadata().ok()?.len(),
+                modified: f.metadata().ok()?.modified().ok(),
                 bytes: Box::new(f),
             })
         });

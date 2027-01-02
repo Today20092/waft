@@ -132,6 +132,7 @@ impl Target {
                 crate::platform::Existing {
                     at: path.to_string_lossy().into_owned(),
                     len: file.metadata().ok()?.len(),
+                    modified: None,
                     bytes: Box::new(file),
                 }
             }
@@ -1060,6 +1061,7 @@ mod tests {
                 Ok(bytes.map(|b| crate::Existing {
                     at: format!("memory/{path}"),
                     len: b.len() as u64,
+                    modified: None,
                     bytes: Box::new(std::io::Cursor::new(b)),
                 }))
             })

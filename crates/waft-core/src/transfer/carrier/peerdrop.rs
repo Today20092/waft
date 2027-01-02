@@ -36,6 +36,7 @@ use crate::settings::Discoverability;
 use crate::transfer::content::SourceFile;
 use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
 use crate::transfer::kept::{Claim, Kept};
+use crate::transfer::sent_before::{Notes, Stamp};
 use crate::transfer::target::Target;
 use crate::transfer::{
     CONNECT_TIMEOUT, Consent, Content, Direction, ItemSource, ItemSummary, ItemTally, OfferSender,
@@ -1572,13 +1573,13 @@ impl Inner {
             }
             None => None,
         };
-        let check_existing = self.waft_contact(&offer.peer).is_some() && offer.token.is_none();
+        let contact = self.waft_contact(&offer.peer).is_some() && offer.token.is_none();
         let place = self.place(
             sink,
             &offer.peer,
             &offer.delivery_id,
             offer.items.len(),
-            check_existing,
+            contact,
         );
         let place = match place.await {
             Ok(place) => place,
@@ -1838,7 +1839,8 @@ impl Inner {
         Err(cut_short(why, &items, &arrived))
     }
 
-    /// Where a delivery of `files` items goes.
+    /// Where a delivery of `files` items goes. What a `contact` sent here
+    /// before isn't received again (#400).
     #[cfg_attr(target_family = "wasm", allow(unused_variables))]
     async fn place(
         self: &Arc<Self>,
@@ -1846,8 +1848,9 @@ impl Inner {
         peer: &str,
         delivery: &str,
         files: usize,
-        check_existing: bool,
+        contact: bool,
     ) -> Result<Place> {
+        let notes = |folder: &str| contact.then(|| self.sent_before.by(peer, folder));
         match self.target(into, files).await? {
             #[cfg(not(target_family = "wasm"))]
             Target::Folder(folder) => {
@@ -1857,12 +1860,13 @@ impl Inner {
                 });
                 let opened = opened.await.map_err(CoreError::platform)?;
                 let opened = opened.map_err(CoreError::storage)?;
+                let notes = notes(&opened.root().to_string_lossy());
                 Ok(Place::Folder(WaftFolder::new(
                     &opened,
                     folder,
                     peer,
                     delivery,
-                    check_existing,
+                    notes,
                     self.intent_batcher.clone(),
                 )))
             }
@@ -1881,7 +1885,7 @@ impl Inner {
                     })
                 },
                 keeps: sink.can_resume(),
-                check_existing,
+                notes: notes(folder.as_deref().unwrap_or_default()),
                 sink,
                 folder,
                 turn: Arc::default(),
@@ -2038,15 +2042,15 @@ struct Hosted {
     folder: Option<String>,
     /// Each file it closes stays. A page hands them over together, at the end.
     keeps: bool,
-    /// Whether an existing byte-identical file may be skipped for a Contact.
-    check_existing: bool,
+    /// What this Contact sent here before; `None` for anyone else (#400).
+    notes: Option<Arc<Notes>>,
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Kept keys opened for this delivery, so cancel drops their parts.
     keys: Mutex<Vec<iroh_blobs::Hash>>,
     /// The name each item gets, free when the receive started.
     names: Mutex<HashMap<String, String>>,
     places: Mutex<Vec<String>>,
-    /// Existing-file candidates matching a Contact's offered file size.
+    /// Files of this delivery that the Contact sent before, unchanged since.
     same: Mutex<HashMap<String, String>>,
     /// Items confirmed byte-for-byte identical to a file already in place.
     already_here: Mutex<HashMap<String, String>>,
@@ -2111,6 +2115,28 @@ impl Hosted {
         } else {
             Status::Received
         }
+    }
+}
+
+impl ToHost {
+    /// Makes the writer of `item` note the file, once it got its own name.
+    fn noting(
+        &self,
+        item: &Item,
+        offset: u64,
+    ) -> impl FnOnce(Box<dyn ItemWriter>) -> Box<dyn ItemWriter> + Send + use<> {
+        let to = self.0.clone();
+        let notes = (to.notes.clone().filter(|_| to.keeps)).map(|n| (n, shown_path(item)));
+        Noting::around(offset, notes, move |notes, path, digest| {
+            Box::pin(async move {
+                if let Ok(Some(there)) = to.sink.existing(path.clone()).await
+                    && lock(&to.places).contains(&there.at)
+                    && let Some(stamp) = Stamp::of(there.len, there.modified)
+                {
+                    notes.add(&path, digest, stamp);
+                }
+            })
+        })
     }
 }
 
@@ -2181,29 +2207,42 @@ impl Destination for ToHost {
     }
 
     fn reuse(&self, item: &Item) -> BoxFuture<bool> {
-        let (to, item) = (self.0.clone(), item.clone());
-        Box::pin(async move {
-            if !to.check_existing || !to.keeps || item.kind != ItemKind::File {
-                return false;
-            }
-            let Some(size) = item.size.filter(|&s| s > 0) else {
-                return false;
-            };
-            let key = to.key(&item);
-            if let Some(inner) = to.inner.upgrade()
-                && inner.kept.find(key, to.folder.as_deref()).is_some()
-            {
-                return false;
-            }
-            let Ok(Some(existing)) = to.sink.existing(shown_path(&item)).await else {
-                return false;
-            };
-            if existing.len != size {
-                return false;
-            }
-            lock(&to.same).insert(item.id.clone(), existing.at);
-            true
-        })
+        #[cfg(target_family = "wasm")]
+        return {
+            let _ = item;
+            Box::pin(async { false })
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (to, item) = (self.0.clone(), item.clone());
+            Box::pin(async move {
+                let (Some(notes), Some(size), true) = (to.notes.clone(), item.size, to.keeps)
+                else {
+                    return false;
+                };
+                let path = shown_path(&item);
+                if item.kind != ItemKind::File || size == 0 || !notes.has(&path, size) {
+                    return false;
+                }
+                let key = to.key(&item);
+                if let Some(inner) = to.inner.upgrade()
+                    && inner.kept.find(key, to.folder.as_deref()).is_some()
+                {
+                    return false;
+                }
+                let Ok(Some(there)) = to.sink.existing(path.clone()).await else {
+                    return false;
+                };
+                let stamp = Stamp::of(there.len, there.modified);
+                let same =
+                    tokio::task::spawn_blocking(move || notes.unchanged(&path, stamp, there.bytes));
+                if !same.await.unwrap_or(false) {
+                    return false;
+                }
+                lock(&to.same).insert(item.id, there.at);
+                true
+            })
+        }
     }
 
     fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
@@ -2266,6 +2305,7 @@ impl Destination for ToHost {
         }
         lock(&self.0.same).remove(&item.id);
         let (to, name) = (self.0.clone(), self.0.name(item));
+        let noting = self.noting(item, offset);
         let key = to.key(item);
         let sized = item.size.is_some();
         Box::pin(async move {
@@ -2321,7 +2361,7 @@ impl Destination for ToHost {
                 sized,
                 _turn: turn,
             });
-            Ok(writer)
+            Ok(noting(writer))
         })
     }
 
@@ -2411,6 +2451,60 @@ fn stream_sync_reader(mut reader: Box<dyn std::io::Read + Send>) -> SourceReader
         chunks,
         rest: bytes::Bytes::new(),
     })
+}
+
+type Note = Box<dyn FnOnce(blake3::Hash) -> BoxFuture<()> + Send>;
+
+/// Passes a file on to `inner`, and tells its digest to `note` once it is saved.
+///
+/// shortcut: PeerDrop has this digest already; drop the second hashing when
+/// `Intent` tells it, and note files that carried on from a part as well.
+struct Noting {
+    inner: Box<dyn ItemWriter>,
+    hasher: blake3::Hasher,
+    note: Note,
+}
+
+impl Noting {
+    fn around(
+        offset: u64,
+        notes: Option<(Arc<Notes>, String)>,
+        note: impl FnOnce(Arc<Notes>, String, blake3::Hash) -> BoxFuture<()> + Send + 'static,
+    ) -> impl FnOnce(Box<dyn ItemWriter>) -> Box<dyn ItemWriter> + Send {
+        move |inner| match notes.filter(|_| offset == 0) {
+            Some((notes, path)) => Box::new(Self {
+                inner,
+                hasher: blake3::Hasher::new(),
+                note: Box::new(move |digest| note(notes, path, digest)),
+            }),
+            None => inner,
+        }
+    }
+}
+
+impl ItemWriter for Noting {
+    fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
+        self.hasher.update(&bytes);
+        self.inner.write(bytes)
+    }
+
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        Box::pin(async move {
+            let ended = self.inner.commit(intent).await;
+            if ended.status == Status::Saved {
+                (self.note)(self.hasher.finalize()).await;
+            }
+            ended
+        })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.keep()
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.discard()
+    }
 }
 
 struct HostExistingWriter {

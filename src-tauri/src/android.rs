@@ -591,11 +591,15 @@ impl waft_core::FileSink for ReceivedFolder {
                 kept: None,
             };
             let Reading { fd, uri, len } = call("readReceived", args)?;
-            Ok(fd.map(|fd| waft_core::Existing {
-                at: uri,
-                len,
+            Ok(fd.map(|fd| {
                 // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
-                bytes: Box::new(unsafe { std::fs::File::from_raw_fd(fd) }),
+                let file = unsafe { std::fs::File::from_raw_fd(fd) };
+                waft_core::Existing {
+                    at: uri,
+                    len,
+                    modified: file.metadata().and_then(|m| m.modified()).ok(),
+                    bytes: Box::new(file),
+                }
             }))
         })
     }
