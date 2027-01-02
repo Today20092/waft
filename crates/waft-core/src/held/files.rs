@@ -47,13 +47,16 @@ impl Record {
 }
 
 impl HeldStore {
-    /// Whether a held send's data is in a strangers' folder that isn't there.
+    /// The drive can disappear after the store opens, even while connecting.
     pub(crate) fn away(&self, id: &str, for_device: &str) -> bool {
-        lock(&self.items).iter().any(|r| {
-            r.send.id == id
-                && r.send.for_device == for_device
-                && r.files.as_ref().is_some_and(Files::away)
-        })
+        if self.blobs.held_missing() {
+            return true;
+        }
+        let dir = lock(&self.items)
+            .iter()
+            .find(|r| r.send.id == id && r.send.for_device == for_device)
+            .and_then(|r| self.directory(r.files.as_ref()?));
+        dir.is_some_and(|dir| !dir.is_dir())
     }
 
     /// The bytes a move of the held folder copies: strangers' sends too,

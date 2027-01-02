@@ -1398,25 +1398,16 @@ impl Inner {
         required: Option<&str>,
     ) -> Result<Option<(Connection, peerdrop::v2::Persistent)>> {
         use peerdrop::v2;
-        let options =
-            iroh::endpoint::ConnectOptions::new().with_transport_config(net::peerdrop_transport());
-        let connecting = async {
-            let endpoint = &self.node.endpoint;
-            let connecting = endpoint
-                .connect_with_opts(addr, v2::ALPN, options)
-                .await
-                .map_err(|_| CoreError::network("offline"))?;
-            connecting.await.map_err(|err| {
+        let conn = timeout(DIAL_TIMEOUT, self.node.connect(addr, v2::ALPN))
+            .await
+            .map_err(|_| CoreError::network("offline"))?
+            .map_err(|err| {
                 if net::is_alpn_mismatch(&err) {
                     CoreError::invalid(OLDER_WAFT)
                 } else {
                     CoreError::network("offline")
                 }
-            })
-        };
-        let conn = timeout(DIAL_TIMEOUT, connecting)
-            .await
-            .map_err(|_| CoreError::network("offline"))??;
+            })?;
         let us = named.then(|| crate::transfer::peerdrop_profile(self));
         let me = self.node.device_id();
         let experiments = crate::transfer::WAFT_EXPERIMENTS;

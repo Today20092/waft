@@ -586,7 +586,7 @@ impl Inner {
             } else {
                 peerdrop::ALPN
             };
-            let conn = self.node.endpoint.connect(addr.clone(), alpn).await.ok()?;
+            let conn = self.node.connect(addr.clone(), alpn).await.ok()?;
             if v2 {
                 return peerdrop::v2::probe(&conn).await.ok();
             }

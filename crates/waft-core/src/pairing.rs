@@ -611,25 +611,16 @@ impl Inner {
         link.relays = addr.relay_urls().map(ToString::to_string).collect();
         link.addrs = addr.ip_addrs().copied().collect();
         link.token = secret;
-        let options =
-            iroh::endpoint::ConnectOptions::new().with_transport_config(net::peerdrop_transport());
-        let connecting = async {
-            let endpoint = &self.node.endpoint;
-            let connecting = endpoint
-                .connect_with_opts(addr, v2::ALPN, options)
-                .await
-                .map_err(|_| CoreError::network("the device didn't answer"))?;
-            connecting.await.map_err(|err| {
+        let conn = timeout(DIAL_TIMEOUT, self.node.connect(addr, v2::ALPN))
+            .await
+            .map_err(|_| CoreError::network("the device didn't answer"))?
+            .map_err(|err| {
                 if net::is_alpn_mismatch(&err) {
                     CoreError::invalid(OLDER_WAFT)
                 } else {
                     CoreError::network("the device didn't answer")
                 }
-            })
-        };
-        let conn = timeout(DIAL_TIMEOUT, connecting)
-            .await
-            .map_err(|_| CoreError::network("the device didn't answer"))??;
+            })?;
         let me = self.node.device_id();
         let pairing = v2::Pairing::open(conn.clone(), &me, &link, &self.app_state, code.as_ref())
             .await
