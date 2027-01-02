@@ -170,10 +170,24 @@ pub(crate) fn result(
     state: Option<&RecipientState>,
     outcome: Option<&TransferOutcome>,
 ) -> RecipientResult {
+    let completed = || match (direction, recipient) {
+        (Direction::Send, Recipient::Link) => Delivery::Served,
+        (Direction::Send, Recipient::Wormhole) => Delivery::Received,
+        (Direction::Send, Recipient::Nearby { device_id }) if is_localsend(device_id) => {
+            Delivery::Received
+        }
+        _ => Delivery::Delivered,
+    };
     let delivery = match (state, outcome) {
         (Some(RecipientState::Queued { .. }), _) => Delivery::Queued,
         (Some(RecipientState::Declined), _) => Delivery::Declined,
-        (Some(RecipientState::Partial { items, .. }), _) => return (*items).into(),
+        (Some(RecipientState::Partial { items, .. }), _) => {
+            let mut got = RecipientResult::from(*items);
+            if got.delivery == Delivery::Delivered {
+                got.delivery = completed();
+            }
+            return got;
+        }
         (Some(RecipientState::Failed { error }), _) => match error {
             CoreError::Unconfirmed => Delivery::Unconfirmed,
             CoreError::NoAnswer => Delivery::NoAnswer,
@@ -182,16 +196,7 @@ pub(crate) fn result(
         },
         // A link goes on serving after a download, so a later one's state
         // doesn't undo the first.
-        (Some(RecipientState::Done), _) | (_, Some(TransferOutcome::Completed)) => {
-            match (direction, recipient) {
-                (Direction::Send, Recipient::Link) => Delivery::Served,
-                (Direction::Send, Recipient::Wormhole) => Delivery::Received,
-                (Direction::Send, Recipient::Nearby { device_id }) if is_localsend(device_id) => {
-                    Delivery::Received
-                }
-                _ => Delivery::Delivered,
-            }
-        }
+        (Some(RecipientState::Done), _) | (_, Some(TransferOutcome::Completed)) => completed(),
         (_, None) => Delivery::Pending,
         (_, Some(TransferOutcome::Declined)) => Delivery::Declined,
         (_, Some(TransferOutcome::Cancelled)) => Delivery::Cancelled,
@@ -283,6 +288,18 @@ mod tests {
         let localsend = Recipient::Nearby {
             device_id: "localsend:a".into(),
         };
+        let selected = RecipientState::Partial {
+            error: CoreError::invalid("they took only some of the files"),
+            items: ItemTally {
+                total: 2,
+                delivered: 1,
+                skipped: 1,
+                ..Default::default()
+            },
+        };
+        let got = result(Direction::Send, &localsend, Some(&selected), None);
+        assert_eq!(got.delivery, Delivery::Received);
+        assert_eq!(got.items.unwrap().skipped, 1);
         for (direction, to, expected) in [
             (Direction::Send, contact(), Delivery::Delivered),
             (Direction::Send, Recipient::Link, Delivery::Served),

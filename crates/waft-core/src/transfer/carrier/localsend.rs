@@ -12,15 +12,12 @@ use peerdrop_localsend::{Error, Offer, Peer, ReceiveReport};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::iroh::not_saved;
-use super::peerdrop::{Results, events, no_room};
+use super::peerdrop::{Results, events, no_room, sent_items};
 use super::wormhole::{outgoing, telling};
 use super::{End, Ended, Reporter, Step};
 use crate::Inner;
 use crate::error::CoreError;
-use crate::transfer::{
-    Consent, Content, OfferAnswer, OfferSender, Recipient, Route, cut_short, item_of_each,
-    stopped_short,
-};
+use crate::transfer::{Consent, Content, OfferAnswer, OfferSender, Recipient, Route, item_of_each};
 
 impl Inner {
     /// Sends `content` to a LocalSend device.
@@ -49,40 +46,31 @@ impl Inner {
             _ => {}
         });
         let (me, canceller) = (self.localsend_profile(), Canceller::default());
-        let device = &self.localsend.device;
+        let device = self.localsend.device.as_ref().ok_or_else(|| {
+            CoreError::platform("the saved LocalSend certificate and key could not be used")
+        })?;
         let sending = device.send(&me, &peer, None, files, canceller.token(), events);
         let sent = telling(&canceller, cancel, sending).await;
         if sent.declined.is_some() {
             return Ok(End::Declined);
         }
-        // The files their device said it has: a cancel doesn't take those back.
-        let ends = || sent.items.iter().map(|item| item.end);
-        let taken: Vec<usize> = ends()
-            .enumerate()
-            .filter(|(_, end)| matches!(end, SendEnd::Received | SendEnd::Skipped))
-            .map(|(file, _)| file)
-            .collect();
-        if taken.len() == items.len() {
-            return Ok(End::Done);
-        }
-        if *cancel.borrow() {
-            return report.unless_all_sent(Err(stopped_short(&items, &taken)));
-        }
-        let damaged = SendEnd::Failed(FailReason::HashMismatch);
-        let why = match sent.error {
-            _ if ends().any(|end| end == SendEnd::Unconfirmed) => CoreError::Unconfirmed,
-            _ if ends().any(|end| end == damaged) => {
-                CoreError::network("a file arrived damaged on the device")
-            }
+        let ends: Vec<_> = sent.items.iter().map(|item| item.end).collect();
+        let ours = sent.cancelled && *cancel.borrow();
+        sent_items(&ends, &items, report, ours, || match sent.error {
             Some(Error::PinRequired) => CoreError::PinRequired,
             Some(Error::Busy) => CoreError::Busy,
             Some(Error::Source) => CoreError::storage("a file to send could not be read"),
+            _ if ends.contains(&SendEnd::Failed(FailReason::HashMismatch)) => {
+                CoreError::network("a file arrived damaged on the device")
+            }
             // The crate's errors hold no name, address or token.
             Some(error) => CoreError::network(error.to_string()),
             None if sent.cancelled => CoreError::network("the device stopped the transfer"),
+            None if ends.contains(&SendEnd::Skipped) => {
+                CoreError::invalid("they took only some of the files")
+            }
             None => not_saved(),
-        };
-        Err(cut_short(why, &items, &taken))
+        })
     }
 
     /// Takes an offer of a LocalSend device. Asks the user (always: such a
@@ -164,5 +152,35 @@ impl Inner {
         (self.transfers)
             .run_receive(receive, consent, answer.closed(), carry)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SendEnd::{Cancelled, NotDelivered, Received, Skipped, Unconfirmed};
+
+    #[test]
+    fn localsend_counts_only_files_the_receiver_took() {
+        let reporter = Reporter::new().0;
+        let send = |ends: &[SendEnd]| sent_items(ends, &[0, 1], &reporter, false, not_saved);
+        assert_eq!(send(&[Skipped, Skipped]), Ok(End::Declined));
+        let Err(End::Tallied(_, items)) = send(&[Received, Skipped]) else {
+            panic!("missing skipped file");
+        };
+        assert_eq!((items.delivered, items.skipped), (1, 1));
+        let Err(End::Tallied(_, items)) = send(&[NotDelivered, Unconfirmed]) else {
+            panic!("missing unanswered upload");
+        };
+        assert_eq!((items.failed, items.unconfirmed), (1, 1));
+        let ends = [Received, Unconfirmed, Cancelled];
+        let Err(End::Tallied(_, items)) = sent_items(&ends, &[0, 1, 2], &reporter, true, not_saved)
+        else {
+            panic!("missing interrupted upload");
+        };
+        assert_eq!(
+            (items.delivered, items.unconfirmed, items.cancelled),
+            (1, 1, 1)
+        );
     }
 }

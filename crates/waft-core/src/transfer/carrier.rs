@@ -124,9 +124,6 @@ pub(super) struct Reporter {
     steps: mpsc::UnboundedSender<Step>,
     /// The other end took the offer.
     accepted: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Every byte was reported sent.
-    #[cfg(not(target_family = "wasm"))]
-    all_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Reporter {
@@ -135,8 +132,6 @@ impl Reporter {
         let reporter = Self {
             steps: tx,
             accepted: Default::default(),
-            #[cfg(not(target_family = "wasm"))]
-            all_sent: Default::default(),
         };
         (reporter, rx)
     }
@@ -145,32 +140,11 @@ impl Reporter {
         if matches!(step, Step::Transferring) {
             (self.accepted).store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        #[cfg(not(target_family = "wasm"))]
-        if matches!(step, Step::Progress { done, total } if done >= total) {
-            (self.all_sent).store(true, std::sync::atomic::Ordering::Relaxed);
-        }
         let _ = self.steps.send(step);
     }
 
     pub(super) fn accepted(&self) -> bool {
         self.accepted.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// `ended`, for a protocol that can't be asked to stop: a cancel once
-    /// every byte was sent may come after their app saved it, so it isn't
-    /// called cancelled.
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn unless_all_sent(&self, ended: Ended) -> Ended {
-        let all_sent = self.all_sent.load(std::sync::atomic::Ordering::Relaxed);
-        match ended {
-            Err(End::Cancelled) if all_sent => Err(End::Failed(CoreError::Unconfirmed)),
-            // Those it didn't say it has stay unknown.
-            Err(End::Partial(error, mut items)) if all_sent => {
-                items.retain(|i| i.saved);
-                Err(End::Partial(error, items))
-            }
-            ended => ended,
-        }
     }
 }
 

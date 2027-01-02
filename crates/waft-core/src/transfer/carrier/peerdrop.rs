@@ -725,7 +725,29 @@ fn sent(sent: &Said, items: &[u32], report: &Reporter) -> Ended {
     if matches!(sent.error, Some(peerdrop::Error::Timeout)) && !report.accepted() {
         return Err(End::Failed(CoreError::NoAnswer));
     }
-    let ends = &sent.ends;
+    sent_items(&sent.ends, items, report, sent.cancelled, || {
+        let failed = sent.ends.iter().find_map(|end| match end {
+            SendEnd::Failed(reason) => Some(match reason {
+                FailReason::NotReceived => CoreError::network("the files didn't all arrive"),
+                FailReason::HashMismatch => CoreError::network("a file arrived damaged"),
+                _ => not_saved(),
+            }),
+            _ => None,
+        });
+        failed
+            .or_else(|| sent.error.clone().map(error))
+            .unwrap_or_else(|| CoreError::invalid("they took only some of the files"))
+    })
+}
+
+/// PeerDrop and LocalSend report the outcome of each file separately.
+pub(super) fn sent_items(
+    ends: &[SendEnd],
+    items: &[u32],
+    report: &Reporter,
+    cancelled: bool,
+    failure: impl FnOnce() -> CoreError,
+) -> Ended {
     let items = tally(ends, items);
     if items.delivered == items.total {
         if ends.contains(&SendEnd::Received) {
@@ -736,26 +758,16 @@ fn sent(sent: &Said, items: &[u32], report: &Reporter) -> Ended {
     if items.skipped == items.total {
         return Ok(End::Declined);
     }
-    let failed = ends.iter().find_map(|end| match end {
-        SendEnd::Failed(reason) => Some(match reason {
-            FailReason::NotReceived => CoreError::network("the files didn't all arrive"),
-            FailReason::HashMismatch => CoreError::network("a file arrived damaged"),
-            _ => not_saved(),
-        }),
-        _ => None,
-    });
-    let why = if sent.cancelled {
+    let why = if cancelled {
         CoreError::Cancelled
     } else if items.unconfirmed > 0 {
         CoreError::Unconfirmed
-    } else if let Some(error) = failed {
-        error
-    } else if let Some(e) = &sent.error {
-        error(e.clone())
     } else {
-        CoreError::invalid("they took only some of the files")
+        failure()
     };
-    if items.delivered + items.skipped > 0 || (sent.cancelled && items.unconfirmed > 0) {
+    if items.delivered + items.skipped > 0
+        || (items.unconfirmed > 0 && (cancelled || items.unconfirmed < items.total))
+    {
         return Err(End::Tallied(why, items));
     }
     Err(match why {
@@ -1247,7 +1259,13 @@ pub(super) struct Offered {
 /// no hidden character can disguise what it is.
 fn shown_path(item: &Item) -> String {
     let path = item.path.as_deref().unwrap_or("message.txt");
-    let parts: Vec<_> = path.split('/').map(crate::text::safe_name).collect();
+    // Shorten long names as the folder writer does, keeping the extension.
+    let local = peerdrop::path::local_parts(path)
+        .unwrap_or_else(|_| path.split('/').map(str::to_owned).collect());
+    let parts: Vec<_> = local
+        .iter()
+        .map(|part| crate::text::safe_name(part))
+        .collect();
     parts.join("/")
 }
 

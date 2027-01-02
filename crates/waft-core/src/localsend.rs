@@ -38,7 +38,7 @@ const STORAGE_KEY: &str = "localsend-identity";
 const SECRET: &str = "localsend-key";
 
 pub(crate) struct LocalSend {
-    pub(crate) device: peerdrop_localsend::LocalSend,
+    pub(crate) device: Option<peerdrop_localsend::LocalSend>,
     #[cfg(test)]
     pub(crate) fingerprint: String,
     /// Whether the listener and announcer run: Discoverability `everyone`.
@@ -58,8 +58,11 @@ impl LocalSend {
         let identity = identity(storage, secrets)?;
         Ok(Self {
             #[cfg(test)]
-            fingerprint: identity.fingerprint().to_owned(),
-            device: peerdrop_localsend::LocalSend::new(identity),
+            fingerprint: identity
+                .as_ref()
+                .map(|i| i.fingerprint().to_owned())
+                .unwrap_or_default(),
+            device: identity.map(peerdrop_localsend::LocalSend::new),
             enabled: watch::Sender::new(false),
             stop: Canceller::default(),
         })
@@ -68,8 +71,10 @@ impl LocalSend {
     /// Starts or stops the listener and announcer (they start in [`run`]). A
     /// receive that was accepted goes on, and holds the listener until its end.
     pub(crate) fn set_enabled(&self, on: bool) {
-        self.device.set_open(on);
-        self.enabled.send_replace(on);
+        if let Some(device) = &self.device {
+            device.set_open(on);
+            self.enabled.send_replace(on);
+        }
     }
 
     /// Cancels what is being received too.
@@ -80,13 +85,15 @@ impl LocalSend {
     /// Announces this device again at once: the network changed, so devices
     /// on the new one haven't heard of it.
     pub(crate) fn announce_now(&self) {
-        self.device.announce_now();
+        if let Some(device) = &self.device {
+            device.announce_now();
+        }
     }
 
     /// The port the listener is on, while it runs.
     #[cfg(test)]
     pub(crate) fn port(&self) -> Option<u16> {
-        self.device.port()
+        self.device.as_ref()?.port()
     }
 }
 
@@ -94,7 +101,10 @@ impl LocalSend {
 /// the core goes away.
 pub(crate) async fn run(inner: Weak<Inner>) {
     let Some(this) = inner.upgrade() else { return };
-    let (device, stop) = (this.localsend.device.clone(), this.localsend.stop.token());
+    let Some(device) = this.localsend.device.clone() else {
+        return;
+    };
+    let stop = this.localsend.stop.token();
     let mut enabled = this.localsend.enabled.subscribe();
     drop(this);
     let host = Arc::new(Here {
@@ -222,7 +232,7 @@ struct Stored {
 /// store, or creates and stores both. It never expires, so the fingerprint
 /// LocalSend devices remember stays valid. A key Storage still holds moves to
 /// the secret store once (#483).
-fn identity(storage: &dyn Storage, secrets: &dyn Platform) -> Result<Identity> {
+fn identity(storage: &dyn Storage, secrets: &dyn Platform) -> Result<Option<Identity>> {
     let stored =
         (storage.load(STORAGE_KEY)?).and_then(|json| serde_json::from_str::<Stored>(&json).ok());
     let decode = |s: &str| {
@@ -231,24 +241,26 @@ fn identity(storage: &dyn Storage, secrets: &dyn Platform) -> Result<Identity> {
     };
     let cert = stored.as_ref().and_then(|s| decode(&s.cert));
     let old_key = stored.as_ref().and_then(|s| decode(&s.key));
-    let key = match (secrets.load_secret(SECRET)?, old_key.clone()) {
-        (Some(key), _) => Some(key),
-        (None, Some(key)) => {
-            secrets.store_secret(SECRET, &key)?;
-            Some(key)
+    let key = secrets.load_secret(SECRET)?;
+    let migrate = key.is_none();
+    let clean = old_key.is_some();
+    if let (Some(cert), Some(key)) = (cert, key.or(old_key)) {
+        let Ok(kept) = Identity::from_der(cert, key) else {
+            log::warn!("LocalSend disabled: the saved certificate and key could not be used");
+            return Ok(None);
+        };
+        if migrate {
+            secrets.store_secret(SECRET, kept.private_key())?;
         }
-        (None, None) => None,
-    };
-    if let (Some(cert), Some(key)) = (cert, key) {
-        if old_key.is_some() {
-            save_cert(storage, &cert)?;
+        if clean {
+            save_cert(storage, kept.certificate())?;
         }
-        return Identity::from_der(cert, key).map_err(CoreError::platform);
+        return Ok(Some(kept));
     }
     let made = Identity::generate().map_err(CoreError::platform)?;
     secrets.store_secret(SECRET, made.private_key())?;
     save_cert(storage, made.certificate())?;
-    Ok(made)
+    Ok(Some(made))
 }
 
 /// Keeps the certificate in Storage: it is public, unlike its key.
@@ -268,10 +280,29 @@ mod tests {
     use crate::platform::test_double::PlainPlatform;
 
     #[test]
+    fn mismatched_keys_leave_the_identity_intact_and_only_localsend_off() {
+        let (storage, secrets) = (MemoryStorage::default(), PlainPlatform::default());
+        let original = Identity::generate().unwrap();
+        let other = Identity::generate().unwrap();
+        let stored = serde_json::to_string(&Stored {
+            cert: data_encoding::BASE64.encode(original.certificate()),
+            key: data_encoding::BASE64.encode(original.private_key()),
+        })
+        .unwrap();
+        storage.save(STORAGE_KEY, &stored).unwrap();
+        secrets.store_secret(SECRET, other.private_key()).unwrap();
+
+        let local = LocalSend::load(&storage, &secrets).unwrap();
+        assert!(local.device.is_none());
+        assert!(storage.load(STORAGE_KEY).unwrap().as_ref() == Some(&stored));
+        assert!(secrets.load_secret(SECRET).unwrap().as_deref() == Some(other.private_key()));
+    }
+
+    #[test]
     fn the_certificate_is_created_once_and_kept() {
         let (storage, secrets) = (MemoryStorage::default(), PlainPlatform::default());
-        let first = identity(&storage, &secrets).unwrap();
-        let again = identity(&storage, &secrets).unwrap();
+        let first = identity(&storage, &secrets).unwrap().unwrap();
+        let again = identity(&storage, &secrets).unwrap().unwrap();
         assert_eq!(again.fingerprint(), first.fingerprint());
         // The key is in the secret store only (#483).
         assert!(!storage.load(STORAGE_KEY).unwrap().unwrap().contains("key"));
@@ -296,7 +327,7 @@ mod tests {
             .save(STORAGE_KEY, &serde_json::to_string(&old).unwrap())
             .unwrap();
         for _ in 0..2 {
-            let kept = identity(&storage, &secrets).unwrap();
+            let kept = identity(&storage, &secrets).unwrap().unwrap();
             assert_eq!(kept.fingerprint(), made.fingerprint());
             assert_eq!(kept.certificate(), made.certificate());
         }

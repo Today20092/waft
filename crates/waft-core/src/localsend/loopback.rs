@@ -183,6 +183,24 @@ async fn a_localsend_app_sends_a_file_and_a_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_long_file_name_keeps_its_extension_in_the_question() {
+    let mut b = visible("Bravo").await;
+    let app = App::new();
+    let name = format!("{}.txt", "a".repeat(244));
+    let (sending, _app) = app.send(&b, vec![file(&name, b"a")]);
+    let offer = next_offer(&mut b).await;
+    assert_eq!(
+        offer.items[0].name,
+        peerdrop::path::local_parts(&name).unwrap()[0]
+    );
+    b.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(
+        sending.await.unwrap().declined,
+        Some(DeclineReason::UserDeclined)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waft_sends_to_a_localsend_device() {
     let mut a = visible("Alpha").await;
     let mut b = visible("Bravo").await;
