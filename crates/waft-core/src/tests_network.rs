@@ -120,6 +120,7 @@ pub(crate) struct TestPlatform {
     closing: Arc<Mutex<Option<Gate>>>,
     /// Each write to the picked folder blocks for this many milliseconds.
     slow_ms: Arc<std::sync::atomic::AtomicU64>,
+    opened_existing: Arc<Mutex<Vec<String>>>,
     /// Its Bluetooth and Wi-Fi, when it has them (issue #573).
     radio: Mutex<Option<Arc<dyn PeerLink>>>,
 }
@@ -222,6 +223,7 @@ struct TreeSink {
     appears: Arc<Mutex<Option<String>>>,
     closing: Arc<Mutex<Option<Gate>>>,
     slow_ms: Arc<std::sync::atomic::AtomicU64>,
+    opened_existing: Arc<Mutex<Vec<String>>>,
 }
 
 impl TreeSink {
@@ -352,6 +354,7 @@ impl FileSink for TreeSink {
     }
 
     fn existing(&self, path: String) -> BoxFuture<Result<Option<crate::Existing>>> {
+        self.opened_existing.lock().unwrap().push(path.clone());
         let file = std::fs::File::open(self.at(&path)).ok();
         let existing = file.and_then(|f| {
             Some(crate::Existing {
@@ -388,6 +391,7 @@ impl TestPlatform {
             appears: Arc::default(),
             closing: Arc::default(),
             slow_ms: Arc::default(),
+            opened_existing: Arc::default(),
             radio: Mutex::default(),
         })
     }
@@ -535,6 +539,7 @@ impl Platform for TestPlatform {
                 appears: self.appears.clone(),
                 closing: self.closing.clone(),
                 slow_ms: self.slow_ms.clone(),
+                opened_existing: self.opened_existing.clone(),
             })),
             Some(_) => None,
         };

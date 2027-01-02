@@ -25,7 +25,7 @@ use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Stat
 use peerdrop::{Destination, Intent, ItemWriter, SourceReader};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
-use super::Noting;
+use super::Reuse;
 use crate::app_tokens::IntentBatcher;
 use crate::platform::lock;
 use crate::transfer::sent_before::{Notes, Stamp};
@@ -83,8 +83,8 @@ struct FolderState {
     intent_batcher: Arc<IntentBatcher>,
     /// What this Contact sent here before; `None` for anyone else (#400).
     notes: Option<Arc<Notes>>,
-    /// Files of this delivery that the Contact sent before, unchanged since.
-    same: Mutex<HashMap<String, PathBuf>>,
+    /// Files of this Contact whose bytes still need to match the saved digest.
+    same: Mutex<HashMap<String, Reuse<PathBuf>>>,
     /// Items confirmed byte-for-byte identical to a file already in place.
     already_here: Mutex<HashMap<String, PathBuf>>,
     /// Whether `<root>/.peerdrop-partial/<key>` exists (set in `prepare` or on `keep`).
@@ -188,7 +188,6 @@ impl WaftFolder {
         Self(state)
     }
 
-    /// Makes the writer of `item` note the file, once it got its own name.
     fn noting(
         &self,
         item: &Item,
@@ -196,18 +195,17 @@ impl WaftFolder {
     ) -> impl FnOnce(Box<dyn ItemWriter>) -> Box<dyn ItemWriter> + Send + use<> {
         let (state, id) = (self.0.clone(), item.id.clone());
         let notes = state.notes.clone().zip(item.path.clone());
-        Noting::around(offset, notes, move |notes, rel, digest| {
-            Box::pin(async move {
-                let note = move || {
-                    if let Some((at, stamp)) = state.own_place(&rel)
-                        && lock(&state.saved).get(&id) == Some(&at)
-                    {
-                        notes.add(&rel, digest, stamp);
-                    }
-                };
-                let _ = tokio::task::spawn_blocking(note).await;
-            })
-        })
+        move |inner| match notes.filter(|_| offset == 0) {
+            Some((notes, rel)) => Box::new(Noting {
+                inner,
+                hasher: blake3::Hasher::new(),
+                state,
+                notes,
+                id,
+                rel,
+            }),
+            None => inner,
+        }
     }
 
     pub(super) fn all_already_here(&self, ids: impl Iterator<Item = impl AsRef<str>>) -> bool {
@@ -882,11 +880,20 @@ impl Destination for WaftFolder {
                 let Some((at, stamp)) = state.own_place(&rel) else {
                     return false;
                 };
-                let same = File::open(at).is_ok_and(|f| notes.unchanged(&rel, Some(stamp), f));
-                if same {
-                    lock(&state.same).insert(item.id, state.folder.join(&rel));
-                }
-                same
+                let Ok(file) = File::open(&at) else {
+                    return false;
+                };
+                let Some(bytes) = notes.checked(&rel, Some(stamp), file) else {
+                    return false;
+                };
+                lock(&state.same).insert(
+                    item.id,
+                    Reuse {
+                        at,
+                        bytes: Some(Box::new(bytes)),
+                    },
+                );
+                true
             });
             there.await.unwrap_or(false)
         })
@@ -903,12 +910,9 @@ impl Destination for WaftFolder {
     }
 
     fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
-        if let Some(path) = lock(&self.0.same).get(&item.id).cloned() {
-            return Box::pin(async move {
-                let file = tokio::fs::File::open(&path).await.ok()?;
-                let len = file.metadata().await.ok()?.len();
-                Some((len, Box::pin(file) as SourceReader))
-            });
+        if let Some(existing) = lock(&self.0.same).get_mut(&item.id) {
+            let partial = existing.partial(item);
+            return Box::pin(async move { partial });
         }
         if !self.0.has_partials.load(Ordering::Acquire) {
             return Box::pin(async { None });
@@ -944,12 +948,12 @@ impl Destination for WaftFolder {
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
         if offset > 0
             && item.size == Some(offset)
-            && let Some(path) = lock(&self.0.same).get(&item.id).cloned()
+            && let Some(existing) = lock(&self.0.same).remove(&item.id)
         {
             self.0.file_ended();
             let writer: Box<dyn ItemWriter> = Box::new(FolderExistingWriter {
                 id: item.id.clone(),
-                path,
+                path: existing.at,
                 state: self.0.clone(),
             });
             return Box::pin(async move { Ok(writer) });
@@ -1014,6 +1018,57 @@ impl Destination for WaftFolder {
             let _ = tokio::task::spawn_blocking(move || tidy.tidy_partials()).await;
             state.delivery.finish(whole).await
         })
+    }
+}
+
+/// shortcut: drop the second hash and note resumed files when PeerDrop
+/// exposes the digest on `Intent`.
+struct Noting {
+    inner: Box<dyn ItemWriter>,
+    hasher: blake3::Hasher,
+    state: Arc<FolderState>,
+    notes: Arc<Notes>,
+    id: String,
+    rel: String,
+}
+
+impl ItemWriter for Noting {
+    fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
+        self.hasher.update(&bytes);
+        self.inner.write(bytes)
+    }
+
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        let Self {
+            inner,
+            hasher,
+            state,
+            notes,
+            id,
+            rel,
+        } = *self;
+        Box::pin(async move {
+            let ended = inner.commit(intent).await;
+            if ended.status == Status::Saved {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some((at, stamp)) = state.own_place(&rel)
+                        && lock(&state.saved).get(&id) == Some(&at)
+                    {
+                        notes.add(&rel, hasher.finalize(), stamp);
+                    }
+                })
+                .await;
+            }
+            ended
+        })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.keep()
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.discard()
     }
 }
 
@@ -1928,6 +1983,41 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[tokio::test]
+    async fn reuse_checks_the_bytes_it_hands_to_peerdrop_at_the_local_name() {
+        use crate::transfer::sent_before::SentBefore;
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let opened =
+            peerdrop::Folder::open(dir.path(), peerdrop::FolderOptions::default()).unwrap();
+        let notes = SentBefore::load(Arc::new(crate::MemoryStorage::default()), &[1; 32]);
+        let folder = WaftFolder::new(
+            &opened,
+            dir.path().to_owned(),
+            "peer",
+            "delivery",
+            Some(notes.by("peer", "inbox")),
+            Arc::new(IntentBatcher::noop()),
+        );
+        let item = file_item("1", "a?.txt", 4);
+        folder.prepare(std::slice::from_ref(&item)).await.unwrap();
+        let mut writer = folder.open(&item, 0).await.unwrap();
+        writer.write(Bytes::from_static(b"sent")).await.unwrap();
+        assert_eq!(writer.commit(Intent::default()).await.status, Status::Saved);
+
+        assert!(folder.reuse(&item).await);
+        let (_, mut reader) = folder.partial(&item).await.unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"sent");
+
+        assert!(folder.reuse(&item).await);
+        fs::write(dir.path().join("a_.txt"), b"edit").unwrap();
+        let (_, mut reader) = folder.partial(&item).await.unwrap();
+        assert!(reader.read_to_end(&mut Vec::new()).await.is_err());
     }
 
     #[tokio::test]

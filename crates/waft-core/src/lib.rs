@@ -221,7 +221,10 @@ impl Core {
             wormhole: Default::default(),
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
-            sent_before: transfer::sent_before::SentBefore::load(storage.clone()),
+            sent_before: transfer::sent_before::SentBefore::load(
+                storage.clone(),
+                &node.endpoint.secret_key().to_bytes(),
+            ),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
             paused_receives: Default::default(),
             outbox: outbox::Outbox::load(

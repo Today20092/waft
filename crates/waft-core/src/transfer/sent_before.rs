@@ -44,13 +44,15 @@ struct Noted {
 /// Every noted file, persisted, under a hash of its sender, folder and path.
 pub(crate) struct SentBefore {
     storage: Arc<dyn Storage>,
+    key: [u8; 32],
     all: Mutex<HashMap<String, Noted>>,
 }
 
 impl SentBefore {
-    pub(crate) fn load(storage: Arc<dyn Storage>) -> Arc<Self> {
+    pub(crate) fn load(storage: Arc<dyn Storage>, device: &[u8; 32]) -> Arc<Self> {
         let all = Mutex::new(load_json(storage.as_ref(), KEY));
-        Arc::new(Self { storage, all })
+        let key = blake3::derive_key("waft/sent-before/1", device);
+        Arc::new(Self { storage, key, all })
     }
 
     /// The files that `peer` saved in `folder`.
@@ -58,7 +60,7 @@ impl SentBefore {
         Arc::new(Notes {
             all: self.clone(),
             peer: peer.into(),
-            folder: folder.into(),
+            folder_key: *blake3::keyed_hash(&self.key, folder.as_bytes()).as_bytes(),
             changed: AtomicBool::new(false),
         })
     }
@@ -66,10 +68,11 @@ impl SentBefore {
     fn save(&self) {
         let mut all = lock(&self.all);
         if all.len() > MOST {
-            let mut ages: Vec<u64> = all.values().map(|n| n.at_ms).collect();
-            ages.sort_unstable();
-            let oldest = ages[ages.len() - MOST];
-            all.retain(|_, n| n.at_ms >= oldest);
+            let mut ages: Vec<_> = all.iter().map(|(key, n)| (n.at_ms, key)).collect();
+            let excess = ages.len() - MOST;
+            let cutoff = ages.select_nth_unstable(excess).1;
+            let (age, key) = (cutoff.0, cutoff.1.clone());
+            all.retain(|k, n| (n.at_ms, k) >= (age, &key));
         }
         // Without it, the next file is received whole.
         let _ = save_json(self.storage.as_ref(), KEY, &*all);
@@ -80,7 +83,7 @@ impl SentBefore {
 pub(crate) struct Notes {
     all: Arc<SentBefore>,
     peer: String,
-    folder: String,
+    folder_key: [u8; 32],
     changed: AtomicBool,
 }
 
@@ -88,8 +91,8 @@ pub(crate) struct Notes {
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 impl Notes {
     fn key(&self, path: &str) -> String {
-        let of = format!("{}\0{}\0{path}", self.peer, self.folder);
-        blake3::hash(of.as_bytes()).to_hex()[..32].to_owned()
+        let of = format!("{}\0{path}", self.peer);
+        blake3::keyed_hash(&self.folder_key, of.as_bytes()).to_hex()[..32].to_owned()
     }
 
     fn get(&self, path: &str) -> Option<Noted> {
@@ -102,14 +105,19 @@ impl Notes {
         self.get(path).is_some_and(|n| n.stamp.len == len)
     }
 
-    /// Whether the file at `path` is still what this peer saved. It is read
-    /// only while its length and time are those noted.
-    pub(crate) fn unchanged(&self, path: &str, stamp: Option<Stamp>, bytes: impl Read) -> bool {
-        let Some(noted) = self.get(path).filter(|n| Some(n.stamp) == stamp) else {
-            return false;
-        };
-        let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(bytes).is_ok() && hasher.finalize().to_hex().as_str() == noted.blake3
+    /// Check the bytes PeerDrop hashes. A read error makes it start from zero.
+    pub(crate) fn checked<R: Read>(
+        &self,
+        path: &str,
+        stamp: Option<Stamp>,
+        bytes: R,
+    ) -> Option<impl Read + use<R>> {
+        let noted = self.get(path).filter(|n| Some(n.stamp) == stamp)?;
+        Some(Checked {
+            bytes,
+            hasher: blake3::Hasher::new(),
+            expected: noted.blake3,
+        })
     }
 
     pub(crate) fn add(&self, path: &str, blake3: blake3::Hash, stamp: Stamp) {
@@ -120,6 +128,23 @@ impl Notes {
         };
         lock(&self.all.all).insert(self.key(path), noted);
         self.changed.store(true, Ordering::Release);
+    }
+}
+
+struct Checked<R> {
+    bytes: R,
+    hasher: blake3::Hasher,
+    expected: String,
+}
+
+impl<R: Read> Read for Checked<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.bytes.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        if n == 0 && !buf.is_empty() && self.hasher.finalize().to_hex().as_str() != self.expected {
+            return Err(std::io::Error::other("saved file changed"));
+        }
+        Ok(n)
     }
 }
 
@@ -140,16 +165,25 @@ mod tests {
         Some(Stamp { len, modified })
     }
 
+    impl Notes {
+        fn unchanged(&self, path: &str, stamp: Option<Stamp>, bytes: impl Read) -> bool {
+            self.checked(path, stamp, bytes)
+                .is_some_and(|mut reader| std::io::copy(&mut reader, &mut std::io::sink()).is_ok())
+        }
+    }
+
     #[test]
     fn only_an_unchanged_file_of_the_same_sender_folder_and_path_counts() {
         let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::default());
-        let all = SentBefore::load(storage.clone());
+        let all = SentBefore::load(storage.clone(), &[1; 32]);
         let notes = all.by("bob", "inbox");
         notes.add("a.txt", blake3::hash(b"hello"), stamp(5, 7).unwrap());
         drop(notes);
 
         // Also after a restart.
-        let all = SentBefore::load(storage);
+        let other = SentBefore::load(storage.clone(), &[2; 32]);
+        assert!(!other.by("bob", "inbox").has("a.txt", 5));
+        let all = SentBefore::load(storage, &[1; 32]);
         let bob = all.by("bob", "inbox");
         assert!(bob.has("a.txt", 5));
         assert!(bob.unchanged("a.txt", stamp(5, 7), &b"hello"[..]));
@@ -174,7 +208,7 @@ mod tests {
                 panic!("it was read")
             }
         }
-        let all = SentBefore::load(Arc::new(MemoryStorage::default()));
+        let all = SentBefore::load(Arc::new(MemoryStorage::default()), &[1; 32]);
         let notes = all.by("bob", "inbox");
         notes.add("a.txt", blake3::hash(b"hello"), stamp(5, 7).unwrap());
         assert!(!notes.unchanged("a.txt", stamp(5, 8), Unread));
@@ -184,18 +218,19 @@ mod tests {
 
     #[test]
     fn the_oldest_notes_go_first() {
-        let all = SentBefore::load(Arc::new(MemoryStorage::default()));
+        let all = SentBefore::load(Arc::new(MemoryStorage::default()), &[1; 32]);
         for n in 0..MOST as u64 + 3 {
             let noted = Noted {
                 blake3: String::new(),
                 stamp: stamp(1, 1).unwrap(),
-                at_ms: n,
+                at_ms: n / 2,
             };
             lock(&all.all).insert(n.to_string(), noted);
         }
         all.save();
         let left = lock(&all.all);
         assert_eq!(left.len(), MOST);
-        assert!(!left.contains_key("2") && left.contains_key("3"));
+        assert!(!left.contains_key("1") && left.contains_key("4"));
+        assert_ne!(left.contains_key("2"), left.contains_key("3"));
     }
 }

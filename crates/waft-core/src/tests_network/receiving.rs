@@ -854,6 +854,7 @@ async fn a_contacts_file_is_saved_beside_one_they_did_not_send() {
         assert_eq!(saved_names(&a), ["same (2).bin", "same.bin"]);
         assert!(a.downloaded_matches("same.bin", &item));
         assert!(a.downloaded_matches("same (2).bin", &item));
+        assert!(a.platform.opened_existing.lock().unwrap().is_empty());
         let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
         assert!(!row.already_here);
 

@@ -2034,6 +2034,20 @@ type CheckRoom = Box<dyn Fn(u64) -> Result<Room> + Send + Sync>;
 #[derive(Clone)]
 struct ToHost(Arc<Hosted>);
 
+/// PeerDrop reads this handle once, then opens the writer with the checked offset.
+struct Reuse<T> {
+    at: T,
+    #[cfg(not(target_family = "wasm"))]
+    bytes: Option<Box<dyn std::io::Read + Send>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl<T> Reuse<T> {
+    fn partial(&mut self, item: &Item) -> Option<(u64, SourceReader)> {
+        Some((item.size?, stream_sync_reader(self.bytes.take()?)))
+    }
+}
+
 struct Hosted {
     inner: Weak<Inner>,
     delivery: String,
@@ -2050,8 +2064,8 @@ struct Hosted {
     /// The name each item gets, free when the receive started.
     names: Mutex<HashMap<String, String>>,
     places: Mutex<Vec<String>>,
-    /// Files of this delivery that the Contact sent before, unchanged since.
-    same: Mutex<HashMap<String, String>>,
+    /// Files of this Contact whose bytes still need to match the saved digest.
+    same: Mutex<HashMap<String, Reuse<String>>>,
     /// Items confirmed byte-for-byte identical to a file already in place.
     already_here: Mutex<HashMap<String, String>>,
     open: AtomicUsize,
@@ -2085,7 +2099,7 @@ impl Hosted {
         self.begin(name).await?;
         let written = async {
             self.sink.write_chunk(bytes).await?;
-            self.close().await
+            self.close(None).await
         };
         let written = written.await;
         if written.is_err() {
@@ -2102,8 +2116,15 @@ impl Hosted {
         }
     }
 
-    async fn close(&self) -> Result<()> {
+    async fn close(&self, note: Option<(&str, blake3::Hash)>) -> Result<()> {
         let at = self.sink.close().await?;
+        if let (Some(notes), Some((path, digest)), Some(saved)) = (&self.notes, note, &at)
+            && let Ok(Some(there)) = self.sink.existing(path.to_owned()).await
+            && &there.at == saved
+            && let Some(stamp) = Stamp::of(there.len, there.modified)
+        {
+            notes.add(path, digest, stamp);
+        }
         lock(&self.places).extend(at);
         Ok(())
     }
@@ -2115,28 +2136,6 @@ impl Hosted {
         } else {
             Status::Received
         }
-    }
-}
-
-impl ToHost {
-    /// Makes the writer of `item` note the file, once it got its own name.
-    fn noting(
-        &self,
-        item: &Item,
-        offset: u64,
-    ) -> impl FnOnce(Box<dyn ItemWriter>) -> Box<dyn ItemWriter> + Send + use<> {
-        let to = self.0.clone();
-        let notes = (to.notes.clone().filter(|_| to.keeps)).map(|n| (n, shown_path(item)));
-        Noting::around(offset, notes, move |notes, path, digest| {
-            Box::pin(async move {
-                if let Ok(Some(there)) = to.sink.existing(path.clone()).await
-                    && lock(&to.places).contains(&there.at)
-                    && let Some(stamp) = Stamp::of(there.len, there.modified)
-                {
-                    notes.add(&path, digest, stamp);
-                }
-            })
-        })
     }
 }
 
@@ -2234,12 +2233,16 @@ impl Destination for ToHost {
                     return false;
                 };
                 let stamp = Stamp::of(there.len, there.modified);
-                let same =
-                    tokio::task::spawn_blocking(move || notes.unchanged(&path, stamp, there.bytes));
-                if !same.await.unwrap_or(false) {
+                let Some(bytes) = notes.checked(&path, stamp, there.bytes) else {
                     return false;
-                }
-                lock(&to.same).insert(item.id, there.at);
+                };
+                lock(&to.same).insert(
+                    item.id,
+                    Reuse {
+                        at: there.at,
+                        bytes: Some(Box::new(bytes)),
+                    },
+                );
                 true
             })
         }
@@ -2278,11 +2281,7 @@ impl Destination for ToHost {
                     let reader = reader.ok()?;
                     return Some((held, stream_sync_reader(reader)));
                 }
-                if lock(&to.same).contains_key(&item.id) {
-                    let existing = to.sink.existing(shown_path(&item)).await.ok()??;
-                    return Some((existing.len, stream_sync_reader(existing.bytes)));
-                }
-                None
+                lock(&to.same).get_mut(&item.id)?.partial(&item)
             })
         }
     }
@@ -2294,18 +2293,21 @@ impl Destination for ToHost {
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
         if offset > 0
             && item.size == Some(offset)
-            && let Some(at) = lock(&self.0.same).get(&item.id).cloned()
+            && let Some(existing) = lock(&self.0.same).remove(&item.id)
         {
             let writer: Box<dyn ItemWriter> = Box::new(HostExistingWriter {
                 id: item.id.clone(),
-                at,
+                at: existing.at,
                 to: self.0.clone(),
             });
             return Box::pin(async move { Ok(writer) });
         }
         lock(&self.0.same).remove(&item.id);
         let (to, name) = (self.0.clone(), self.0.name(item));
-        let noting = self.noting(item, offset);
+        let note = offset == 0
+            && to.keeps
+            && to.notes.is_some()
+            && name.as_ref().is_ok_and(|n| *n == shown_path(item));
         let key = to.key(item);
         let sized = item.size.is_some();
         Box::pin(async move {
@@ -2355,13 +2357,14 @@ impl Destination for ToHost {
             let writer: Box<dyn ItemWriter> = Box::new(HostWriter {
                 key,
                 name,
+                hasher: note.then(|| Box::new(blake3::Hasher::new())),
                 written: Arc::new(AtomicU64::new(offset)),
                 _claim: claim,
                 to,
                 sized,
                 _turn: turn,
             });
-            Ok(noting(writer))
+            Ok(writer)
         })
     }
 
@@ -2453,60 +2456,6 @@ fn stream_sync_reader(mut reader: Box<dyn std::io::Read + Send>) -> SourceReader
     })
 }
 
-type Note = Box<dyn FnOnce(blake3::Hash) -> BoxFuture<()> + Send>;
-
-/// Passes a file on to `inner`, and tells its digest to `note` once it is saved.
-///
-/// shortcut: PeerDrop has this digest already; drop the second hashing when
-/// `Intent` tells it, and note files that carried on from a part as well.
-struct Noting {
-    inner: Box<dyn ItemWriter>,
-    hasher: blake3::Hasher,
-    note: Note,
-}
-
-impl Noting {
-    fn around(
-        offset: u64,
-        notes: Option<(Arc<Notes>, String)>,
-        note: impl FnOnce(Arc<Notes>, String, blake3::Hash) -> BoxFuture<()> + Send + 'static,
-    ) -> impl FnOnce(Box<dyn ItemWriter>) -> Box<dyn ItemWriter> + Send {
-        move |inner| match notes.filter(|_| offset == 0) {
-            Some((notes, path)) => Box::new(Self {
-                inner,
-                hasher: blake3::Hasher::new(),
-                note: Box::new(move |digest| note(notes, path, digest)),
-            }),
-            None => inner,
-        }
-    }
-}
-
-impl ItemWriter for Noting {
-    fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
-        self.hasher.update(&bytes);
-        self.inner.write(bytes)
-    }
-
-    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
-        Box::pin(async move {
-            let ended = self.inner.commit(intent).await;
-            if ended.status == Status::Saved {
-                (self.note)(self.hasher.finalize()).await;
-            }
-            ended
-        })
-    }
-
-    fn keep(self: Box<Self>) -> BoxFuture<()> {
-        self.inner.keep()
-    }
-
-    fn discard(self: Box<Self>) -> BoxFuture<()> {
-        self.inner.discard()
-    }
-}
-
 struct HostExistingWriter {
     id: String,
     at: String,
@@ -2538,6 +2487,7 @@ impl ItemWriter for HostExistingWriter {
 struct HostWriter {
     key: iroh_blobs::Hash,
     name: String,
+    hasher: Option<Box<blake3::Hasher>>,
     written: Arc<AtomicU64>,
     _claim: Option<Claim>,
     to: Arc<Hosted>,
@@ -2559,6 +2509,9 @@ impl HostWriter {
 
 impl ItemWriter for HostWriter {
     fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(&bytes);
+        }
         let (to, sized) = (self.to.clone(), self.sized);
         let len = bytes.len() as u64;
         let written = self.written.clone();
@@ -2584,7 +2537,7 @@ impl ItemWriter for HostWriter {
     // shortcut: the platform's sink can't say which name a file gets before it
     // closes, so `intent` hears nothing and a crash then leaves the file
     // unknown; tell it once a sink can.
-    fn commit(self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
+    fn commit(mut self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             if self.to.keeps
                 && self
@@ -2594,6 +2547,7 @@ impl ItemWriter for HostWriter {
                     .await
                     .unwrap_or(false)
             {
+                self.hasher = None;
                 let mut n = 1;
                 let mut free = numbered(&self.name, n);
                 while self.to.sink.exists(free.clone()).await.unwrap_or(false) {
@@ -2609,7 +2563,11 @@ impl ItemWriter for HostWriter {
             // The crate fills in the id.
             // A published URI must never be reopened for append or swept as a part.
             self.to.forget(self.key);
-            match self.to.close().await {
+            let note = self
+                .hasher
+                .as_ref()
+                .map(|h| (self.name.as_str(), h.finalize()));
+            match self.to.close(note).await {
                 Ok(()) => ItemResult::new("", self.to.arrived()),
                 Err(_) => {
                     let _ = self.to.sink.abort().await;
