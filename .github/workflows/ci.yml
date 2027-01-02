@@ -28,6 +28,7 @@ jobs:
       android: ${{ steps.filter.outputs.android == 'true' }}
       ios: ${{ steps.filter.outputs.ios == 'true' }}
       ios_only: ${{ steps.filter.outputs.ios_only == 'true' }}
+      app_ui: ${{ steps.filter.outputs.app_ui == 'true' }}
       android_jvm: ${{ steps.filter.outputs.android_jvm == 'true' }}
       api: ${{ steps.filter.outputs.api == 'true' }}
     steps:
@@ -79,11 +80,15 @@ jobs:
               - '{crates,src-tauri,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - 'src/i18n/notify.en.json'
-              - 'scripts/android-debug.sh'
+              - 'scripts/{android-debug,check-waft-dev}.sh'
               - 'scripts/android-back-check.mjs'
               - 'bench/**'
               - '.github/actions/bench/**'
               - '.github/workflows/ci.yml'
+            # The screens Waft Dev packs (with package.json, in `android`), not the website.
+            app_ui:
+              - '{src,public}/**'
+              - '{index.html,vite.config.ts,tsconfig.json}'
             # What R8 reads: a PR builds the minified release APK for these (main always does).
             android_jvm:
               - 'src-tauri/gen/android/**'
@@ -390,10 +395,14 @@ jobs:
     if: needs.changes.outputs.ios == 'true' && (github.event_name == 'push' || needs.changes.outputs.ios_only == 'true')
     uses: ./.github/workflows/ios.yml
 
+  # Its debug build is Waft Dev (docs/android.md), so it runs for a change to the app's screens too.
   android:
     needs: changes
-    if: needs.changes.outputs.android == 'true'
+    if: needs.changes.outputs.android == 'true' || needs.changes.outputs.app_ui == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      waft_dev_url: ${{ steps.waft_dev.outputs.artifact-url }}
+      waft_dev_version: ${{ steps.waft_dev_build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -424,11 +433,28 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/*.properties', 'pnpm-lock.yaml', 'Cargo.lock') }}
           restore-keys: gradle-
-      - run: bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target aarch64
+      # The run number makes a later build the newer one, so it can update an earlier one from a test feed.
+      - name: Waft Dev
+        id: waft_dev_build
+        env:
+          WAFT_DEV: 1
+        run: |
+          version="$(node -p 'require("./package.json").version')-dev.$GITHUB_RUN_NUMBER"
+          npm pkg set version="$version"
+          bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target aarch64
+          git checkout package.json
+          mkdir waft-dev
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk waft-dev/waft-dev.apk
+          sha256=$(sha256sum waft-dev/waft-dev.apk | cut -d' ' -f1)
+          echo "{\"version\":\"$version\",\"android\":{\"url\":\"waft-dev.apk\",\"sha256\":\"$sha256\"}}" > waft-dev/latest.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          bash scripts/check-waft-dev.sh dev waft-dev/waft-dev.apk
       # Minified (R8) and unsigned, as a release builds it, so a stripped class fails here, not on release day.
       - name: Release build (R8)
         if: github.event_name == 'push' || needs.changes.outputs.android_jvm == 'true'
-        run: bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
+        run: |
+          bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
+          bash scripts/check-waft-dev.sh release src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
       - if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -440,10 +466,38 @@ jobs:
         with:
           group: android
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: waft_dev
         with:
-          name: waft-android-arm64-debug
-          path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          name: waft-dev
+          path: waft-dev
           if-no-files-found: error
+
+  # One comment on the PR, edited on each push, that links the newest Waft Dev. Apart from the
+  # build, so the job that runs the PR's code can't write to the PR.
+  waft-dev-link:
+    needs: android
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        # A PR from a fork or Dependabot gets a read-only token; the run still has the file.
+        continue-on-error: true
+        env:
+          URL: ${{ needs.android.outputs.waft_dev_url }}
+          VERSION: ${{ needs.android.outputs.waft_dev_version }}
+        with:
+          script: |
+            const mark = '<!-- waft-dev -->'
+            const { URL, VERSION } = process.env
+            const sha = context.payload.pull_request.head.sha.slice(0, 8)
+            const body = `${mark}\n**Try this on an Android phone:** [download Waft Dev ${VERSION}](${URL}) (a zip, from ${sha}). It installs beside Waft and has its own data. [How to install and update it](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/docs/android.md#waft-dev-beside-the-real-waft)`
+            const on = { ...context.repo, issue_number: context.issue.number }
+            const comments = await github.paginate(github.rest.issues.listComments, { ...on, per_page: 100 })
+            const old = comments.find((c) => c.user.type === 'Bot' && c.body.startsWith(mark))
+            if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body })
+            else await github.rest.issues.createComment({ ...on, body })
 
   # Installs the app on an emulator and checks that it starts and stays up.
   android-smoke:
@@ -523,6 +577,7 @@ jobs:
         licences,
         package,
         android,
+        waft-dev-link,
         android-smoke,
         ios,
       ]

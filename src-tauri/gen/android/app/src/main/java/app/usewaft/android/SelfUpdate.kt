@@ -36,6 +36,8 @@ object SelfUpdate {
         // Android still asks the first time, while another app is the installer of record.
         params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
       }
+      // A test feed that names the real Waft must fail, not update the real Waft.
+      if (BuildConfig.WAFT_DEV) params.setAppPackageName(context.packageName)
       val id = installer.createSession(params)
       installer.openSession(id).use { session ->
         apk.inputStream().use { input ->

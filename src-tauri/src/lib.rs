@@ -51,7 +51,7 @@ use waft_core::{
 };
 
 /// Waft Dev: built with `WAFT_DEV=1` (docs/android.md), a debug Android app beside the
-/// real Waft, which never asks the release feed or sends the daily count.
+/// real Waft, which updates only from a pasted test feed and never sends the daily count.
 const WAFT_DEV: bool = matches!(option_env!("WAFT_DEV"), Some(v) if !v.is_empty());
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -611,6 +611,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hotspot::stop_hotspot,
             updater::check_for_update,
             updater::install_update,
+            updater::test_feed,
+            updater::set_test_feed,
             autostart::open_at_login,
             autostart::set_open_at_login,
             crash::pending_crash,

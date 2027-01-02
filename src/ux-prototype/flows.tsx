@@ -61,6 +61,7 @@ import { ShareLink } from '@/components/sections/ShareLink'
 import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Appearance } from '@/components/sections/settings/Appearance'
+import { Developer } from '@/components/sections/settings/Developer'
 import { NotificationPreview } from '@/components/sections/settings/NotificationPreview'
 import { RelayList } from '@/components/sections/settings/RelayList'
 import { TransferProgress } from '@/components/sections/TransferSheet'
@@ -3579,6 +3580,22 @@ export const flows: Flow[] = [
 							<NotificationPreview level="all" hideNames={hideNames} />
 						</div>
 					</ScreenShell>
+				),
+			})),
+			...(['', 'http://192.168.1.5:8000/latest.json'] as const).map((feed) => ({
+				id: feed ? 'developer-feed' : 'developer',
+				label: feed ? 'Waft Dev: feed saved' : 'Waft Dev: no test feed',
+				screen: (
+					<CoreProvider
+						client={withActivity({
+							...settingsClient,
+							testFeed: async () => feed || null,
+						} as WaftClient)}
+					>
+						<ScreenShell title="Developer" nav="settings">
+							<Developer />
+						</ScreenShell>
+					</CoreProvider>
 				),
 			})),
 			...shareLogStates,

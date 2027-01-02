@@ -138,6 +138,13 @@ export const commands = {
 	 * again": lets the next idle moment install it, or checks again now.
 	 */
 	installUpdate: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("install_update", undefined, options)),
+	/** Waft Dev only (docs/android.md): the feed it asks for updates, if one was pasted. */
+	testFeed: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("test_feed", undefined, options)),
+	/**
+	 * Waft Dev only: keeps `url` as the feed (empty: none) and asks it at once. An
+	 * address that can't be read is an error, but it stays kept.
+	 */
+	setTestFeed: (url: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_test_feed", { url }, options)),
 	/** Whether Waft opens when the user signs in. Always false on phones. */
 	openAtLogin: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("open_at_login", undefined, options)),
 	/**

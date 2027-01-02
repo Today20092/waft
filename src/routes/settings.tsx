@@ -10,6 +10,7 @@ import {
 	ShieldCheckIcon,
 	SlidersHorizontalIcon,
 	WifiHighIcon,
+	WrenchIcon,
 } from '@phosphor-icons/react'
 import { type ReactNode, useContext, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -28,6 +29,7 @@ import {
 	Appearance,
 	paletteLabel,
 } from '@/components/sections/settings/Appearance'
+import { Developer } from '@/components/sections/settings/Developer'
 import { RelayList } from '@/components/sections/settings/RelayList'
 import { SettingsHighlights } from '@/components/sections/settings/SettingsHighlights'
 import { applyUpdate } from '@/components/sections/UpdateNotice'
@@ -52,6 +54,9 @@ import { folderLabel } from '@/lib/format'
 import { IS_ANDROID, IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
+
+/** Set in vite.config.ts: this is Waft Dev (docs/android.md). */
+declare const __WAFT_DEV__: boolean
 
 const LINKS = [
 	['webPromo.download', 'https://usewaft.app/#download'],
@@ -543,6 +548,11 @@ export function SettingsPage() {
 							]}
 						/>
 					</Group>
+					{__WAFT_DEV__ && (
+						<Group label="Developer" icon={WrenchIcon}>
+							<Developer />
+						</Group>
+					)}
 					<About
 						automatic={settings.installUpdatesAutomatically}
 						onAutomatic={(on) => patch({ installUpdatesAutomatically: on })}

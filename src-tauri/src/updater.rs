@@ -29,6 +29,31 @@ const RELEASES: &str = "https://github.com/Today20092/waft/releases/latest";
 #[cfg(any(target_os = "android", test))]
 const FEED: &str = "https://github.com/Today20092/waft/releases/latest/download/latest.json";
 
+/// The APK a feed names. A relative link is beside the feed, so a Waft Dev test
+/// feed works from whatever address serves its folder.
+#[cfg(any(target_os = "android", test))]
+fn apk_url(feed: &str, apk: &str) -> String {
+    tauri::Url::parse(feed)
+        .and_then(|feed| feed.join(apk))
+        .map_or_else(|_| apk.to_string(), String::from)
+}
+
+/// A pasted test feed: `None` for an empty field, which turns updates off.
+#[cfg(any(target_os = "android", test))]
+fn parse_test_feed(pasted: &str) -> Result<Option<String>> {
+    let pasted = pasted.trim();
+    if pasted.is_empty() {
+        return Ok(None);
+    }
+    match tauri::Url::parse(pasted) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(Some(url.into())),
+        _ => Err(CoreError::InvalidInput {
+            reason: "Paste the whole address of a latest.json, starting with http:// or https://."
+                .into(),
+        }),
+    }
+}
+
 /// How long one check's answer stands: a running desktop app checks this
 /// often, and Android checks again on coming back on screen once it is this old.
 #[cfg(any(desktop, target_os = "android", test))]
@@ -195,6 +220,35 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
     }
 }
 
+/// Waft Dev only (docs/android.md): the feed it asks for updates, if one was pasted.
+#[tauri::command]
+pub fn test_feed(app: tauri::AppHandle) -> Result<Option<String>> {
+    #[cfg(target_os = "android")]
+    if crate::WAFT_DEV {
+        return android::test_feed(&app);
+    }
+    let _ = app;
+    Err(not_waft_dev())
+}
+
+/// Waft Dev only: keeps `url` as the feed (empty: none) and asks it at once. An
+/// address that can't be read is an error, but it stays kept.
+#[tauri::command]
+pub async fn set_test_feed(app: tauri::AppHandle, url: String) -> Result<()> {
+    #[cfg(target_os = "android")]
+    if crate::WAFT_DEV {
+        return android::set_test_feed(&app, &url).await;
+    }
+    let _ = (app, url);
+    Err(not_waft_dev())
+}
+
+fn not_waft_dev() -> CoreError {
+    CoreError::Unimplemented {
+        feature: "a test feed".into(),
+    }
+}
+
 /// The download broke off or the server refused it.
 #[cfg(target_os = "android")]
 const DOWNLOAD_STOPPED: &str = "The download stopped. Check your connection, then try again.";
@@ -245,7 +299,8 @@ mod android {
 
     use super::{
         Checked, DOWNLOAD_STOPPED, FEED, Feed, RELEASES, Result, UpdateChanged, UpdateInfo,
-        UpdateState, compare, hash_matches, install_outcome, store_managed, update_failed,
+        UpdateState, apk_url, compare, hash_matches, install_outcome, parse_test_feed,
+        store_managed, update_failed,
     };
 
     /// A newer APK in the feed.
@@ -313,17 +368,77 @@ mod android {
         }
     }
 
+    /// Holds Waft Dev's pasted feed.
+    const TEST_FEED: &str = "test-feed.txt";
+
+    fn test_feed_file(app: &AppHandle) -> Result<std::path::PathBuf> {
+        let dir = app.path().app_data_dir().map_err(failed)?;
+        Ok(dir.join(TEST_FEED))
+    }
+
+    fn failed(error: impl std::fmt::Display) -> waft_core::CoreError {
+        waft_core::CoreError::Platform {
+            reason: error.to_string(),
+        }
+    }
+
+    pub(super) fn test_feed(app: &AppHandle) -> Result<Option<String>> {
+        match std::fs::read_to_string(test_feed_file(app)?) {
+            Ok(url) => Ok(Some(url)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
+    pub(super) async fn set_test_feed(app: &AppHandle, pasted: &str) -> Result<()> {
+        let file = test_feed_file(app)?;
+        let url = parse_test_feed(pasted)?;
+        {
+            // Not during a check, which would keep the old feed's answer.
+            let _one = CHECKING.lock().await;
+            match &url {
+                Some(url) => {
+                    if let Some(dir) = file.parent() {
+                        std::fs::create_dir_all(dir).map_err(failed)?;
+                    }
+                    std::fs::write(&file, url).map_err(failed)?;
+                }
+                None => match std::fs::remove_file(&file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+                    _ => {}
+                },
+            }
+            *lock(&FOUND) = None;
+            *lock(&STATE) = None;
+            *lock(&CHECKED) = None;
+        }
+        if let Some(info) = check(app, true).await? {
+            let _ = UpdateChanged(info).emit(app);
+        }
+        Ok(())
+    }
+
     async fn ask(app: &AppHandle) -> Result<Option<UpdateInfo>> {
         // A plugin call waits on Android: off the async threads.
         let installer = tauri::async_runtime::spawn_blocking(crate::android::installer)
             .await
             .map_err(update_failed)??;
-        // Waft Dev never asks the release feed: its APK would replace the real Waft.
-        if crate::WAFT_DEV || store_managed(installer.as_deref()) {
+        // Waft Dev never asks the release feed, whose APK is the real Waft: only a pasted one.
+        let source = if crate::WAFT_DEV {
+            test_feed(app)?
+        } else if store_managed(installer.as_deref()) {
+            None
+        } else {
+            Some(FEED.to_string())
+        };
+        let Some(source) = source else {
             return Ok(None);
-        }
+        };
         let current = app.package_info().version.clone();
-        let feed = read_feed().await?;
+        let feed = read_feed(&source).await?;
+        if crate::WAFT_DEV && feed.android.is_none() {
+            return Err(update_failed("the test feed names no Android APK"));
+        }
         let latest = semver::Version::parse(&feed.version).map_err(update_failed)?;
         let mut info = compare(current.clone(), latest);
         if info.available
@@ -335,7 +450,7 @@ mod android {
             }
             *found = Some(Apk {
                 version: info.version.clone(),
-                url,
+                url: apk_url(&source, &url),
                 sha256,
             });
             info.state = lock(&STATE).clone();
@@ -352,10 +467,10 @@ mod android {
         Ok(Some(info))
     }
 
-    async fn read_feed() -> Result<Feed> {
+    async fn read_feed(source: &str) -> Result<Feed> {
         let client = crate::usage::client().map_err(update_failed)?;
         let body = client
-            .get(FEED)
+            .get(source)
             .timeout(FEED_WAIT)
             .send()
             .await
@@ -367,9 +482,11 @@ mod android {
         serde_json::from_slice(&body).map_err(update_failed)
     }
 
-    /// The release page, offered once the in-place update has failed.
+    /// The release page, offered once the in-place update has failed. Not in
+    /// Waft Dev: that page has the real Waft.
     fn fallback(state: Option<&UpdateState>) -> Option<String> {
-        matches!(state, Some(UpdateState::Failed { .. })).then(|| RELEASES.to_string())
+        (!crate::WAFT_DEV && matches!(state, Some(UpdateState::Failed { .. })))
+            .then(|| RELEASES.to_string())
     }
 
     fn show(app: &AppHandle, apk: &Apk, state: UpdateState) {
@@ -1296,7 +1413,8 @@ mod desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHECK_EVERY, Checked, FEED, Feed, compare, hash_matches, install_outcome, store_managed,
+        CHECK_EVERY, Checked, FEED, Feed, apk_url, compare, hash_matches, install_outcome,
+        parse_test_feed, store_managed,
     };
     use semver::Version;
     use std::time::{Duration, Instant};
@@ -1383,6 +1501,37 @@ mod tests {
         );
         let without: Feed = serde_json::from_str(r#"{"version":"0.9.0","platforms":{}}"#).unwrap();
         assert!(without.android.is_none());
+    }
+
+    #[test]
+    fn an_apk_link_may_be_relative_to_the_feed() {
+        let feed = "http://192.168.1.5:8000/dev/latest.json";
+        assert_eq!(
+            apk_url(feed, "waft-dev.apk"),
+            "http://192.168.1.5:8000/dev/waft-dev.apk"
+        );
+        let release = "https://github.com/Today20092/waft/releases/download/v0.9.0/Waft.apk";
+        assert_eq!(apk_url(FEED, release), release);
+    }
+
+    #[test]
+    fn a_test_feed_is_a_web_address_or_nothing() {
+        let feed = "http://192.168.1.5:8000/latest.json";
+        assert_eq!(
+            parse_test_feed(&format!(" {feed}\n")).unwrap().as_deref(),
+            Some(feed)
+        );
+        assert_eq!(parse_test_feed("  ").unwrap(), None);
+        assert!(parse_test_feed("192.168.1.5:8000/latest.json").is_err());
+        assert!(parse_test_feed("file:///sdcard/latest.json").is_err());
+    }
+
+    /// CI builds of Waft Dev are `<version>-dev.<run>` (.github/workflows/ci.yml).
+    #[test]
+    fn a_later_waft_dev_build_updates_an_earlier_one() {
+        assert!(compare(v("0.19.0-dev.99"), v("0.19.0-dev.100")).available);
+        assert!(compare(v("0.19.0-dev.100"), v("0.19.1-dev.101")).available);
+        assert!(!compare(v("0.19.0-dev.100"), v("0.19.0-dev.99")).available);
     }
 
     #[test]
