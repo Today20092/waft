@@ -738,14 +738,19 @@ impl Drop for ReceivedFolder {
     }
 }
 
-/// Called by `WaftPlugin` (debounced) when the default network changes.
+/// Called by `WaftPlugin` when Android reports something new about its networks.
+/// `network` is the one that new sockets use now, 0 without one.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNetworkChanged(
     _env: JNIEnv,
     _this: JObject,
+    network: jni::sys::jlong,
 ) {
+    // Record reports in callback order, including those before the core is ready.
+    static LAST_NETWORK: AtomicI64 = AtomicI64::new(0);
+    let switched = crate::platform::network_switched(&LAST_NETWORK, network);
     if let Some(core) = CORE.get().cloned() {
-        tauri::async_runtime::spawn(async move { core.network_changed().await });
+        tauri::async_runtime::spawn(async move { core.network_reported(switched).await });
     }
 }
 

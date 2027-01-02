@@ -1003,7 +1003,7 @@ pub fn run() {
             }
             #[cfg(target_os = "android")]
             {
-                // The plugin calls `core.network_changed()`, delivers shares and push wakes.
+                // The plugin calls `core.network_reported()`, delivers shares and push wakes.
                 android::attach(app.handle().clone(), core.clone(), platform);
                 android::set_theme(core.settings().theme);
                 // The setup sheet asks for notifications and the local network.

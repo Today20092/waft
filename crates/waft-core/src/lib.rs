@@ -394,9 +394,9 @@ impl Core {
         }
     }
 
-    /// Tells the endpoint the network changed. Android must call this from its
-    /// connectivity callback (iroh can't see changes there itself); iOS calls
-    /// it from its path monitor and the browser on `online`, so contacts
+    /// Tells the endpoint the network changed. Android calls
+    /// [`Self::network_reported`] instead (iroh can't see changes there itself); iOS
+    /// calls it from its path monitor and the browser on `online`, so contacts
     /// reconnect at once. Desktop needs no call: the core watches its own
     /// addresses there.
     pub async fn network_changed(&self) {
@@ -417,6 +417,15 @@ impl Core {
             }
             self.inner.localsend.announce_now();
         }
+    }
+
+    /// [`Self::network_changed`] from Android's connectivity callback. Only a
+    /// switch to another network ends connections made to a single address.
+    pub async fn network_reported(&self, switched: bool) {
+        if switched {
+            self.inner.node.end_fixed();
+        }
+        self.network_changed().await;
     }
 
     /// Starts a relay for this person's devices on TCP port 443 and UDP port

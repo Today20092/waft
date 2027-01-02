@@ -131,6 +131,14 @@ impl Node {
         self.endpoint.network_change().await;
     }
 
+    /// Connections made to one address alone have their own sockets, which
+    /// miss Android network changes. End them so callers reconnect now (#966).
+    pub(crate) fn end_fixed(&self) {
+        let dialer = self.dialer.clone();
+        // Closing waits for the other device, which may be gone.
+        n0_future::task::spawn(async move { dialer.close().await });
+    }
+
     pub(crate) async fn shutdown(&self) {
         let router = lock(&self.router).take();
         match router {
@@ -481,6 +489,12 @@ pub(crate) mod mdns {
     /// Only Waft devices, not every iroh app on the network.
     pub(crate) const SERVICE: &str = "waft";
 
+    #[cfg(test)]
+    tokio::task_local! {
+        /// Set around a test's `Core::start`: no search from the start.
+        pub(crate) static OFF: ();
+    }
+
     /// One service's search. A running one asks the network who is there even
     /// while it doesn't show this device; a stopped one sends nothing.
     pub(crate) struct Mdns {
@@ -501,7 +515,7 @@ pub(crate) mod mdns {
                 running: Mutex::default(),
                 changed: Notify::new(),
                 #[cfg(test)]
-                off: Default::default(),
+                off: OFF.try_with(|()| true).unwrap_or_default().into(),
             })
         }
 
