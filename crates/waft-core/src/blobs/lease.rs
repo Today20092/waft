@@ -279,8 +279,8 @@ fn moved(before: Option<Look>, after: Option<Look>, size: Option<u64>) -> bool {
     after != before && after.zip(size).is_some_and(|((len, _), size)| len == size)
 }
 
-/// Partial downloads are tagged `waft-recv-<link>-<started ms>` and kept a
-/// week. Older versions wrote the root in place of the link, in either order.
+/// Partial downloads are tagged `waft-recv-<link>-<started ms>[:<listed>]` and
+/// kept a week. Older versions wrote the root in place of the link, in either order.
 pub(super) const PARTIAL_TAG: &str = "waft-recv-";
 const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -306,6 +306,21 @@ impl Partial {
             blobs: blobs.clone(),
             keeps,
         }
+    }
+
+    /// Remember which files arrived with the listing, even after another
+    /// save removes one from the inbox. One flag per file, bounded by MAX_LISTING.
+    pub(crate) fn with_listing(mut self, listed: &[bool]) -> Self {
+        if listed.contains(&true) {
+            self.name.push(':');
+            self.name
+                .extend(listed.iter().map(|&whole| if whole { '1' } else { '0' }));
+        }
+        self
+    }
+
+    pub(crate) fn listed(&self) -> impl Iterator<Item = bool> + '_ {
+        listing(self.name.as_bytes())
     }
 
     /// Whether what is here of `files` is the link's own to carry on. They are
@@ -382,7 +397,7 @@ pub(super) async fn disown(
             tag.hash == root && tag.name.as_ref().starts_with(prefix.as_bytes())
         }) {
             (has_own, left) = (true, true);
-        } else if covers(blobs, tag.hash, &files).await? {
+        } else if covers(blobs, tag.hash, tag.name.as_ref(), &files).await {
             tags.delete(tag.name).await.map_err(CoreError::storage)?;
         } else {
             left = true;
@@ -391,27 +406,25 @@ pub(super) async fn disown(
     Ok((has_own, left))
 }
 
-/// Whether a partial download of `root` waits for one of `files`. It never
-/// waits for those that come whole with its listing.
-async fn covers(blobs: &Blobs, root: Hash, files: &HashSet<Hash>) -> Result<bool> {
+fn listing(name: &[u8]) -> impl Iterator<Item = bool> + '_ {
+    let flags = name.splitn(2, |&b| b == b':').nth(1).unwrap_or_default();
+    flags
+        .iter()
+        .map(|&b| b == b'1')
+        .chain(std::iter::repeat(false))
+}
+
+/// A partial waits only for files that didn't come whole with its listing.
+async fn covers(blobs: &Blobs, root: Hash, name: &[u8], files: &HashSet<Hash>) -> bool {
     let seq = blobs.get_bytes(root).await.ok();
     // An unreadable listing can't establish ownership.
     let Some(Ok(seq)) = seq.map(iroh_blobs::hashseq::HashSeq::try_from) else {
-        return Ok(true);
+        return true;
     };
-    if !seq.iter().skip(1).any(|hash| files.contains(&hash)) {
-        return Ok(false);
-    }
-    let mut kept = 0;
-    for hash in seq.iter().skip(1) {
-        let has = blobs.observe(hash).await.map_err(CoreError::storage)?;
-        if has.is_complete() && fits_listing(has.size(), kept) {
-            kept += has.size();
-        } else if files.contains(&hash) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    seq.iter()
+        .skip(1)
+        .zip(listing(name))
+        .any(|(hash, listed)| !listed && files.contains(&hash))
 }
 
 /// Drops partial downloads nobody resumed within a week, and the oldest past
@@ -444,6 +457,7 @@ pub(super) async fn sweep_partials(blobs: &Blobs) -> bool {
 
 /// When the download a partial's tag names began.
 fn started(name: &str) -> Option<u64> {
+    let name = name.split_once(':').map_or(name, |(name, _)| name);
     let (a, b) = name.strip_prefix(PARTIAL_TAG)?.split_once('-')?;
     match (a.parse::<Hash>(), b.parse()) {
         (Ok(_), Ok(ms)) => Some(ms),
@@ -616,7 +630,7 @@ mod tests {
         let root = Hash::new(b"partial");
         let content = HashAndFormat::hash_seq(root);
         let old = format!("{PARTIAL_TAG}1-{root}");
-        let fresh = Partial::new(&store, root, root, true);
+        let fresh = Partial::new(&store, root, root, true).with_listing(&[true, false]);
         tags.set(&old, content).await.unwrap();
         tags.set(&fresh.name, content).await.unwrap();
         tags.set("waft-recv-garbage", content).await.unwrap();

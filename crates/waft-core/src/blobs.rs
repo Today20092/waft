@@ -265,13 +265,30 @@ impl Blobs {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn take_in(
         &self,
-        chunks: tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>,
+        mut chunks: tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>,
     ) -> Result<iroh_blobs::api::TempTag> {
         let blobs = self.clone();
         let adding = tokio::spawn(async move {
-            let tag = crate::transfer::add_chunks(blobs.inbox(), chunks).await?;
-            // Only now: a file's hash is known once all of it is stored.
-            drop(blobs.disown(&[tag.hash()]).await?);
+            let (send, rx) = tokio::sync::mpsc::channel(1);
+            let feed = async {
+                let mut digest = blake3::Hasher::new();
+                while let Some(chunk) = chunks.recv().await {
+                    let bytes = chunk.map_err(CoreError::storage)?;
+                    digest.update(&bytes);
+                    send.send(Ok(bytes)).await.map_err(CoreError::storage)?;
+                }
+                // The store publishes on EOF. Retire old claims first and hold
+                // a lease through publication so no retry can make a new one.
+                let hash = Hash::from(digest.finalize());
+                let _planning = blobs.disown(&[hash]).await?;
+                let mut writer = blobs.receive_lease();
+                let tag = blobs.inbox().tags().temp_tag(hash);
+                writer.add(tag.await.map_err(CoreError::storage)?);
+                drop(send);
+                Ok(writer)
+            };
+            let (_writer, tag) =
+                tokio::try_join!(feed, crate::transfer::add_chunks(blobs.inbox(), rx))?;
             Ok(tag)
         });
         adding.await.map_err(CoreError::storage)?

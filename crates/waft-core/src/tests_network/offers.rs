@@ -558,7 +558,7 @@ async fn read_listing(
     to: &Device,
     from: &mut Device,
     items: Vec<SendItem>,
-) -> (Vec<(String, u64)>, iroh_blobs::api::TempTag) {
+) -> (Vec<(String, u64)>, crate::transfer::Listing) {
     let sent = from.core.send_one(items, Recipient::Link).await.unwrap();
     let url = from
         .wait(|e| match e {

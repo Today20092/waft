@@ -2162,7 +2162,11 @@ impl Inner {
         let root = fetch.root;
         // A cut-off receive is kept for its own link, as a contact's is for its delivery.
         let record = Hash::new(format!("link/{}/{root}", fetch.conn.remote_id()));
-        let partial = &self.node.blobs.partial(record, root);
+        let partial = &self
+            .node
+            .blobs
+            .partial(record, root)
+            .with_listing(&fetch.listing.whole);
         let (id, from) = (fetch.id, fetch.from.clone());
         let flag = cancel.clone();
         self.transfers
@@ -2892,11 +2896,19 @@ fn device_id(recipient: &Recipient) -> Option<&str> {
     }
 }
 
+/// Keeps the listing alive and records which files it brought whole.
+#[derive(Debug)]
+pub(crate) struct Listing {
+    _tag: iroh_blobs::api::TempTag,
+    whole: Vec<bool>,
+}
+
 /// Where a link receive fetches from.
 struct Fetch<'a> {
     id: &'a TransferId,
     from: Recipient,
     root: Hash,
+    listing: Listing,
     total: u64,
     /// The link's open blob connection.
     conn: Connection,
