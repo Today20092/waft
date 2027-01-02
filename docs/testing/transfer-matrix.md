@@ -10,8 +10,9 @@ Legend: **pass** ran and worked · **n/a** the combination can't exist · **not 
 
 Two or three in-process Cores over loopback, mostly through the `Core` interface. The relay never
 answers in tests, so every test runs on direct addresses and mDNS, like an offline LAN. The
-exception is `a_send_goes_over_our_own_relay_while_n0s_cannot_be_reached`: a real relay on this
-machine and no direct path.
+exceptions are in `relays.rs`, with the relay that `waft-holder` runs on this machine:
+`a_send_goes_over_our_own_relay_while_n0s_cannot_be_reached` has no direct path, and
+`a_holders_relay_serves_my_devices_and_cuts_off_one_that_leaves` checks who gets in.
 
 | Case                                                | Test                                                                  | Result                                                       |
 | --------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------ |

@@ -514,8 +514,14 @@ impl Contacts {
     /// The device keys of everyone who isn't blocked.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn peers(&self) -> Vec<EndpointId> {
+        self.peers_that(|_| true)
+    }
+
+    /// The device keys of everyone `keep` names who isn't blocked.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn peers_that(&self, keep: impl Fn(&Contact) -> bool) -> Vec<EndpointId> {
         (lock(&self.list).iter())
-            .filter(|c| !c.blocked)
+            .filter(|c| !c.blocked && keep(c))
             .filter_map(|c| net::parse_id(&c.id.0).ok())
             .collect()
     }
