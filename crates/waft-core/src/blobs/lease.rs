@@ -6,7 +6,7 @@
 //! files moved out of the store, are then deleted at once; the rest wait for
 //! GC. Partial downloads are kept by a named tag instead ([`Partial`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use iroh_blobs::api::{Store as Blobs, TempTag};
@@ -17,6 +17,18 @@ use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::platform::lock;
 use crate::transfer::kept::KEEP_MOST;
+
+/// A file this small arrives whole as its last chunk, which a listing reads.
+pub(crate) const SMALL_FILE: u64 = 1024;
+/// How much of an offer's small files its listing keeps before anyone said
+/// yes (64 KiB in tests, so a test needn't send 16,384 files).
+pub(crate) const KEEP_BEFORE_CONSENT: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
+
+/// Whether a file comes whole with its listing, which `kept` bytes of earlier
+/// ones already did.
+pub(crate) fn fits_listing(size: u64, kept: u64) -> bool {
+    size <= SMALL_FILE && kept + size <= KEEP_BEFORE_CONSENT
+}
 
 /// Every live lease, per hash.
 #[derive(Clone, Default)]
@@ -158,6 +170,10 @@ impl Drop for Retiring {
 }
 
 impl Lease {
+    pub(crate) fn children(&self) -> &[Hash] {
+        &self.children
+    }
+
     /// Adds the entry `tag` protects; returns its hash.
     pub(crate) fn add(&mut self, tag: TempTag) -> Hash {
         self.join(tag, |_| ())
@@ -263,30 +279,81 @@ fn moved(before: Option<Look>, after: Option<Look>, size: Option<u64>) -> bool {
     after != before && after.zip(size).is_some_and(|((len, _), size)| len == size)
 }
 
-/// Partial downloads are tagged `waft-recv-<root>-<started ms>` and kept a
-/// week. Older versions wrote `waft-recv-<started ms>-<root>`.
-const PARTIAL_TAG: &str = "waft-recv-";
+/// Partial downloads are tagged `waft-recv-<link>-<started ms>[:<listed>]` and
+/// kept a week. Older versions wrote the root in place of the link, in either order.
+pub(super) const PARTIAL_TAG: &str = "waft-recv-";
 const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// A download's data, kept through restarts so a retry resumes.
 pub(crate) struct Partial {
     name: String,
+    /// The link it comes from: only the same one carries it on.
+    link: Hash,
     root: Hash,
     blobs: Blobs,
+    /// Whether it may be kept at all.
+    keeps: bool,
 }
 
 impl Partial {
-    pub(super) fn new(blobs: &Blobs, root: Hash) -> Self {
+    pub(super) fn new(blobs: &Blobs, link: Hash, root: Hash, keeps: bool) -> Self {
         let started = now_ms();
         Self {
-            // Padded so a root's older downloads sort before this one.
-            name: format!("{PARTIAL_TAG}{root}-{started:020}"),
+            // Padded so a link's older downloads sort before this one.
+            name: format!("{PARTIAL_TAG}{link}-{started:020}"),
+            link,
             root,
             blobs: blobs.clone(),
+            keeps,
         }
     }
 
-    /// Keeps what arrives from now on, replacing older downloads of the root.
+    /// Remember which files arrived with the listing, even after another
+    /// save removes one from the inbox. One flag per file, bounded by MAX_LISTING.
+    pub(crate) fn with_listing(mut self, listed: &[bool]) -> Self {
+        if listed.contains(&true) {
+            self.name.push(':');
+            self.name
+                .extend(listed.iter().map(|&whole| if whole { '1' } else { '0' }));
+        }
+        self
+    }
+
+    pub(crate) fn listed(&self) -> impl Iterator<Item = bool> + '_ {
+        listing(self.name.as_bytes())
+    }
+
+    /// Whether what is here of `files` is the link's own to carry on. They are
+    /// the lease's files but for those that came whole with the listing.
+    /// A tag covers even files the link hasn't reached yet. Retire overlapping
+    /// tags before writing, or those links could later resume with our bytes.
+    pub(crate) async fn prepare(
+        &self,
+        kept: &mut bool,
+        lease: &Lease,
+        files: &[Hash],
+        (has_data, keep): (bool, bool),
+    ) -> Result<bool> {
+        let mut mine = HashMap::<Hash, usize>::new();
+        for hash in &lease.children {
+            *mine.entry(*hash).or_default() += 1;
+        }
+        let shared = {
+            let held = lock(&lease.leases.0);
+            files.iter().any(|hash| held[hash].leases > mine[hash])
+        };
+        let own = format!("{PARTIAL_TAG}{}-", self.link);
+        let own = (!shared).then_some((own.as_str(), self.root));
+        let (own, left) = disown(&self.blobs, &lease.children, own).await?;
+        *kept = left;
+        if self.keeps && keep && !shared && (own || !has_data) {
+            *kept = true;
+            self.keep().await?;
+        }
+        Ok(own)
+    }
+
+    /// Keeps what arrives from now on, replacing older downloads of the link.
     pub(crate) async fn keep(&self) -> Result<()> {
         let (blobs, root) = (&self.blobs, self.root);
         // Tag first: dropping the older tags first would leave the root
@@ -296,9 +363,8 @@ impl Partial {
             .set(&self.name, HashAndFormat::hash_seq(root))
             .await
             .map_err(CoreError::storage)?;
-        // A range delete, not a listing: listing forces the store to commit
-        // to disk at once, on every receive.
-        let older = format!("{PARTIAL_TAG}{root}-");
+        // A range delete avoids another listing and its forced commit.
+        let older = format!("{PARTIAL_TAG}{}-", self.link);
         let _ = blobs
             .tags()
             .delete_range(older.as_str()..self.name.as_str())
@@ -310,6 +376,55 @@ impl Partial {
     pub(crate) async fn release(&self) {
         let _ = self.blobs.tags().delete(&self.name).await;
     }
+}
+
+/// Lets go of the partial downloads that cover one of `files`, but for the
+/// link's `own`: its tags' prefix and root. Whether there is an own one, and
+/// whether any is left.
+pub(super) async fn disown(
+    blobs: &Blobs,
+    files: &[Hash],
+    own: Option<(&str, Hash)>,
+) -> Result<(bool, bool)> {
+    let files: HashSet<Hash> = files.iter().copied().collect();
+    let tags = blobs.tags();
+    let list = tags.list_prefix(PARTIAL_TAG).await;
+    let list: Vec<_> = list.map_err(CoreError::storage)?.collect().await;
+    let (mut has_own, mut left) = (false, false);
+    for tag in list {
+        let tag = tag.map_err(CoreError::storage)?;
+        if own.is_some_and(|(prefix, root)| {
+            tag.hash == root && tag.name.as_ref().starts_with(prefix.as_bytes())
+        }) {
+            (has_own, left) = (true, true);
+        } else if covers(blobs, tag.hash, tag.name.as_ref(), &files).await {
+            tags.delete(tag.name).await.map_err(CoreError::storage)?;
+        } else {
+            left = true;
+        }
+    }
+    Ok((has_own, left))
+}
+
+fn listing(name: &[u8]) -> impl Iterator<Item = bool> + '_ {
+    let flags = name.splitn(2, |&b| b == b':').nth(1).unwrap_or_default();
+    flags
+        .iter()
+        .map(|&b| b == b'1')
+        .chain(std::iter::repeat(false))
+}
+
+/// A partial waits only for files that didn't come whole with its listing.
+async fn covers(blobs: &Blobs, root: Hash, name: &[u8], files: &HashSet<Hash>) -> bool {
+    let seq = blobs.get_bytes(root).await.ok();
+    // An unreadable listing can't establish ownership.
+    let Some(Ok(seq)) = seq.map(iroh_blobs::hashseq::HashSeq::try_from) else {
+        return true;
+    };
+    seq.iter()
+        .skip(1)
+        .zip(listing(name))
+        .any(|(hash, listed)| !listed && files.contains(&hash))
 }
 
 /// Drops partial downloads nobody resumed within a week, and the oldest past
@@ -342,6 +457,7 @@ pub(super) async fn sweep_partials(blobs: &Blobs) -> bool {
 
 /// When the download a partial's tag names began.
 fn started(name: &str) -> Option<u64> {
+    let name = name.split_once(':').map_or(name, |(name, _)| name);
     let (a, b) = name.strip_prefix(PARTIAL_TAG)?.split_once('-')?;
     match (a.parse::<Hash>(), b.parse()) {
         (Ok(_), Ok(ms)) => Some(ms),
@@ -514,7 +630,7 @@ mod tests {
         let root = Hash::new(b"partial");
         let content = HashAndFormat::hash_seq(root);
         let old = format!("{PARTIAL_TAG}1-{root}");
-        let fresh = Partial::new(&store, root);
+        let fresh = Partial::new(&store, root, root, true).with_listing(&[true, false]);
         tags.set(&old, content).await.unwrap();
         tags.set(&fresh.name, content).await.unwrap();
         tags.set("waft-recv-garbage", content).await.unwrap();
@@ -533,7 +649,7 @@ mod tests {
         let earlier = format!("{PARTIAL_TAG}{root}-{:020}", 5);
         tags.set(&earlier, content).await.unwrap();
         tags.set(
-            &Partial::new(&store, other).name,
+            &Partial::new(&store, other, other, true).name,
             HashAndFormat::hash_seq(other),
         )
         .await

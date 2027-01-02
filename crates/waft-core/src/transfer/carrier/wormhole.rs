@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use iroh_blobs::Hash;
-use iroh_blobs::api::{Store, TempTag};
+use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
 use n0_future::boxed::BoxFuture;
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
@@ -26,7 +26,6 @@ use crate::blobs::{Blobs, Lease};
 use crate::error::{CoreError, Result};
 use crate::platform::lock;
 use crate::text::{safe_name, safe_relative_path};
-use crate::transfer::content::add_chunks;
 use crate::transfer::{
     Consent, Content, ItemSummary, OfferAnswer, ReceiveSink, Recipient, Room, Route, TransferId,
     UNWRITTEN,
@@ -293,7 +292,7 @@ fn core_error(error: Error) -> CoreError {
 /// Where a receive's files go: the store, which the save then moves them out of.
 #[derive(Clone)]
 struct ToStore {
-    store: Store,
+    blobs: Blobs,
     arriving: Arc<Mutex<Arriving>>,
 }
 
@@ -313,7 +312,7 @@ struct Arriving {
 impl ToStore {
     fn new(blobs: &Blobs, room: Room, total: u64) -> Self {
         Self {
-            store: blobs.inbox().clone(),
+            blobs: blobs.clone(),
             arriving: Arc::new(Mutex::new(Arriving {
                 room,
                 left: total,
@@ -363,8 +362,8 @@ impl Destination for ToStore {
         let (id, to) = (item.id.clone(), self.clone());
         Box::pin(async move {
             let (chunks, rx) = mpsc::channel(8);
-            let store = to.store.clone();
-            let adding = tokio::spawn(async move { add_chunks(&store, rx).await });
+            let blobs = to.blobs.clone();
+            let adding = tokio::spawn(async move { blobs.take_in(rx).await });
             Ok(Box::new(Writer {
                 to,
                 id,
@@ -466,10 +465,13 @@ mod tests {
         let room = inner.check_room(&ReceiveSink::DownloadDir, 1, 1, false);
         let to = ToStore::new(blobs, room.unwrap(), 1);
         let bytes = vec![7; 100_000];
+        blobs.keep_partial_of(&bytes).await;
         let mut item = Item::default();
         let mut writer = to.open(&item, 0).await.unwrap();
         writer.write(bytes.clone().into()).await.unwrap();
         assert!(writer.commit(Intent::default()).await.arrived());
+        let kept = blobs.partials().await;
+        assert!(kept.is_empty(), "the link starts over");
 
         // While the folder's next file arrives, another receive saves the same bytes.
         let mut other = blobs.receive_lease();

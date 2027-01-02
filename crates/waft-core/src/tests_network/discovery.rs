@@ -117,9 +117,14 @@ async fn off_stops_showing_this_device() {
     let services = [watch(Some(crate::net::mdns::SERVICE)), watch(None)];
     let mut heard = Vec::new();
     for service in &services {
-        let mut found = service.watch().await;
+        // A watch drops what comes while 20 events wait, so read it all along.
+        let mut events = service.watch().await;
+        let (tell, mut found) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(
+            async move { while events.next().await.is_some_and(|e| tell.send(e).is_ok()) {} },
+        );
         let seen = async {
-            while !matches!(found.next().await.unwrap(), Sighting::Seen { link, .. } if link.peer == id)
+            while !matches!(found.recv().await.unwrap(), Sighting::Seen { link, .. } if link.peer == id)
             {
             }
         };
@@ -132,9 +137,11 @@ async fn off_stops_showing_this_device() {
     a.core.set_discoverability(Discoverability::Off).unwrap();
     for mut found in heard {
         let gone = async {
-            while !matches!(found.next().await.unwrap(), Sighting::Gone(peer) if peer == id) {}
+            while !matches!(found.recv().await.unwrap(), Sighting::Gone(peer) if peer == id) {}
         };
-        tokio::time::timeout(Duration::from_secs(60), gone)
+        // No goodbye is sent. The more devices there are, such as those of other
+        // tests, the longer it takes: about 1.2 s for each, of 256 at most.
+        tokio::time::timeout(Duration::from_secs(330), gone)
             .await
             .expect("off takes it away");
     }

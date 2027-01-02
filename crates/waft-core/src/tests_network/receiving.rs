@@ -568,17 +568,12 @@ async fn a_cut_off_download_resumes_when_sent_again() {
 
     let kept = a.core.inner.node.blobs.partials().await;
     assert_eq!(kept.len(), 1, "the partial download is kept");
-    let have = a
-        .core
-        .inner
-        .node
-        .blobs
-        .inbox()
-        .remote()
-        .local(kept[0])
+    let inbox = a.core.inner.node.blobs.inbox();
+    let files = iroh_blobs::format::collection::Collection::load(kept[0].hash, inbox)
         .await
-        .unwrap()
-        .local_bytes();
+        .unwrap();
+    let hash = files.iter().next().unwrap().1;
+    let have = inbox.observe(hash).await.unwrap().total_bytes();
     assert!(have > 0, "some bytes arrived before the cut");
 
     let got = a
@@ -598,6 +593,55 @@ async fn a_cut_off_download_resumes_when_sent_again() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// Each link carries on only its own cut-off download: another one with the
+/// same file fetches all of it, and the first then starts over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_download_is_carried_on_by_its_own_link() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let mut c = Device::start("Charlie").await;
+    let data: Vec<u8> = (0..32 * MIB).map(|i| (i % 251) as u8).collect();
+    let (_, first) = b.share(b.file("same.bin", &data)).await;
+    let (_, second) = c.share(c.file("same.bin", &data)).await;
+    let open = async |a: &Device, url: &String| {
+        let offer = Offer {
+            ticket: url.clone(),
+        };
+        let got = a.core.receive(offer, ReceiveSink::DownloadDir).await;
+        got.unwrap()
+    };
+    a.core.inner.cut_download.store(true, SeqCst);
+    let got = open(&a, &first).await;
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    let blobs = &a.core.inner.node.blobs;
+    assert_eq!(
+        blobs.partials().await.len(),
+        1,
+        "the partial download is kept"
+    );
+    let have = blobs
+        .inbox()
+        .observe(iroh_blobs::Hash::new(&data))
+        .await
+        .unwrap()
+        .total_bytes();
+    assert!(have > 0, "some bytes arrived before the cut");
+
+    // The other one asks for everything, so nothing stays to carry on.
+    a.core.inner.cut_download.store(true, SeqCst);
+    let got = open(&a, &second).await;
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert!(a.core.inner.node.blobs.partials().await.is_empty());
+    let got = open(&a, &second).await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("same.bin"), data);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
 }
 
 /// Changes one byte in the middle of the file at `path`, keeping its ends.

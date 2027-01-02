@@ -62,6 +62,8 @@ use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
 pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) use content::add_chunks;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use content::blob_bytes;
 pub use delivery::DeliveryCheck;
 use delivery::SentDelivery;
@@ -2130,11 +2132,9 @@ impl Inner {
         let of_each = &mut items;
         let landed = &target::Landed::default();
         let work = async {
-            let store = self.node.blobs.inbox();
-            let (collection, mut lease) = collecting.await?;
+            let (collection, lease) = collecting.await?;
             report.report(Step::Progress { done: total, total });
-            let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
-            let files = self.collection_files(root).await?;
+            let files = checked_files(&collection)?;
             *of_each = item_of_each(files.iter().map(|(name, _)| name.as_str()));
             let target = self.target(sink, files.len()).await?;
             let cancel = cancel.clone();
@@ -2160,9 +2160,13 @@ impl Inner {
     async fn receive_blobs(&self, fetch: Fetch<'_>, cancel: &watch::Receiver<bool>) -> End {
         let store = self.node.blobs.inbox();
         let root = fetch.root;
-        let partial = &self.node.blobs.partial(root);
         // A cut-off receive is kept for its own link, as a contact's is for its delivery.
         let record = Hash::new(format!("link/{}/{root}", fetch.conn.remote_id()));
+        let partial = &self
+            .node
+            .blobs
+            .partial(record, root)
+            .with_listing(&fetch.listing.whole);
         let (id, from) = (fetch.id, fetch.from.clone());
         let flag = cancel.clone();
         self.transfers
@@ -2242,13 +2246,8 @@ impl Inner {
                             at.or(landed)
                         }
                         None => {
-                            // A small receive isn't worth resuming: the listing's temp
-                            // tag keeps it, and no tag write commits the store.
-                            if fetch.total >= RESUME_FROM {
-                                partial.keep().await?;
-                            }
                             // Held through the save, which may write the files anew.
-                            let _room = self.fetch_blobs(&fetch, &report).await?;
+                            let _room = self.fetch_blobs(&fetch, &lease, partial, &report).await?;
                             let saved = self
                                 .save(
                                     id,
@@ -2322,12 +2321,7 @@ impl Inner {
         let collection = Collection::load(root, self.node.blobs.inbox())
             .await
             .map_err(CoreError::storage)?;
-        let mut files = Vec::new();
-        for (name, hash) in collection.iter() {
-            safe_relative_path(name)?;
-            files.push((name.clone(), *hash));
-        }
-        Ok(files)
+        checked_files(&collection)
     }
 
     /// The destination `sink` names for a receive of `files` files: what the
@@ -2511,6 +2505,16 @@ pub struct SaveFolderMissing {
     pub contact: ContactId,
     /// The contact's name, to say whose folder it was.
     pub name: String,
+}
+
+/// The names and hashes in a collection, each name checked.
+fn checked_files(collection: &Collection) -> Result<Vec<(String, Hash)>> {
+    let mut files = Vec::new();
+    for (name, hash) in collection.iter() {
+        safe_relative_path(name)?;
+        files.push((name.clone(), *hash));
+    }
+    Ok(files)
 }
 
 /// Where offers go when accepted without choosing: the Download folder, or
@@ -2892,11 +2896,19 @@ fn device_id(recipient: &Recipient) -> Option<&str> {
     }
 }
 
+/// Keeps the listing alive and records which files it brought whole.
+#[derive(Debug)]
+pub(crate) struct Listing {
+    _tag: iroh_blobs::api::TempTag,
+    whole: Vec<bool>,
+}
+
 /// Where a link receive fetches from.
 struct Fetch<'a> {
     id: &'a TransferId,
     from: Recipient,
     root: Hash,
+    listing: Listing,
     total: u64,
     /// The link's open blob connection.
     conn: Connection,
