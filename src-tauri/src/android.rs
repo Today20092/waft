@@ -746,8 +746,11 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNetworkChanged(
     _this: JObject,
     network: jni::sys::jlong,
 ) {
+    // Record reports in callback order, including those before the core is ready.
+    static LAST_NETWORK: AtomicI64 = AtomicI64::new(0);
+    let switched = crate::platform::network_switched(&LAST_NETWORK, network);
     if let Some(core) = CORE.get().cloned() {
-        tauri::async_runtime::spawn(async move { core.network_reported(network).await });
+        tauri::async_runtime::spawn(async move { core.network_reported(switched).await });
     }
 }
 

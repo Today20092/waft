@@ -175,10 +175,6 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
   /** Implemented in Rust; a command's JSON answer, or why it failed. */
   private external fun nativeReply(id: Long, ok: Boolean, data: String)
 
-  init {
-    nativeAttach()
-  }
-
   /** Runs a command for Rust, with or without an open Activity. Any thread. */
   @Keep // Only Rust calls it: R8 would drop it.
   fun run(id: Long, command: String, args: String) {
@@ -271,6 +267,11 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
    * [activity].
    */
   private val app = first.applicationContext
+
+  init {
+    nativeAttach()
+    reportNetwork() // Record the route before the core starts dialing.
+  }
 
   private val handler = Handler(Looper.getMainLooper())
 

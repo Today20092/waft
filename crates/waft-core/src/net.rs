@@ -55,8 +55,6 @@ pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
     /// Dials every PeerDrop connection, also to a device of which not every address works.
     dialer: peerdrop::Dialer,
-    /// The network that Android last reported.
-    network: Mutex<Option<i64>>,
     pub(crate) blobs: crate::blobs::Blobs,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) mdns: Arc<mdns::Mdns>,
@@ -99,7 +97,6 @@ impl Node {
             #[cfg(not(target_family = "wasm"))]
             peerdrop_mdns: mdns::Mdns::new(None),
             dialer: peerdrop::Dialer::new(endpoint.clone()),
-            network: Mutex::default(),
             endpoint,
             blobs,
             router: Mutex::new(None),
@@ -134,18 +131,9 @@ impl Node {
         self.endpoint.network_change().await;
     }
 
-    /// Ends the connections that the dialer made to one address alone, if Android
-    /// uses another `network` than at its last report. They have sockets of their
-    /// own, which hear nothing of it there, so a send would wait until they time
-    /// out (#966). Whoever used one connects again.
-    ///
-    /// Android also reports the same network for a new address or DNS server, or
-    /// when this phone's hotspot starts: that ends nothing. Nor does 0, no
-    /// network: there is nothing better to connect to yet.
-    pub(crate) fn end_fixed(&self, network: i64) {
-        if network == 0 || lock(&self.network).replace(network) == Some(network) {
-            return;
-        }
+    /// Connections made to one address alone have their own sockets, which
+    /// miss Android network changes. End them so callers reconnect now (#966).
+    pub(crate) fn end_fixed(&self) {
         let dialer = self.dialer.clone();
         // Closing waits for the other device, which may be gone.
         n0_future::task::spawn(async move { dialer.close().await });

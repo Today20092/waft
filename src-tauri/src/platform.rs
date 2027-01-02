@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
-#[cfg(target_os = "android")]
-use std::sync::atomic::Ordering;
+#[cfg(any(target_os = "android", test))]
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 
 use tauri::AppHandle;
@@ -37,6 +37,26 @@ pub struct AppPlatform {
 
 /// Where a Contact's push ID is woken (ADR 0016).
 const WAKE_URL: &str = "https://api.usewaft.app/push/wake";
+
+/// Android reports 0 while offline. Keep the last known network across that gap.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn network_switched(last: &AtomicI64, network: i64) -> bool {
+    if network == 0 {
+        return false;
+    }
+    let previous = last.swap(network, Ordering::Relaxed);
+    previous != 0 && previous != network
+}
+
+#[test]
+fn only_a_switch_between_known_networks_ends_connections() {
+    let last = AtomicI64::new(0);
+    for report in [0, 1, 1, 0, 1, 0] {
+        assert!(!network_switched(&last, report));
+    }
+    assert!(network_switched(&last, 2));
+    assert!(!network_switched(&last, 2));
+}
 
 impl AppPlatform {
     /// `separate_secrets` keeps secrets in `data_dir` instead of the keychain,

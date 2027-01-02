@@ -818,7 +818,6 @@ async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on(
     let peer = net::parse_id(&b.id().0).unwrap();
     let ways = [silent, works].map(iroh::TransportAddr::Ip);
     book.set_endpoint_info(iroh::EndpointAddr::from_parts(peer, ways));
-    a.core.network_reported(1).await;
     meet(&a, &b);
     a.core.inner.contacts.wake();
     a.until(|core| core.inner.contacts.presence(peer).is_some())
@@ -830,12 +829,12 @@ async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on(
     a.core.send(vec![item.clone()], vec![to]).await.unwrap();
     let got = b.incoming().await;
     b.progress(&got).await;
-    for again in [1, 1, 0, 1] {
-        a.core.network_reported(again).await;
-        pause(Duration::from_millis(100)).await;
+    for _ in 0..4 {
+        a.core.network_reported(false).await;
+        quiet_for(Duration::from_millis(100)).await;
         assert!(before.close_reason().is_none(), "the same network");
     }
-    a.core.network_reported(2).await;
+    a.core.network_reported(true).await;
     (tokio::time::timeout(Duration::from_secs(5), before.closed()).await)
         .expect("the connection ends at once");
     let got = b.incoming().await;

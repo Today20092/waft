@@ -419,10 +419,12 @@ impl Core {
         }
     }
 
-    /// [`Self::network_changed`] from Android's connectivity callback. `network`
-    /// is the one that new sockets use there now, 0 without one.
-    pub async fn network_reported(&self, network: i64) {
-        self.inner.node.end_fixed(network);
+    /// [`Self::network_changed`] from Android's connectivity callback. Only a
+    /// switch to another network ends connections made to a single address.
+    pub async fn network_reported(&self, switched: bool) {
+        if switched {
+            self.inner.node.end_fixed();
+        }
         self.network_changed().await;
     }
 
