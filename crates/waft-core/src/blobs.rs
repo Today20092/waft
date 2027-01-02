@@ -223,9 +223,20 @@ impl Blobs {
         Ok(sound)
     }
 
-    /// A download of `root` into the inbox, to keep through restarts.
-    pub(crate) fn partial(&self, root: Hash) -> Partial {
-        Partial::new(&self.0.inbox, root)
+    /// A download of `root` from `link` into the inbox, to keep through restarts.
+    pub(crate) fn partial(&self, link: Hash, root: Hash) -> Partial {
+        Partial::new(&self.0.inbox, link, root)
+    }
+
+    /// Whether another receive holds any of `files` too, which one lease on
+    /// them counts for.
+    pub(crate) fn receives_share(&self, files: &[Hash]) -> bool {
+        self.0.inbox_leases.shared(files)
+    }
+
+    /// Lets every partial download go: its next receive starts over.
+    pub(crate) async fn drop_partials(&self) {
+        lease::drop_partials(&self.0.inbox).await;
     }
 
     /// The partial downloads kept, by content.
@@ -462,7 +473,7 @@ mod tests {
             let (listing, listed) = one_file(inbox, 1).await;
             // A partial download, kept by name.
             let (cut, part) = one_file(inbox, 2).await;
-            let partial = blobs.partial(cut.hash());
+            let partial = blobs.partial(Hash::new(b"link"), cut.hash());
             partial.keep().await.unwrap();
             drop(cut);
             // A send and a receive, by their leases.
@@ -523,7 +534,7 @@ mod tests {
             let stale = format!("waft-recv-{}-{:020}", a.hash(), 1);
             let content = HashAndFormat::hash_seq(a.hash());
             inbox.tags().set(&stale, content).await.unwrap();
-            let fresh = blobs.partial(b.hash());
+            let fresh = blobs.partial(Hash::new(b"link"), b.hash());
             fresh.keep().await.unwrap();
             assert!(sweep_partials(inbox).await);
             let roots: Vec<_> = blobs.partials().await.iter().map(|c| c.hash).collect();

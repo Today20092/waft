@@ -600,6 +600,51 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     b.core.shutdown().await;
 }
 
+/// Each link carries on only its own cut-off download: another one with the
+/// same file fetches all of it, and the first then starts over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_download_is_carried_on_by_its_own_link() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let mut c = Device::start("Charlie").await;
+    let data: Vec<u8> = (0..32 * MIB).map(|i| (i % 251) as u8).collect();
+    let (_, first) = b.share(b.file("same.bin", &data)).await;
+    let (_, second) = c.share(c.file("same.bin", &data)).await;
+    let open = async |a: &Device, url: &String| {
+        let offer = Offer {
+            ticket: url.clone(),
+        };
+        let got = a.core.receive(offer, ReceiveSink::DownloadDir).await;
+        got.unwrap()
+    };
+    a.core.inner.cut_download.store(true, SeqCst);
+    let got = open(&a, &first).await;
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    let blobs = &a.core.inner.node.blobs;
+    let [kept] = blobs.partials().await[..] else {
+        panic!("the partial download is kept")
+    };
+    let (own, have) = a.core.inner.wanted(kept.hash, true).await.unwrap();
+    assert!(have > 0, "some bytes arrived before the cut");
+    let (all, listed) = a.core.inner.wanted(kept.hash, false).await.unwrap();
+    assert_eq!(listed, 0);
+    assert_ne!(own, all);
+
+    // The other one asks for everything, so nothing stays to carry on.
+    a.core.inner.cut_download.store(true, SeqCst);
+    let got = open(&a, &second).await;
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert!(a.core.inner.node.blobs.partials().await.is_empty());
+    let got = open(&a, &second).await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("same.bin"), data);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
 /// Changes one byte in the middle of the file at `path`, keeping its ends.
 /// Returns how long it is.
 fn damage(path: &std::path::Path) -> u64 {

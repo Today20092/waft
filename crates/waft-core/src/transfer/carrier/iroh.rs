@@ -34,7 +34,7 @@ use crate::transfer::{
     MAX_META, OfferAnswer, PROGRESS_EVERY, ReceiveSink, Recipient, Room, TransferId, UNWRITTEN,
     folder_names, top_level,
 };
-use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 
 /// How long a send to a person waits for its other offers to be withdrawn.
 const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
@@ -393,7 +393,7 @@ impl Inner {
         // One request on the root (a link only opens requests for its root):
         // the hash sequence and the names whole, then each file's last chunk,
         // which proves its size and, for a small file, is the whole file.
-        let request = iroh_blobs::protocol::GetRequest::new(
+        let request = GetRequest::new(
             root,
             iroh_blobs::protocol::ChunkRangesSeq::from_ranges_infinite([
                 ChunkRanges::all(),
@@ -502,22 +502,23 @@ impl Inner {
         Ok((files, listing))
     }
 
-    /// Fetches a collection into the store, resuming whatever is already
-    /// local, once the disks have room for the rest. A file carried on is read
-    /// back whole before it may be saved, and fetched again when it's damaged.
-    /// Returns the room the save still holds.
+    /// Fetches a collection into the store once the disks have room for it:
+    /// what is missing when it carries on its `own`, else all of it. A file
+    /// `carried` on is read back whole before it may be saved, and fetched
+    /// again when it's damaged. Returns the room the save still holds.
     pub(in crate::transfer) async fn fetch_blobs(
         &self,
         fetch: &Fetch<'_>,
+        carried: Vec<Hash>,
+        own: bool,
         report: &Reporter,
     ) -> Result<Room> {
-        let carried = self.carried(fetch.root).await?;
-        let room = self.fetch_once(fetch, report).await?;
+        let room = self.fetch_once(fetch, own, report).await?;
         if carried.is_empty() || self.node.blobs.drop_damaged(carried.clone()).await? {
             return Ok(room);
         }
         drop(room);
-        let room = self.fetch_once(fetch, report).await?;
+        let room = self.fetch_once(fetch, own, report).await?;
         match self.node.blobs.drop_damaged(carried).await? {
             true => Ok(room),
             false => Err(CoreError::storage(UNWRITTEN)),
@@ -526,7 +527,7 @@ impl Inner {
 
     /// The files of `root` an earlier try stored at least the start of. Small
     /// ones come with the listing, so they don't count.
-    async fn carried(&self, root: Hash) -> Result<Vec<Hash>> {
+    pub(in crate::transfer) async fn carried(&self, root: Hash) -> Result<Vec<Hash>> {
         let store = self.node.blobs.inbox();
         let seq = store.get_bytes(root).await.map_err(CoreError::storage)?;
         let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
@@ -541,30 +542,55 @@ impl Inner {
         Ok(carried)
     }
 
-    async fn fetch_once(&self, fetch: &Fetch<'_>, report: &Reporter) -> Result<Room> {
+    /// What to ask for, and the bytes it leaves out: with `own`, all that is
+    /// here; else only the small files that came with the listing.
+    pub(crate) async fn wanted(&self, root: Hash, own: bool) -> Result<(GetRequest, u64)> {
         let store = self.node.blobs.inbox();
-        let content = HashAndFormat::hash_seq(fetch.root);
+        let mut request = GetRequest::builder().root(ChunkRanges::empty());
+        // A link is always asked for a chunk of names, so its sender hears it
+        // was downloaded, also when everything is here.
+        let names = ChunkRanges::last_chunk();
+        if own {
+            let here = (store.remote().local(HashAndFormat::hash_seq(root)).await)
+                .map_err(CoreError::storage)?;
+            let request = match here.is_complete() {
+                true => request.next(names).build(root),
+                false => here.missing(),
+            };
+            return Ok((request, here.local_bytes()));
+        }
+        let seq = store.get_bytes(root).await.map_err(CoreError::storage)?;
+        let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
+        let (mut kept, mut files) = (0, Vec::with_capacity(seq.len()));
+        for hash in seq.iter().skip(1) {
+            let has = store.observe(hash).await.map_err(CoreError::storage)?;
+            let listed = has.is_complete()
+                && has.size() <= SMALL_FILE
+                && kept + has.size() <= KEEP_BEFORE_CONSENT;
+            kept += if listed { has.size() } else { 0 };
+            files.push(match listed {
+                true => ChunkRanges::empty(),
+                false => ChunkRanges::all(),
+            });
+        }
+        request = request.next(
+            match files.iter().all(|ranges| *ranges == ChunkRanges::empty()) {
+                true => names,
+                false => ChunkRanges::empty(),
+            },
+        );
+        let request = files.into_iter().fold(request, |r, ranges| r.next(ranges));
+        Ok((request.build(root), kept))
+    }
+
+    async fn fetch_once(&self, fetch: &Fetch<'_>, own: bool, report: &Reporter) -> Result<Room> {
+        let store = self.node.blobs.inbox();
         let conn = fetch.conn.clone();
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.clone(), report.clone());
-        // Scanned once: `fetch` would scan it again.
-        let here = store
-            .remote()
-            .local(content)
-            .await
-            .map_err(CoreError::storage)?;
-        let local = here.local_bytes();
+        let (request, local) = self.wanted(fetch.root, own).await?;
         let missing = fetch.total.saturating_sub(local);
         let mut room = self.check_room(&fetch.sink, missing, fetch.total, false)?;
-        // Everything is here (small files come with the listing): a link still
-        // asks for one chunk of names, so its sender hears it was downloaded.
-        let request = match here.is_complete() {
-            true => iroh_blobs::protocol::GetRequest::builder()
-                .root(ChunkRanges::empty())
-                .next(ChunkRanges::last_chunk())
-                .build(fetch.root),
-            false => here.missing(),
-        };
         // A resumed download says at once what it already has.
         if local > 0 {
             report.report(Step::Progress {
@@ -651,7 +677,7 @@ impl Inner {
             false => None,
         };
         // Child 0 is the list of names (already here); the files follow it.
-        let mut request = iroh_blobs::protocol::GetRequest::builder()
+        let mut request = GetRequest::builder()
             .root(ChunkRanges::empty())
             .next(ChunkRanges::empty());
         for index in 0..files.len() {

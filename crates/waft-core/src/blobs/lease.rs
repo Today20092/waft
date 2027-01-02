@@ -54,6 +54,17 @@ impl Leases {
         }
     }
 
+    /// Whether a lease other than the one on `files` holds any of them.
+    pub(super) fn shared(&self, files: &[Hash]) -> bool {
+        let mut own: HashMap<Hash, usize> = HashMap::new();
+        for hash in files {
+            *own.entry(*hash).or_default() += 1;
+        }
+        let map = lock(&self.0);
+        own.iter()
+            .any(|(hash, own)| map.get(hash).is_some_and(|held| held.leases > *own))
+    }
+
     /// Entries to delete together once the returned guard drops.
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn retiring(&self, blobs: &Blobs) -> Retiring {
@@ -263,30 +274,42 @@ fn moved(before: Option<Look>, after: Option<Look>, size: Option<u64>) -> bool {
     after != before && after.zip(size).is_some_and(|((len, _), size)| len == size)
 }
 
-/// Partial downloads are tagged `waft-recv-<root>-<started ms>` and kept a
-/// week. Older versions wrote `waft-recv-<started ms>-<root>`.
+/// Partial downloads are tagged `waft-recv-<link>-<started ms>` and kept a
+/// week. Older versions wrote the root in place of the link, in either order.
 const PARTIAL_TAG: &str = "waft-recv-";
 const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// A download's data, kept through restarts so a retry resumes.
 pub(crate) struct Partial {
     name: String,
+    /// The link it comes from: only the same one carries it on.
+    link: Hash,
     root: Hash,
     blobs: Blobs,
 }
 
 impl Partial {
-    pub(super) fn new(blobs: &Blobs, root: Hash) -> Self {
+    pub(super) fn new(blobs: &Blobs, link: Hash, root: Hash) -> Self {
         let started = now_ms();
         Self {
-            // Padded so a root's older downloads sort before this one.
-            name: format!("{PARTIAL_TAG}{root}-{started:020}"),
+            // Padded so a link's older downloads sort before this one.
+            name: format!("{PARTIAL_TAG}{link}-{started:020}"),
+            link,
             root,
             blobs: blobs.clone(),
         }
     }
 
-    /// Keeps what arrives from now on, replacing older downloads of the root.
+    /// Whether an earlier download of the link was kept.
+    pub(crate) async fn kept(&self) -> bool {
+        let link = format!("{PARTIAL_TAG}{}-", self.link);
+        match self.blobs.tags().list_prefix(link.as_str()).await {
+            Ok(mut list) => matches!(list.next().await, Some(Ok(_))),
+            Err(_) => false,
+        }
+    }
+
+    /// Keeps what arrives from now on, replacing older downloads of the link.
     pub(crate) async fn keep(&self) -> Result<()> {
         let (blobs, root) = (&self.blobs, self.root);
         // Tag first: dropping the older tags first would leave the root
@@ -298,7 +321,7 @@ impl Partial {
             .map_err(CoreError::storage)?;
         // A range delete, not a listing: listing forces the store to commit
         // to disk at once, on every receive.
-        let older = format!("{PARTIAL_TAG}{root}-");
+        let older = format!("{PARTIAL_TAG}{}-", self.link);
         let _ = blobs
             .tags()
             .delete_range(older.as_str()..self.name.as_str())
@@ -310,6 +333,11 @@ impl Partial {
     pub(crate) async fn release(&self) {
         let _ = self.blobs.tags().delete(&self.name).await;
     }
+}
+
+/// Lets every partial download go; GC takes what no receive holds.
+pub(super) async fn drop_partials(blobs: &Blobs) {
+    let _ = blobs.tags().delete_prefix(PARTIAL_TAG).await;
 }
 
 /// Drops partial downloads nobody resumed within a week, and the oldest past
@@ -514,7 +542,7 @@ mod tests {
         let root = Hash::new(b"partial");
         let content = HashAndFormat::hash_seq(root);
         let old = format!("{PARTIAL_TAG}1-{root}");
-        let fresh = Partial::new(&store, root);
+        let fresh = Partial::new(&store, root, root);
         tags.set(&old, content).await.unwrap();
         tags.set(&fresh.name, content).await.unwrap();
         tags.set("waft-recv-garbage", content).await.unwrap();
@@ -533,7 +561,7 @@ mod tests {
         let earlier = format!("{PARTIAL_TAG}{root}-{:020}", 5);
         tags.set(&earlier, content).await.unwrap();
         tags.set(
-            &Partial::new(&store, other).name,
+            &Partial::new(&store, other, other).name,
             HashAndFormat::hash_seq(other),
         )
         .await
