@@ -63,6 +63,7 @@ import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Appearance } from '@/components/sections/settings/Appearance'
 import { Developer } from '@/components/sections/settings/Developer'
 import { NotificationPreview } from '@/components/sections/settings/NotificationPreview'
+import { RelayList } from '@/components/sections/settings/RelayList'
 import { TransferProgress } from '@/components/sections/TransferSheet'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { VersionRow } from '@/components/sections/VersionRow'
@@ -634,6 +635,7 @@ const settingsClient = {
 		theme: 'system',
 		accent: 'periwinkle',
 		deviceColors: false,
+		relays: ['https://relay.example.org/'],
 	}),
 } as unknown as WaftClient
 /** Programs the owner let in (ADR 0019). */
@@ -3543,6 +3545,32 @@ export const flows: Flow[] = [
 					</div>
 				),
 			},
+			...(
+				[
+					[],
+					[
+						'https://relay.example.org/',
+						'https://a-much-longer-name-for-a-relay.home.example.org:7443/',
+					],
+				] as const
+			).map((relays) => ({
+				id: relays.length ? 'relays' : 'relays-none',
+				label: relays.length ? 'Advanced: own relays' : 'Advanced: no relays',
+				screen: (
+					<ScreenShell title="Settings" nav="settings">
+						<div className="rounded-3xl bg-muted/60 pt-3">
+							<RelayList
+								relays={[...relays]}
+								onChange={async () => {
+									throw new Error(
+										"That isn't a relay's address. Use https:// and a name, like https://relay.example.org"
+									)
+								}}
+							/>
+						</div>
+					</ScreenShell>
+				),
+			})),
 			...([false, true] as const).map((hideNames) => ({
 				id: hideNames ? 'private' : 'notification',
 				label: hideNames ? 'Hide names on' : 'Hide names off',

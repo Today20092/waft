@@ -19,6 +19,7 @@ use crate::faces::{FacesDigest, Look, Shared};
 use crate::history::{now_ms, peer_ms};
 use crate::my_devices::x_waft::{Reply, Request};
 use crate::my_devices::{self, SharedDevice};
+use crate::net::own_relays::OwnRelays;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::waft_profile::{Profile, valid_push_id};
 use crate::{DeviceKind, Inner, Result, net, text};
@@ -49,6 +50,9 @@ pub(crate) struct Synced {
     pub faces: Vec<(String, Look)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<Entry>,
+    /// The person's own relays (#323). Older versions skip it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays: Option<OwnRelays>,
     /// What the sender has, sent on connect in place of everything (#414).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<Box<Digest>>,
@@ -71,6 +75,9 @@ pub(crate) struct Digest {
     /// `None` from those versions: they can't read faces, so they get none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faces: Option<FacesDigest>,
+    /// When the relay list last changed; `None` from a version without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays_ms: Option<u64>,
     /// Id, `at_ms` and `removed` of every entry.
     pub contacts: Vec<(String, u64, bool)>,
 }
@@ -324,6 +331,7 @@ impl View {
             saves: None,
             profile_ms: NO_GROUP_PHOTO,
             faces: None,
+            relays_ms: None,
             contacts: (self.entries().into_iter())
                 .map(|e| (e.id, e.at_ms, e.removed))
                 .collect(),
@@ -539,6 +547,24 @@ impl Inner {
         self.send_to(to, Request::Synced(synced));
     }
 
+    fn send_relays(self: &Arc<Self>, to: &ContactId) {
+        let relays = Some(self.settings.own_relays());
+        self.send_synced(
+            to,
+            Synced {
+                relays,
+                ..Synced::default()
+            },
+        );
+    }
+
+    /// Tells my other devices that a person changed the relays here.
+    pub(crate) fn sync_relays(self: &Arc<Self>) {
+        for to in self.members() {
+            self.send_relays(&to);
+        }
+    }
+
     /// Tells my other devices that a person changed this contact here.
     pub(crate) fn sync_contact(self: &Arc<Self>, id: &ContactId) {
         // Just this contact: a View of every contact copies all their photos.
@@ -594,6 +620,7 @@ impl Inner {
                         declines: Some(answer_digest(&inner.held_receives.declines())),
                         saves: Some(answer_digest(&inner.held_receives.saves())),
                         faces: Some(inner.faces_digest()),
+                        relays_ms: Some(inner.settings.own_relays().at_ms),
                         ..inner.sync_view().digest()
                     })),
                     ..Synced::default()
@@ -646,6 +673,17 @@ impl Inner {
             if let Some(theirs) = digest.saves {
                 self.send_answers(from, theirs, self.held_receives.saves(), |s| &mut s.saves);
             }
+            if digest
+                .relays_ms
+                .is_some_and(|theirs| theirs < self.settings.own_relays().at_ms)
+            {
+                self.send_relays(from);
+            }
+        }
+        if let Some(relays) = &synced.relays
+            && let Err(e) = self.settings.take_relays(relays)
+        {
+            log::warn!("could not save the relays another device sent: {e}");
         }
         self.on_faces(from, &mut synced);
         let _merging = lock(&self.synced.merging);
