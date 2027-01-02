@@ -42,6 +42,8 @@ const settings: Settings = {
 	wakeByPush: true,
 	appsMaySend: false,
 	bluetoothNearby: false,
+	relays: [],
+	relaysAtMs: 0,
 	askedSetup: false,
 	askedOpenAtLogin: false,
 	askedToHold: false,

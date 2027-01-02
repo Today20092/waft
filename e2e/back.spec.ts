@@ -35,6 +35,7 @@ test.beforeEach(async ({ page }) => {
 				discoverability: 'everyone',
 				usageCounts: false,
 				setupDone: true,
+				relays: [],
 			}),
 			my_device: () => ({ id: 'me', name: 'Phone' }),
 			questions: () => ({ offers: [], pairRequests: [], conflicts: [] }),

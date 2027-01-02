@@ -7,6 +7,8 @@ use specta::Type;
 
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
+use crate::history::{now_ms, peer_ms};
+use crate::net::own_relays::{self, OwnRelays};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::text;
 
@@ -123,6 +125,11 @@ pub struct Settings {
     /// Show this device over Bluetooth, and look for others, while Waft is on
     /// screen (ADR 0025). Off until the user asks: the system asks them too.
     pub bluetooth_nearby: bool,
+    /// The person's own relays, the same on all My devices (#323): used while
+    /// n0's can't be reached.
+    pub relays: Vec<String>,
+    /// When `relays` last changed, on any of them. Never set through a patch.
+    pub relays_at_ms: u64,
     /// Questions Waft asks once on this device, whatever the answer. Kept here
     /// because a power cut can make a web view lose its own storage (#933).
     pub asked_setup: bool,
@@ -166,6 +173,8 @@ impl Default for Settings {
             wake_by_push: true,
             apps_may_send: false,
             bluetooth_nearby: false,
+            relays: Vec::new(),
+            relays_at_ms: 0,
             asked_setup: false,
             asked_open_at_login: false,
             asked_to_hold: false,
@@ -207,6 +216,8 @@ pub struct SettingsPatch {
     pub wake_by_push: Option<bool>,
     pub bluetooth_nearby: Option<bool>,
     pub apps_may_send: Option<bool>,
+    /// The whole new list: `https://` addresses, at most 8.
+    pub relays: Option<Vec<String>>,
     pub asked_setup: Option<bool>,
     pub asked_open_at_login: Option<bool>,
     pub asked_to_hold: Option<bool>,
@@ -239,6 +250,8 @@ pub(crate) struct SettingsStore {
     storage: Arc<dyn Storage>,
     events: EventBus,
     current: Mutex<Settings>,
+    /// Fires when `relays` changes, for `net::own_relays`, its one listener.
+    pub(crate) relays_changed: Arc<tokio::sync::Notify>,
 }
 
 impl SettingsStore {
@@ -248,6 +261,7 @@ impl SettingsStore {
             storage,
             events,
             current: Mutex::new(current),
+            relays_changed: Arc::default(),
         }
     }
 
@@ -381,10 +395,20 @@ impl SettingsStore {
         if let Some(v) = patch.install_updates_automatically {
             next.install_updates_automatically = v;
         }
+        if let Some(urls) = patch.relays {
+            let urls = own_relays::check(&urls)?;
+            if urls != current.relays {
+                next.relays = urls;
+                next.relays_at_ms = now_ms().max(current.relays_at_ms.saturating_add(1));
+            }
+        }
         if next == *current {
             return Ok(next);
         }
         save_json(self.storage.as_ref(), KEY, &next)?;
+        if next.relays != current.relays {
+            self.relays_changed.notify_one();
+        }
         *current = next.clone();
         drop(current);
         self.events.emit(CoreEvent::Settings(next.clone()));
@@ -406,6 +430,32 @@ impl SettingsStore {
         drop(current);
         self.events.emit(CoreEvent::Settings(next));
         Ok(true)
+    }
+
+    pub(crate) fn own_relays(&self) -> OwnRelays {
+        let current = lock(&self.current);
+        OwnRelays {
+            at_ms: current.relays_at_ms,
+            urls: current.relays.clone(),
+        }
+    }
+
+    /// Takes the list another of My devices has, if it changed later than ours.
+    pub(crate) fn take_relays(&self, theirs: &OwnRelays) -> Result<()> {
+        let mut current = lock(&self.current);
+        let at_ms = peer_ms(theirs.at_ms);
+        if at_ms <= current.relays_at_ms {
+            return Ok(());
+        }
+        let mut next = current.clone();
+        next.relays = own_relays::from_peer(&theirs.urls);
+        next.relays_at_ms = at_ms;
+        save_json(self.storage.as_ref(), KEY, &next)?;
+        *current = next.clone();
+        drop(current);
+        self.relays_changed.notify_one();
+        self.events.emit(CoreEvent::Settings(next));
+        Ok(())
     }
 
     /// Records the held-sends folder once its sends are copied there; it takes
@@ -563,6 +613,46 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings.patch(photo_only, None).unwrap().face, None);
+    }
+
+    #[test]
+    fn the_newer_relay_list_wins_and_a_bad_one_changes_nothing() {
+        let (settings, _, _) = store();
+        let set = |urls: &[&str]| {
+            let relays = Some(urls.iter().map(|u| (*u).into()).collect());
+            settings.patch(
+                SettingsPatch {
+                    relays,
+                    ..Default::default()
+                },
+                None,
+            )
+        };
+        let first = set(&["https://a.example"]).unwrap();
+        assert_eq!(first.relays, ["https://a.example/"]);
+        assert!(set(&["a.example"]).is_err());
+        assert_eq!(settings.get(), first);
+        assert_eq!(set(&["https://a.example/"]).unwrap(), first, "no change");
+
+        let theirs = |at_ms, url: &str| OwnRelays {
+            at_ms,
+            urls: vec![url.into()],
+        };
+        let at = first.relays_at_ms;
+        settings
+            .take_relays(&theirs(at, "https://b.example/"))
+            .unwrap();
+        assert_eq!(settings.get(), first, "older or as old");
+        settings
+            .take_relays(&theirs(at + 1, "https://b.example/"))
+            .unwrap();
+        assert_eq!(settings.get().relays, ["https://b.example/"]);
+        // A clock behind another device's still makes the later change win.
+        assert!(set(&[]).unwrap().relays_at_ms > at + 1);
+        settings
+            .take_relays(&theirs(u64::MAX, "https://c.example/"))
+            .unwrap();
+        assert!(settings.get().relays_at_ms < u64::MAX, "capped");
     }
 
     #[test]

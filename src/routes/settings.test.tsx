@@ -117,6 +117,7 @@ async function openSettings(
 			installUpdatesAutomatically,
 			wakeByPush: true,
 			bluetoothNearby: false,
+			relays: [],
 			holdForMyDevices: holdOn,
 			holdForContacts: false,
 			holdRightAway: false,

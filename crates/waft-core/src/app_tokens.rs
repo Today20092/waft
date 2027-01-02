@@ -268,6 +268,10 @@ impl Storage for WaftStateStorage {
         self.batcher.flush_prefix_locked(prefix)?;
         self.files.list(prefix)
     }
+
+    fn exclusive(&self) -> peerdrop::state::Result<Box<dyn std::any::Any>> {
+        self.files.exclusive()
+    }
 }
 
 /// The tokens and deliveries kept under `dir`; in memory without one.
@@ -406,6 +410,23 @@ impl Inner {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Without it two Waft processes could undo each other's pairings.
+    #[test]
+    fn the_wrapped_store_still_locks_out_other_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Arc::new(Files::open(dir.path()).unwrap());
+        let batcher = Arc::new(IntentBatcher::backed(dir.path().into(), files.clone()));
+        let storage = WaftStateStorage { files, batcher };
+        let other = Files::open(dir.path())
+            .unwrap()
+            .wait_at_most(std::time::Duration::ZERO);
+
+        let held = storage.exclusive().unwrap();
+        assert!(other.exclusive().is_err_and(|e| e.is_locked()));
+        drop(held);
+        assert!(other.exclusive().is_ok());
+    }
 
     #[test]
     fn intent_batcher_coalesces_flushes_and_preserves_consistency() {

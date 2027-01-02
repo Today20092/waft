@@ -2153,6 +2153,8 @@ export type SettingsPatch_Deserialize = {
 	wakeByPush?: boolean | null,
 	bluetoothNearby?: boolean | null,
 	appsMaySend?: boolean | null,
+	/**  The whole new list: `https://` addresses, at most 8. */
+	relays?: string[] | null,
 	askedSetup?: boolean | null,
 	askedOpenAtLogin?: boolean | null,
 	askedToHold?: boolean | null,
@@ -2190,6 +2192,8 @@ export type SettingsPatch_Serialize = {
 	wakeByPush: boolean | null,
 	bluetoothNearby: boolean | null,
 	appsMaySend: boolean | null,
+	/**  The whole new list: `https://` addresses, at most 8. */
+	relays: string[] | null,
 	askedSetup: boolean | null,
 	askedOpenAtLogin: boolean | null,
 	askedToHold: boolean | null,
@@ -2279,6 +2283,13 @@ export type Settings_Deserialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby?: boolean,
+	/**
+	 *  The person's own relays, the same on all My devices (#323): used while
+	 *  n0's can't be reached.
+	 */
+	relays?: string[],
+	/**  When `relays` last changed, on any of them. Never set through a patch. */
+	relaysAtMs?: number,
 	/**
 	 *  Questions Waft asks once on this device, whatever the answer. Kept here
 	 *  because a power cut can make a web view lose its own storage (#933).
@@ -2372,6 +2383,13 @@ export type Settings_Serialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby: boolean,
+	/**
+	 *  The person's own relays, the same on all My devices (#323): used while
+	 *  n0's can't be reached.
+	 */
+	relays: string[],
+	/**  When `relays` last changed, on any of them. Never set through a patch. */
+	relaysAtMs: number,
 	/**
 	 *  Questions Waft asks once on this device, whatever the answer. Kept here
 	 *  because a power cut can make a web view lose its own storage (#933).

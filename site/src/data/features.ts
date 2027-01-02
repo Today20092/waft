@@ -448,8 +448,8 @@ export const entries: Entry[] = [
 		name: 'Your own relay',
 		group: 'open',
 		issue: 323,
-		state: 'planned',
-		text: 'Add your own server for the times two devices cannot reach each other directly.',
+		state: 'building',
+		text: 'Add your own server for the times two devices cannot link directly and the usual servers are down.',
 	},
 	{
 		slug: 'shared-folders',

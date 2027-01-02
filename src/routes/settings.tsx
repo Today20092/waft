@@ -8,6 +8,7 @@ import {
 	PlugsConnectedIcon,
 	QuestionIcon,
 	ShieldCheckIcon,
+	SlidersHorizontalIcon,
 	WifiHighIcon,
 } from '@phosphor-icons/react'
 import { type ReactNode, useContext, useState } from 'react'
@@ -27,6 +28,7 @@ import {
 	Appearance,
 	paletteLabel,
 } from '@/components/sections/settings/Appearance'
+import { RelayList } from '@/components/sections/settings/RelayList'
 import { SettingsHighlights } from '@/components/sections/settings/SettingsHighlights'
 import { applyUpdate } from '@/components/sections/UpdateNotice'
 import { UsageSheet } from '@/components/sections/UsageCount'
@@ -506,6 +508,15 @@ export function SettingsPage() {
 									onClick: () => setConfirmClear(true),
 								},
 							]}
+						/>
+					</Group>
+					<Group
+						label={t('settingsScreen.advanced')}
+						icon={SlidersHorizontalIcon}
+					>
+						<RelayList
+							relays={settings.relays}
+							onChange={(relays) => client.patchSettings({ relays })}
 						/>
 					</Group>
 					<Group label={t('settingsScreen.help')} icon={QuestionIcon}>

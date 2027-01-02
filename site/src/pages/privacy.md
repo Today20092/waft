@@ -3,14 +3,14 @@
 layout: ../layouts/ProseLayout.astro
 title: Privacy policy
 description: What Waft collects and where your files go.
-updated: 26 December 2026
+updated: 29 December 2026
 ---
 
 Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one, and its developer never receives your files or your contacts. It sends us something only when you choose to: a report you write, a crash report you agree to send, or an anonymous daily note of whether your sends worked, if you choose to share it. This page covers the Waft apps for Windows, macOS, Linux and Android, the web version and this website.
 
 ## Your files
 
-Files travel directly between the sending and receiving device, encrypted end to end. When the two devices can't reach each other directly, the encrypted traffic passes through a public relay server run by n0, the makers of the iroh networking library Waft uses. A relay forwards data it can't read and doesn't store it.
+Files travel directly between the sending and receiving device, encrypted end to end. When the two devices can't reach each other directly, the encrypted traffic passes through a public relay server run by n0, the makers of the iroh networking library Waft uses. A relay forwards data it can't read and doesn't store it. You can add relays of your own in Settings. Waft uses them, instead of n0's, only while n0's can't be reached. Whoever runs a relay can see which devices use it, their IP addresses and how much they send.
 
 So your contacts can find your device from anywhere, Waft publishes a small signed record to n0's lookup server (dns.iroh.link). The record holds your device ID and the address of your relay server, never your IP address. If that server can't be reached, the desktop and Android apps publish the same record to the BitTorrent Mainline DHT, a public network that anyone can read, and look up contacts there, until the server works again. The web version uses only n0's server.
 

@@ -1,5 +1,6 @@
 # Measures a PR against its base and posts the table as one comment that each push updates.
-# Timings and sizes never fail this job; only the count budgets fail, in ci.yml.
+# Timings and sizes never fail this job, and the count budgets fail in ci.yml. It fails only when
+# the comparison itself breaks.
 name: Bench
 
 on:
@@ -40,10 +41,8 @@ jobs:
       - run: pnpm build
       - name: Measure against the base
         # Over a count budget still posts the table; ci.yml is the check that fails.
-        continue-on-error: true
-        run: pnpm bench web counts net --compare origin/${{ github.base_ref }} --markdown bench.md
+        run: pnpm bench web counts net --compare origin/${{ github.base_ref }} --markdown bench.md --report-only
       - name: Post or update the comment
-        if: always() && hashFiles('bench.md') != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |

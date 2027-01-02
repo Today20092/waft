@@ -164,6 +164,9 @@ pub(crate) struct Inner {
     /// Tests: the next download into the store stops at its first progress.
     #[cfg(test)]
     cut_download: std::sync::atomic::AtomicBool,
+    /// Tests: n0's relays, never there in tests, answer again.
+    #[cfg(test)]
+    n0_back: std::sync::atomic::AtomicBool,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
@@ -243,6 +246,8 @@ impl Core {
             mute_notices: Default::default(),
             #[cfg(test)]
             cut_download: Default::default(),
+            #[cfg(test)]
+            n0_back: Default::default(),
             reservations: Default::default(),
             history,
             node,
@@ -303,6 +308,8 @@ impl Core {
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
+        let closed = inner.node.endpoint.closed();
+        n0_future::task::spawn(closed.run_until(net::own_relays::run(weak.clone())));
         n0_future::task::spawn(outbox::run_delivery(
             weak.clone(),
             outbox::retry_tick(),
@@ -1147,6 +1154,9 @@ impl Core {
             // Not saved for my other devices: this one goes back too.
             self.inner.follow_faces();
             return Err(e);
+        }
+        if settings.relays != before.relays {
+            self.inner.sync_relays();
         }
         if profile_changed || holds_changed || push_changed {
             self.inner.announce_to_contacts();
