@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-waft-core = { path = "../waft-core" }
+waft-core = { path = "../waft-core", features = ["relay-server"] }
 # Free space for the holding limit (already in the tree through the shell).
 fs4 = "1"
 log = "0.4"
