@@ -47,6 +47,7 @@ pub(crate) mod kept;
 mod offer_policy;
 mod result;
 pub(crate) mod retry;
+pub(crate) mod sent_before;
 mod status;
 pub(crate) mod target;
 #[cfg(test)]

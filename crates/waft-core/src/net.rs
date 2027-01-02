@@ -256,11 +256,12 @@ fn quic(stream: u32, conn: u32) -> QuicTransportConfig {
     // MiB/s, and 50 ms, 100 ms and the relay 26.2/14.9/20.4 -> 27.1/16.1/25.2.
     // On loopback (`pnpm bench net`, 2 rounds of 3) BBR and CUBIC, either
     // window, all fell in 63-137 MiB/s, and peak memory in 61-66 MB.
+    // PeerDrop's BBR: noq's own counts an idle session's pings as a full line, and
+    // the next send starts far too slow (#938).
     // Native only: browsers reach peers over the relay's TCP, where BBR saves
     // no time but adds wasm size.
     #[cfg(not(target_family = "wasm"))]
-    let builder = builder
-        .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()));
+    let builder = builder.congestion_controller_factory(peerdrop::v2::congestion());
     match mobile_keep_alive() {
         // Presence holds one session per contact; keep it from idling out.
         None => builder.keep_alive_interval(Duration::from_secs(10)),
