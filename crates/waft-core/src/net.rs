@@ -175,12 +175,13 @@ pub(crate) async fn ephemeral_endpoint() -> Result<Endpoint> {
 /// handshake but doesn't speak the requested ALPN (e.g. an older Waft that
 /// doesn't speak `/peerdrop/2`).
 pub(crate) fn is_alpn_mismatch(err: &ConnectError) -> bool {
-    let ConnectError::Connecting {
-        source: ConnectingError::ConnectionError { source, .. },
-        ..
-    } = err
-    else {
-        return false;
+    let source = match err {
+        ConnectError::Connection { source, .. }
+        | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => source,
+        _ => return false,
     };
     let alpn = TransportErrorCode::crypto(120);
     matches!(source, ConnectionError::ConnectionClosed(close) if close.error_code == alpn)
@@ -662,6 +663,18 @@ pub(crate) mod test_lan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alpn_mismatch_survives_a_dialer_retry() {
+        let alert =
+            iroh::endpoint::TransportError::new(TransportErrorCode::crypto(120), String::new());
+        let refusal = ConnectionError::ConnectionClosed(alert.into());
+        assert!(is_alpn_mismatch(
+            &ConnectingError::from(refusal.clone()).into()
+        ));
+        assert!(is_alpn_mismatch(&refusal.into()));
+        assert!(!is_alpn_mismatch(&ConnectionError::TimedOut.into()));
+    }
 
     #[test]
     fn links_exclude_unlisted_relays_even_when_settings_are_empty() {
