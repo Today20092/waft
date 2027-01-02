@@ -572,7 +572,17 @@ impl Device {
     pub(crate) async fn start_with_radio(name: &str, radio: Arc<dyn PeerLink>) -> Self {
         let platform = TestPlatform::new(name, DeviceKind::Phone);
         *platform.radio.lock().unwrap() = Some(radio);
-        let device = Self::open(platform, Arc::default()).await;
+        // The hotspot is its only network. Another route between the two, over
+        // this PC's own Wi-Fi or VPN, would outlive it, and Waft rightly keeps
+        // that.
+        let only_hotspot: net::EndpointHook = Arc::new(|builder, _| {
+            builder
+                .clear_ip_transports()
+                .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+        });
+        let open = Self::open(platform, Arc::default());
+        let device = net::ENDPOINT_HOOK.scope(only_hotspot, open).await;
         let node = &device.core.inner.node;
         for mdns in [&node.mdns, &node.peerdrop_mdns] {
             mdns.off.store(true, std::sync::atomic::Ordering::SeqCst);

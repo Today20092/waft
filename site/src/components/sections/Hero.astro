@@ -3,6 +3,7 @@ import SendDemo from '@/components/SendDemo.astro'
 import Icon from '@/components/ui/Icon.astro'
 import { getLatestRelease } from '@/data/releaseCollection'
 import type { Platform } from '@/data/releases'
+import { site } from '@/data/site'
 
 // Real files from this build's newest release, so the logos work without the script.
 const latest = await getLatestRelease()
@@ -32,7 +33,17 @@ const file = (p: Platform) => latest?.downloads[p] ?? '#download'
 			<li><a href={file('android')} data-platform="android" aria-label="Download for Android"><Icon name="AndroidLogo" /></a></li>
 			<li><a href="/receive" aria-label="Open Waft in your browser"><Icon name="Browser" /></a></li>
 		</ul>
-		<p class="free text-muted-foreground">Free and open source</p>
+		<!-- The Downloads script swaps these two lines once a download starts here. -->
+		<div class="free text-muted-foreground" role="status">
+			<p data-star-ask>
+				Free and open source.
+				<a class="text-link" href={site.repo}><Icon name="Star" /> Star on GitHub</a>
+			</p>
+			<p data-star-thanks hidden>
+				Your download has started. If Waft helps you,
+				<a class="text-link" href={site.repo}><Icon name="Star" /> star it on GitHub</a>
+			</p>
+		</div>
 	</div>
 	<SendDemo />
 </section>
@@ -96,6 +107,22 @@ const file = (p: Platform) => latest?.downloads[p] ?? '#download'
 		align-items: center;
 		gap: 1rem 1.5rem;
 	}
+	.free {
+		font-size: 0.9375rem;
+		margin: 0.5rem 0 0;
+		p {
+			margin: 0;
+		}
+		p:not([hidden]) {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 0 0.4rem;
+		}
+		a {
+			min-height: 2.75rem;
+		}
+	}
 	.platforms {
 		list-style: none;
 		display: flex;
@@ -127,10 +154,6 @@ const file = (p: Platform) => latest?.downloads[p] ?? '#download'
 			background: var(--surface-tint);
 			translate: 0 -2px;
 		}
-	}
-	.free {
-		font-size: 0.9375rem;
-		margin: 0.5rem 0 0;
 	}
 
 	/* Copy fades up on load with the smooth spring; the scene then starts its loop. */

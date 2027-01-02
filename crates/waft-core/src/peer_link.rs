@@ -667,16 +667,6 @@ impl Inner {
 
         let endpoint = &self.node.endpoint;
         let wait = async {
-            // The test radios use loopback, which iroh never advertises.
-            #[cfg(test)]
-            if ip.is_loopback() {
-                let port = endpoint
-                    .bound_sockets()
-                    .iter()
-                    .find(|s| s.is_ipv4())?
-                    .port();
-                return Some(EndpointAddr::new(endpoint.id()).with_ip_addr((ip, port).into()));
-            }
             let mut addresses = iroh::Watcher::stream(endpoint.watch_addr());
             while let Some(addr) = addresses.next().await {
                 if let Some(socket) = addr

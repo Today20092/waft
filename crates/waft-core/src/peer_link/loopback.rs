@@ -17,10 +17,14 @@ struct Phone {
 
 impl Phone {
     async fn start(air: &Arc<Air>, name: &str) -> Self {
+        Self::start_shown(air, name, Discoverability::Everyone).await
+    }
+
+    async fn start_shown(air: &Arc<Air>, name: &str, to: Discoverability) -> Self {
         let radio = air.radio(name);
         let device = Device::start_with_radio(name, radio.clone()).await;
         let phone = Self { device, radio };
-        phone.show(Discoverability::Everyone);
+        phone.show(to);
         phone.opt_in(true);
         phone.device.core.set_in_view(true);
         phone
@@ -349,16 +353,8 @@ async fn a_hidden_device_refuses_strangers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     let air = Arc::<Air>::default();
-    let mut a = Phone::start(&air, "Alpha").await;
-    let mut b = Phone::start(&air, "Bravo").await;
+    let (mut a, mut b) = hidden_contacts(&air).await;
     let stranger = Phone::start(&air, "Mallory").await;
-    for phone in [&a, &b] {
-        phone.show(Discoverability::ContactsOnly);
-    }
-    stranger.show(Discoverability::Everyone);
-    befriend(&a, &b);
-    a.device.until(|_| a.hears(&b)).await;
-    b.device.until(|_| b.hears(&a)).await;
 
     // The stranger asked both, and learned nothing; nor do they list it.
     stranger
@@ -438,7 +434,14 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
 }
 
 async fn bluetooth_contacts() -> (Phone, Phone) {
-    let (a, b) = two_phones().await;
+    hidden_contacts(&Arc::default()).await
+}
+
+/// Two Contacts who never showed themselves to anyone else. Had they, what was
+/// heard then could still count: a hint that is refused by now, or a listing.
+async fn hidden_contacts(air: &Arc<Air>) -> (Phone, Phone) {
+    let a = Phone::start_shown(air, "Alpha", Discoverability::Off).await;
+    let b = Phone::start_shown(air, "Bravo", Discoverability::Off).await;
     befriend(&a, &b);
     for phone in [&a, &b] {
         phone.show(Discoverability::ContactsOnly);
