@@ -35,7 +35,7 @@ internal inline fun Cursor?.readListing(read: (Cursor) -> Unit) =
 internal fun requireWholeListing(loading: Boolean, error: String?) =
   check(!loading && error == null) { "Could not list the whole receive folder" }
 
-/** Held while a file takes its name, so that two receives never take the same one. */
+/** A finished file can itself be named `photo.jpg.part`, so creation and rename share this lock. */
 private val publishing = Any()
 
 internal fun publishFile(part: File, name: String, replace: Boolean): File = synchronized(publishing) {
@@ -54,7 +54,10 @@ internal fun freeFile(dir: File, name: String): File {
   val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
   var file = File(dir, name)
   var n = 2
-  while (!file.createNewFile()) file = File(dir, "$stem ($n)$ext").also { n++ }
+  while (!synchronized(publishing) { file.createNewFile() }) {
+    file = File(dir, "$stem ($n)$ext")
+    n++
+  }
   return file
 }
 

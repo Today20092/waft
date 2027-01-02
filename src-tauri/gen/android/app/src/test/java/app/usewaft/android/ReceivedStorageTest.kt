@@ -1,5 +1,9 @@
 package app.usewaft.android
 
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.concurrent.CompletableFuture
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Rule
@@ -25,6 +29,24 @@ class ReceivedStorageTest {
   @Test fun unfinishedFilesNeverShareAFile() {
     val files = List(3) { freeFile(folder.root, "photo.jpg.part").name }
     assertEquals(listOf("photo.jpg.part", "photo.jpg (2).part", "photo.jpg (3).part"), files)
+  }
+
+  @Test fun publishingNeverOverwritesAnUnfinishedFile() {
+    repeat(50) { round ->
+      val name = "$round.jpg.part"
+      val part = object : File(folder.root, "$name.part") {
+        // Android's rename replaces an existing file, even when the test runs on Windows.
+        override fun renameTo(dest: File): Boolean {
+          Files.move(toPath(), dest.toPath(), REPLACE_EXISTING)
+          return true
+        }
+      }
+      part.writeText("saved")
+      val unfinished = CompletableFuture.supplyAsync { freeFile(folder.root, name) }
+      val saved = runCatching { publishFile(part, name, replace = false) }.getOrDefault(part)
+      assertEquals("", unfinished.join().readText())
+      assertEquals("saved", saved.readText())
+    }
   }
 
   @Test fun onlyOneOfTwoReceivesTakesAName() {
