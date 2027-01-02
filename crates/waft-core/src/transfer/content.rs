@@ -734,8 +734,14 @@ impl Import<'_> {
 
 fn modified_ms(meta: &std::fs::Metadata) -> Option<u64> {
     let at = meta.modified().ok()?;
-    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
-    u64::try_from(since.as_millis()).ok()
+    wire_ms(at.duration_since(std::time::UNIX_EPOCH).ok()?)
+}
+
+/// PeerDrop's integers end at 2^53 - 1; a later date is left out.
+fn wire_ms(since: std::time::Duration) -> Option<u64> {
+    u64::try_from(since.as_millis())
+        .ok()
+        .filter(|ms| *ms < 1 << 53)
 }
 
 async fn flush_pending_paths(
@@ -898,14 +904,12 @@ async fn add_open_file(store: &iroh_blobs::api::Store, mut file: std::fs::File) 
 }
 
 /// Adds a stream of chunks to the store as one blob.
-async fn add_chunks(
+pub(super) async fn add_chunks(
     store: &iroh_blobs::api::Store,
-    rx: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    rx: tokio::sync::mpsc::Receiver<std::io::Result<impl Into<bytes::Bytes> + Send + 'static>>,
 ) -> Result<TempTag> {
     let chunks = n0_future::stream::unfold(rx, |mut rx| async move {
-        rx.recv()
-            .await
-            .map(|chunk| (chunk.map(bytes::Bytes::from), rx))
+        rx.recv().await.map(|chunk| (chunk.map(Into::into), rx))
     });
     store
         .add_stream(chunks)
@@ -935,5 +939,17 @@ mod tests {
         let files = walk("pics", &folder).unwrap();
         let names: Vec<_> = files.iter().map(|(n, _, _)| n.as_str()).collect();
         assert_eq!(names, ["pics/a.jpg"]);
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn a_date_past_the_wire_integer_is_left_out() {
+        let last = (1u64 << 53) - 1;
+        assert_eq!(super::wire_ms(Duration::from_millis(last)), Some(last));
+        assert_eq!(super::wire_ms(Duration::from_millis(last + 1)), None);
     }
 }

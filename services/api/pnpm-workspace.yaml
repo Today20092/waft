@@ -1,3 +1,6 @@
 allowBuilds:
   esbuild: true
   workerd: true
+# miniflare (Wrangler's local server) pins ws 8.23.1, which a peer can crash. Remove once it takes 8.23.2 or newer.
+overrides:
+  miniflare>ws: ^8.23.2

@@ -125,11 +125,8 @@ impl Sends {
         }
     }
 
-    /// Whole or not at all: a kill halfway leaves the file as it was.
     fn save(&self, entries: &[Entry]) -> std::io::Result<()> {
-        let new = self.path.with_extension("new");
-        std::fs::write(&new, serde_json::to_vec(entries)?)?;
-        std::fs::rename(new, &self.path)
+        waft_core::replace_file(&self.path, &serde_json::to_vec(entries)?)
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Entry>> {

@@ -42,6 +42,9 @@ const settings: Settings = {
 	wakeByPush: true,
 	appsMaySend: false,
 	bluetoothNearby: false,
+	askedSetup: false,
+	askedOpenAtLogin: false,
+	askedToHold: false,
 }
 
 describe('unwrap', () => {

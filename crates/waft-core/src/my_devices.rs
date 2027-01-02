@@ -389,23 +389,19 @@ impl Inner {
         let mut added = false;
         for entry in self.group.entries().into_iter().filter(|e| e.id != me) {
             let id = ContactId(entry.id.clone());
-            match (entry.member, self.contacts.get(&id)) {
-                (true, Some(_)) => {
-                    let _ = self.contacts.update(&id, |c| {
-                        c.kind = ContactKind::MyDevice;
-                        c.holder_only = false;
-                        c.my_device_request = None;
-                        c.devices.clear();
-                    });
-                }
-                (true, None) => {
-                    let mut contact = Contact::new(id, &entry.name, entry.kind);
-                    contact.kind = ContactKind::MyDevice;
-                    let _ = self.contacts.upsert(contact);
-                    added = true;
-                }
-                _ => {}
+            if !entry.member {
+                continue;
             }
+            let new = || {
+                added = true;
+                Contact::new(id.clone(), &entry.name, entry.kind)
+            };
+            let _ = self.contacts.update_or_add(&id, new, |c| {
+                c.kind = ContactKind::MyDevice;
+                c.holder_only = false;
+                c.my_device_request = None;
+                c.devices.clear();
+            });
         }
         for c in self.contacts.list() {
             if c.kind == ContactKind::MyDevice && !self.group.is_member(&c.id.0) {
@@ -903,5 +899,36 @@ mod tests {
         mine.kind = ContactKind::MyDevice;
         assert_eq!(reach(&contacts, &mine), ["phone"]);
         assert!(person_devices(&contacts, &mine).is_empty());
+    }
+
+    /// A device can pair here while the group brings it in as well.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contact_added_while_the_group_adds_it_keeps_its_changes() {
+        let a = crate::tests_network::Device::start("Alpha").await;
+        let inner = &a.core.inner;
+        let id = ContactId(iroh::SecretKey::generate().public().to_string());
+        let member = vec![entry(&id.0, true, 1)];
+        let changed = inner.group.merge(member, &inner.node.device_id()).unwrap();
+        std::thread::scope(|s| {
+            let pairs = s.spawn(|| {
+                for round in 0..3000 {
+                    let new = Contact::new(id.clone(), "Bravo", DeviceKind::Phone);
+                    inner.contacts.add_new(new).unwrap();
+                    (inner.contacts)
+                        .update(&id, |c| c.app_version = Some("1".into()))
+                        .unwrap();
+                    std::thread::yield_now();
+                    let c = inner.contacts.get(&id).unwrap();
+                    assert_eq!(c.app_version.as_deref(), Some("1"), "round {round}");
+                    inner.contacts.forget(&id, |_| Ok(())).unwrap();
+                }
+            });
+            while !pairs.is_finished() {
+                inner.group_changed(changed.clone());
+            }
+        });
+        inner.group_changed(changed);
+        assert_eq!(inner.contacts.get(&id).unwrap().kind, ContactKind::MyDevice);
+        a.core.shutdown().await;
     }
 }

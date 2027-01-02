@@ -60,7 +60,9 @@ impl Identity {
             }
             return Ok(Self::new(cert, key));
         }
-        let key = rcgen::KeyPair::generate().map_err(CoreError::platform)?;
+        // Named, so a new rcgen default never changes what LocalSend devices are shown.
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(CoreError::platform)?;
         let mut params =
             rcgen::CertificateParams::new(Vec::<String>::new()).map_err(CoreError::platform)?;
         params.distinguished_name = rcgen::DistinguishedName::new();
@@ -100,7 +102,7 @@ impl Identity {
     /// LocalSend device in HTTPS mode presents its own, which proves its
     /// fingerprint; one in HTTP mode has none.
     pub(super) fn server_config(&self) -> Result<Arc<rustls::ServerConfig>> {
-        let provider = provider();
+        let provider = crate::tls_provider();
         let config = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(CoreError::platform)?
@@ -113,7 +115,7 @@ impl Identity {
     /// Presents this device's certificate (LocalSend servers require one) and
     /// accepts the server only if its certificate has `fingerprint`.
     pub(super) fn client_config(&self, fingerprint: &str) -> Result<Arc<rustls::ClientConfig>> {
-        let provider = provider();
+        let provider = crate::tls_provider();
         let config = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(CoreError::platform)?
@@ -131,7 +133,7 @@ impl Identity {
     /// sender whose fingerprint is only its word.
     #[cfg(test)]
     pub(super) fn anonymous_client_config(fingerprint: &str) -> Arc<rustls::ClientConfig> {
-        let provider = provider();
+        let provider = crate::tls_provider();
         let config = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .unwrap()
@@ -158,10 +160,6 @@ fn save_cert(storage: &dyn Storage, cert: &[u8]) -> Result<()> {
 
 pub(super) fn fingerprint_of(cert: &[u8]) -> String {
     data_encoding::HEXUPPER.encode(&Sha256::digest(cert))
-}
-
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 /// Checks a server's certificate by fingerprint. The handshake still proves

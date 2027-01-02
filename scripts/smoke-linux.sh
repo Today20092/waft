@@ -82,8 +82,21 @@ diff <(grep -aoE '(created|modified) = .*' "$work/first") \
 echo "== the keyring is locked and stays locked: never a new identity"
 launch "$home" "$locked"
 [ ! -e "$(key "$home")" ] || fail "a second device key was made while the real one was locked"
+grep -q "can't get this device's key" "$work/log" || fail "the app did not say why it stopped"
 
-echo "== locked, but a key file exists: use it"
+echo "== the keyring is missing: never a new identity"
+launch "$home" "$no_keyring"
+[ ! -e "$(key "$home")" ] || fail "a second device key was made while the keyring was missing"
+grep -q "can't get this device's key" "$work/log" || fail "the app did not say why it stopped"
+
+echo "== the keyring is back: the same key"
+launch "$home" "$unlocked"
+running
+diff <(grep -aoE '(created|modified) = .*' "$work/first") \
+  <(grep -aoE '(created|modified) = .*' "$home/keyring") || fail "the key was replaced"
+
+echo "== locked, but a key file exists and nothing says the keyring has the key: use it"
+rm "$(dirname "$(key "$home")")"/*.in-keyring
 mkdir -p "$(dirname "$(key "$home")")"
 head -c 32 /dev/urandom >"$(key "$home")"
 cp "$(key "$home")" "$work/file.key"

@@ -57,12 +57,14 @@ pub fn init(app: &App, core: Arc<Core>, hidden: bool) {
 fn host_available() -> bool {
     #[cfg(target_os = "linux")]
     {
-        let watcher = || -> zbus::Result<bool> {
-            let bus = zbus::blocking::Connection::session()?;
-            let dbus = zbus::blocking::fdo::DBusProxy::new(&bus)?;
-            Ok(dbus.name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)?)
+        let watcher = async || -> zbus::Result<bool> {
+            let bus = zbus::Connection::session().await?;
+            let dbus = zbus::fdo::DBusProxy::new(&bus).await?;
+            Ok(dbus
+                .name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)
+                .await?)
         };
-        watcher().unwrap_or_else(|err| {
+        zbus::block_on(watcher()).unwrap_or_else(|err| {
             log::warn!("couldn't look for a tray: {err}");
             false
         })

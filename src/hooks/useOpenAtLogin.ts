@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import { errorMessage, useClient, type WaftClient } from '@/core'
 import { useTranslation } from '@/i18n'
-import { markAnswered, OPEN_AT_LOGIN } from '@/lib/answered'
+import { markAnswered } from '@/lib/answered'
 import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
 /** The last answer, so a screen opened again draws its row at once. */
@@ -53,7 +53,7 @@ export function useOpenAtLogin() {
 		client.setOpenAtLogin(next).then(
 			(value) => {
 				// Chosen here: the one-time question has its answer.
-				markAnswered(OPEN_AT_LOGIN)
+				markAnswered(client, 'askedOpenAtLogin')
 				latest.current++
 				last.set(client, value)
 				setOn(value)

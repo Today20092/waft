@@ -183,6 +183,7 @@ export function IncomingRequestSheet({
 
 	return (
 		<Drawer
+			question
 			open={invite != null}
 			onOpenChange={(open) => {
 				if (open) return

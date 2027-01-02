@@ -11,7 +11,13 @@ import {
 	QrCodeIcon,
 	WifiHighIcon,
 } from '@phosphor-icons/react'
-import { type ComponentProps, type ReactNode, useState } from 'react'
+import {
+	type ComponentProps,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from 'react'
 import { NavCounts } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
@@ -63,7 +69,10 @@ import { VersionRow } from '@/components/sections/VersionRow'
 import { Waiting } from '@/components/sections/Waiting'
 import { WaitingToSend } from '@/components/sections/WaitingToSend'
 import { WhatsNewList } from '@/components/sections/WhatsNewList'
-import { SenderProvider } from '@/components/sender/SenderProvider'
+import {
+	SenderProvider,
+	useSenderContext,
+} from '@/components/sender/SenderProvider'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -712,13 +721,15 @@ const faceClient = (sameFace: boolean) =>
 		}),
 	}) as unknown as WaftClient
 
-const homeScreen = (screen: ReactNode) => (
+const homeScreen = (screen: ReactNode, contacts = sampleDevices) => (
 	<CoreProvider
 		client={withActivity({
 			...settingsClient,
 			...receivingClient(),
-			listContacts: async () => sampleDevices,
+			listContacts: async () => contacts,
 			listDropFolders: async () => [],
+			pickFiles: async () =>
+				['IMG_2041.HEIC', 'kids-beach.mov', 'tickets.pdf'].map(sendItem),
 		})}
 	>
 		<TransfersProvider>
@@ -726,6 +737,29 @@ const homeScreen = (screen: ReactNode) => (
 		</TransfersProvider>
 	</CoreProvider>
 )
+/** The real Send screen with files in hand, asking who gets them (#910). */
+function AskWho() {
+	const { items, pickFiles } = useSenderContext()
+	const pick = useRef(pickFiles)
+	useEffect(() => void pick.current(), [])
+	return items.length ? <SendPage /> : null
+}
+const manyPeople = [
+	...sampleDevices,
+	...[
+		['Lina', 'owl'],
+		['Yusuf', 'lion'],
+		['Grandma', 'koala'],
+		['Alexandra Papadopoulos', 'panda'],
+		['Noor', 'penguin'],
+		['Ben', 'fox'],
+		['Hana', 'rabbit'],
+		['Theo', 'bear'],
+		['Priya', 'tiger'],
+	].map(([name, animal], i) =>
+		device(name, { photo: face(animal), online: i % 3 !== 2 })
+	),
+]
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
 	name: 'Ayoub',
@@ -749,9 +783,6 @@ const items: Item[] = [
 	{ name: 'kids-beach.mov', kind: 'video', size: '412 MB' },
 	{ name: 'tickets.pdf', kind: 'file', size: '220 KB' },
 ]
-const sel = () => (
-	<SelectionCard title="1 folder, 3 files" total="1.6 GB" items={items} />
-)
 /** The same selection as the Sending screen's route source. */
 const source = {
 	title: '4 items',
@@ -1315,22 +1346,37 @@ export const flows: Flow[] = [
 			},
 			{ id: 'idle', label: 'Idle', screen: sendIdle },
 			{
+				id: 'who',
+				label: 'Shared or picked: send to who? (#910)',
+				screen: homeScreen(<AskWho />),
+			},
+			{
+				id: 'who-many',
+				label: 'Send to who, with 15 people',
+				screen: homeScreen(<AskWho />, manyPeople),
+			},
+			{
+				id: 'who-nobody',
+				label: 'Send to who, with no contacts yet',
+				screen: homeScreen(<AskWho />, []),
+			},
+			{
 				id: 'picked',
 				label: 'Files picked, choosing who',
 				screen: (
 					<ScreenShell
-						title="Send"
-						back
-						action={
-							<>
-								{S('Share a link', 'ghost')}
-								{P('Send to Sara + 1')}
-							</>
-						}
+						title="Send to who?"
+						action={P('Send to Sara and Ayoub')}
 					>
-						{sel()}
+						<SelectionCard
+							title={source.title}
+							total={source.detail}
+							items={items}
+							onClear={() => {}}
+							onRemove={() => {}}
+						/>
 						<FaceRow
-							label="Send to"
+							large
 							contacts={[
 								...everyone,
 								{

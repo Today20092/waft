@@ -34,9 +34,9 @@ export const commands = {
 	holding: (options?: InvokeOptions) => typedError<Holding_Serialize, CoreError>(__TAURI_INVOKE("holding", undefined, options)),
 	dropHeld: (id: string, forDevice: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("drop_held", { id, forDevice }, options)),
 	/**
-	 *  Moves held sends to `dir` (`None`: the app's folder), then restarts to use
-	 *  it; picking the folder already in use changes nothing. The restart passes
-	 *  through `RunEvent::Exit`, which shuts the core down first.
+	 * Moves held sends to `dir` (`None`: the app's folder), then restarts to use
+	 * it; picking the folder already in use changes nothing. The restart passes
+	 * through `RunEvent::Exit`, which shuts the core down first.
 	 */
 	moveHeldDir: (dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("move_held_dir", { dir }, options)),
 	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
@@ -77,90 +77,90 @@ export const commands = {
 	retryFailed: (id: TransferId, to: Recipient[] | null, options?: InvokeOptions) => typedError<Retried_Serialize[], CoreError>(__TAURI_INVOKE("retry_failed", { id, to }, options)),
 	checkDelivery: (id: TransferId, to: Recipient, options?: InvokeOptions) => typedError<DeliveryCheck, CoreError>(__TAURI_INVOKE("check_delivery", { id, to }, options)),
 	/**
-	 *  Opens the system file picker (`media`: photos and videos) and describes the
-	 *  chosen files as items to send. Empty when the user cancels.
+	 * Opens the system file picker (`media`: photos and videos) and describes the
+	 * chosen files as items to send. Empty when the user cancels.
 	 */
 	pickFiles: (media: boolean, options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("pick_files", { media }, options)),
 	/**
-	 *  Opens the system folder picker. A path on desktop, a SAF tree URI on
-	 *  Android, and on iOS a copy in the app's Caches (to send; iOS receives
-	 *  into the app's own folder, so the receive screen doesn't offer this).
+	 * Opens the system folder picker. A path on desktop, a SAF tree URI on
+	 * Android, and on iOS a copy in the app's Caches (to send; iOS receives
+	 * into the app's own folder, so the receive screen doesn't offer this).
 	 */
 	pickFolder: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("pick_folder", undefined, options)),
 	/**
-	 *  Shows a received file or folder selected in the system file manager.
-	 *  Android has no "reveal": it opens the file or folder, or the Downloads app.
-	 *  iOS opens the Files app at it.
+	 * Shows a received file or folder selected in the system file manager.
+	 * Android has no "reveal": it opens the file or folder, or the Downloads app.
+	 * iOS opens the Files app at it.
 	 */
 	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
-	/**  Opens the phone's share sheet with `text` (a link to send someone, the log). */
+	/** Opens the phone's share sheet with `text` (a link to send someone, the log). */
 	shareText: (text: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("share_text", { text }, options)),
 	/**
-	 *  Items dropped or shared since the last call, one entry per share. Call at
-	 *  startup and on each `ExternalItemsWaiting` event.
+	 * Items dropped or shared since the last call, one entry per share. Call at
+	 * startup and on each `ExternalItemsWaiting` event.
 	 */
 	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<ExternalItems_Serialize[]>("take_external_items", undefined, options),
-	/**  Acknowledge a handled link, if any, and return the latest pending tap. */
+	/** Acknowledge a handled link, if any, and return the latest pending tap. */
 	takeExternalLink: (handled: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ExternalLink | null>("take_external_link", { handled }, options),
-	/**  Whether this device's firewall keeps others from connecting to Waft. */
+	/** Whether this device's firewall keeps others from connecting to Waft. */
 	firewallBlocksWaft: (options?: InvokeOptions) => typedError<FirewallBlock, CoreError>(__TAURI_INVOKE("firewall_blocks_waft", undefined, options)),
-	/**  Asks Windows (a UAC prompt) to let other devices connect to Waft. */
+	/** Asks Windows (a UAC prompt) to let other devices connect to Waft. */
 	allowThroughFirewall: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("allow_through_firewall", undefined, options)),
-	/**  Opens Windows' "Allow an app through the firewall" page. */
+	/** Opens Windows' "Allow an app through the firewall" page. */
 	openFirewallSettings: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("open_firewall_settings", undefined, options)),
-	/**  What the system allows Waft right now. */
+	/** What the system allows Waft right now. */
 	permissions: (options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("permissions", undefined, options)),
 	/**
-	 *  Shows the system's dialog for `permission`, or its settings page once the
-	 *  dialog can't show any more. Returns the permissions after the dialog; after
-	 *  the settings page, the UI checks again when it comes back.
+	 * Shows the system's dialog for `permission`, or its settings page once the
+	 * dialog can't show any more. Returns the permissions after the dialog; after
+	 * the settings page, the UI checks again when it comes back.
 	 */
 	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
-	/**  Returns why there was nothing to send, for the panel to say. */
+	/** Returns why there was nothing to send, for the panel to say. */
 	panel: (action: PanelAction_Deserialize, options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("panel", { action }, options)),
-	/**  Returns the offline network that can be joined by QR, if one is running. */
+	/** Returns the offline network that can be joined by QR, if one is running. */
 	currentHotspot: (options?: InvokeOptions) => typedError<Hotspot_Serialize | null, CoreError>(__TAURI_INVOKE("current_hotspot", undefined, options)),
-	/**  Starts this phone's offline network, or returns the one already running. */
+	/** Starts this phone's offline network, or returns the one already running. */
 	startHotspot: (options?: InvokeOptions) => typedError<Hotspot_Serialize, CoreError>(__TAURI_INVOKE("start_hotspot", undefined, options)),
-	/**  Stops this phone's offline network, if it runs. */
+	/** Stops this phone's offline network, if it runs. */
 	stopHotspot: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("stop_hotspot", undefined, options)),
 	/**
-	 *  Where the update stands, or `None` where this install isn't checked (Play,
-	 *  the App Store) and, on desktop, until the first check answers. Failing to
-	 *  reach the feed is an error: offline, or before the first stable release
-	 *  publishes one. `fresh` ("Check now") asks the feed now instead of reading
-	 *  the last check.
+	 * Where the update stands, or `None` where this install isn't checked (Play,
+	 * the App Store) and, on desktop, until the first check answers. Failing to
+	 * reach the feed is an error: offline, or before the first stable release
+	 * publishes one. `fresh` ("Check now") asks the feed now instead of reading
+	 * the last check.
 	 */
 	checkForUpdate: (fresh: boolean, options?: InvokeOptions) => typedError<UpdateInfo_Serialize | null, CoreError>(__TAURI_INVOKE("check_for_update", { fresh }, options)),
 	/**
-	 *  "Restart to update" and "Restart now": installs the downloaded update and
-	 *  restarts, downloading it first if it isn't yet. After a failure, "Try
-	 *  again": lets the next idle moment install it, or checks again now.
+	 * "Restart to update" and "Restart now": installs the downloaded update and
+	 * restarts, downloading it first if it isn't yet. After a failure, "Try
+	 * again": lets the next idle moment install it, or checks again now.
 	 */
 	installUpdate: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("install_update", undefined, options)),
-	/**  Waft Dev only (docs/android.md): the feed it asks for updates, if one was pasted. */
+	/** Waft Dev only (docs/android.md): the feed it asks for updates, if one was pasted. */
 	testFeed: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("test_feed", undefined, options)),
 	/**
-	 *  Waft Dev only: keeps `url` as the feed (empty: none) and asks it at once. An
-	 *  address that can't be read is an error, but it stays kept.
+	 * Waft Dev only: keeps `url` as the feed (empty: none) and asks it at once. An
+	 * address that can't be read is an error, but it stays kept.
 	 */
 	setTestFeed: (url: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_test_feed", { url }, options)),
-	/**  Whether Waft opens when the user signs in. Always false on phones. */
+	/** Whether Waft opens when the user signs in. Always false on phones. */
 	openAtLogin: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("open_at_login", undefined, options)),
 	/**
-	 *  Turns opening at login on or off, and returns the state the OS now reports.
-	 *  On macOS only the user can undo a "no" in System Settings, so turning it on
-	 *  then returns `false` and opens the page where they can.
+	 * Turns opening at login on or off, and returns the state the OS now reports.
+	 * On macOS only the user can undo a "no" in System Settings, so turning it on
+	 * then returns `false` and opens the page where they can.
 	 */
 	setOpenAtLogin: (on: boolean, options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("set_open_at_login", { on }, options)),
 	/**
-	 *  The crash note from the last run, exactly as it would be sent; `None` if
-	 *  the last run didn't crash.
+	 * The crash note from the last run, exactly as it would be sent; `None` if
+	 * the last run didn't crash.
 	 */
 	pendingCrash: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pending_crash", undefined, options),
-	/**  Deletes the crash note, sent or not. */
+	/** Deletes the crash note, sent or not. */
 	dismissCrash: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_crash", undefined, options),
-	/**  The recent log, redacted, under a line naming this version and system. */
+	/** The recent log, redacted, under a line naming this version and system. */
 	recentLog: (options?: InvokeOptions) => typedError<string, CoreError>(__TAURI_INVOKE("recent_log", undefined, options)),
 };
 
@@ -171,6 +171,42 @@ export const events = {
 	externalLink: makeEvent<ExternalLink, ExternalLink>("external-link"),
 	hotspotStopped: makeEvent<HotspotStopped, HotspotStopped>("hotspot-stopped"),
 	updateChanged: makeEvent<UpdateChanged_Serialize, UpdateChanged_Deserialize>("update-changed"),
+};
+
+/** Built-in Tauri events */
+export const tauriEvents = {
+	/** A window was resized. Payload: the new inner size, in physical pixels. */
+	windowResized: makeEvent<{ width: number; height: number }>("tauri://resize"),
+	/** A window moved. Payload: the new outer position, in physical pixels. */
+	windowMoved: makeEvent<{ x: number; y: number }>("tauri://move"),
+	/** The user requested that a window close. */
+	windowCloseRequested: makeEvent<null>("tauri://close-requested"),
+	/** A window was destroyed. */
+	windowDestroyed: makeEvent<null>("tauri://destroyed"),
+	/** A window gained focus. */
+	windowFocus: makeEvent<null>("tauri://focus"),
+	/** A window lost focus. */
+	windowBlur: makeEvent<null>("tauri://blur"),
+	/** The scale factor of the monitor a window is on changed. Payload: the new scale factor and inner size, in physical pixels. */
+	windowScaleFactorChanged: makeEvent<{ scaleFactor: number; size: { width: number; height: number } }>("tauri://scale-change"),
+	/** The system or window theme changed. */
+	windowThemeChanged: makeEvent<"light" | "dark">("tauri://theme-changed"),
+	/** A window was created. */
+	windowCreated: makeEvent<{ label: string }>("tauri://window-created"),
+	/** A window's event loop was suspended. Mobile only. */
+	windowSuspended: makeEvent<null>("tauri://suspended"),
+	/** A window's event loop was resumed. Mobile only. */
+	windowResumed: makeEvent<null>("tauri://resumed"),
+	/** A webview was created. */
+	webviewCreated: makeEvent<{ label: string }>("tauri://webview-created"),
+	/** The user dragged files onto a window. Payload: the dragged paths and the pointer position. */
+	dragEnter: makeEvent<{ paths: string[]; position: { x: number; y: number } }>("tauri://drag-enter"),
+	/** The user is moving dragged files over a window. Payload: the pointer position. */
+	dragOver: makeEvent<{ position: { x: number; y: number } }>("tauri://drag-over"),
+	/** The user dropped files onto a window. Payload: the dropped paths and the pointer position. */
+	dragDrop: makeEvent<{ paths: string[]; position: { x: number; y: number } }>("tauri://drag-drop"),
+	/** The drag operation left a window or was cancelled. */
+	dragLeave: makeEvent<null>("tauri://drag-leave"),
 };
 
 /* Types */
@@ -824,8 +860,11 @@ export type HeldCopy = {
 	holderName: string,
 };
 
-/**  Whose send it is: one of the user's own devices, or a contact's. */
-export type HeldFor = "myDevices" | "contacts";
+/**
+ *  Whose send it is: one of the user's own devices, a contact's, or, in
+ *  volunteer mode, a stranger's (#298).
+ */
+export type HeldFor = "myDevices" | "contacts" | "strangers";
 
 /**  One send this device holds. It never knows file names or contents. */
 export type HeldSend = HeldSend_Serialize | HeldSend_Deserialize;
@@ -2121,6 +2160,9 @@ export type SettingsPatch_Deserialize = {
 	wakeByPush?: boolean | null,
 	bluetoothNearby?: boolean | null,
 	appsMaySend?: boolean | null,
+	askedSetup?: boolean | null,
+	askedOpenAtLogin?: boolean | null,
+	askedToHold?: boolean | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -2155,6 +2197,9 @@ export type SettingsPatch_Serialize = {
 	wakeByPush: boolean | null,
 	bluetoothNearby: boolean | null,
 	appsMaySend: boolean | null,
+	askedSetup: boolean | null,
+	askedOpenAtLogin: boolean | null,
+	askedToHold: boolean | null,
 };
 
 export type Settings_Deserialize = {
@@ -2241,6 +2286,13 @@ export type Settings_Deserialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby?: boolean,
+	/**
+	 *  Questions Waft asks once on this device, whatever the answer. Kept here
+	 *  because a power cut can make a web view lose its own storage (#933).
+	 */
+	askedSetup?: boolean,
+	askedOpenAtLogin?: boolean,
+	askedToHold?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -2327,6 +2379,13 @@ export type Settings_Serialize = {
 	 *  screen (ADR 0025). Off until the user asks: the system asks them too.
 	 */
 	bluetoothNearby: boolean,
+	/**
+	 *  Questions Waft asks once on this device, whatever the answer. Kept here
+	 *  because a power cut can make a web view lose its own storage (#933).
+	 */
+	askedSetup: boolean,
+	askedOpenAtLogin: boolean,
+	askedToHold: boolean,
 };
 
 /**  One device in a contact's My devices, as they shared it. */

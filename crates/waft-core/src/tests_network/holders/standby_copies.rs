@@ -68,11 +68,11 @@ async fn holder_copy_after_failed_record_survives_a_crash() {
     saved_before_restart(true).await;
 }
 
-/// The sender's app goes to the background partway, and its holder delivers the
-/// copy meanwhile: back again, the send ends without a second one (#758).
-#[tokio::test(flavor = "multi_thread")]
-async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
-    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+/// Alpha sends a big file to Romeo beside a holder's copy, and its app goes to
+/// the background partway. Returns the devices, the file, the send, and the
+/// receive, which waits.
+async fn paused_beside_a_copy() -> ([Device; 3], SendItem, TransferId, TransferId) {
+    let (a, h, mut r) = right_away_holder_and_online_contact().await;
     let big = a.big_file("big.bin", 64);
     let to = vec![Recipient::Contact { id: r.id() }];
     let sent = a.core.send(vec![big.clone()], to).await.unwrap();
@@ -82,15 +82,52 @@ async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
     r.core.respond_to_offer(&offer.id, true).unwrap();
     r.progress(&offer.id).await;
     a.core.set_backgrounded(true);
-    assert_ne!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    r.until(|core| {
+        let list = core.transfers();
+        let direct = list.iter().find(|t| t.id == offer.id).unwrap();
+        let mut states = direct.states.values();
+        states.any(|s| *s == RecipientState::Waiting)
+    })
+    .await;
+    ([a, h, r], big, transfer, offer.id)
+}
 
+/// `h` may offer `r` the copy it keeps for `a`, as once `a` is offline.
+fn offer_the_copy(a: &Device, h: &Device, r: &Device) {
     let store = &h.core.inner.held;
     let copy = &store.list()[0].id;
     assert!(store.set_standby(copy, &r.id().0, &a.id().0, false));
     store.wake.notify_one();
+}
+
+/// The person here cancels a paused receive (#886): the holder's copy hears a
+/// no too.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_paused_receive_covers_the_holders_copy() {
+    let ([a, h, mut r], _, _, got) = paused_beside_a_copy().await;
+    r.core.cancel_transfer(&got).unwrap();
+    assert_eq!(r.finished(&got).await, TransferOutcome::Cancelled);
+    offer_the_copy(&a, &h, &r);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert!(r.core.questions().offers.is_empty(), "asked again");
+    assert!(!saved_names(&r).contains(&"big.bin".to_owned()));
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The sender's app goes to the background partway, and its holder delivers the
+/// copy meanwhile: back again, the send ends without a second one (#758).
+#[tokio::test(flavor = "multi_thread")]
+async fn holder_copy_saved_during_a_pause_is_not_sent_again() {
+    let ([mut a, h, mut r], big, transfer, got) = paused_beside_a_copy().await;
+    offer_the_copy(&a, &h, &r);
     let held = r.asked().await;
     r.core.respond_to_offer(&held.id, true).unwrap();
     assert_eq!(r.finished(&held.id).await, TransferOutcome::Completed);
+    r.until(|core| !core.inner.transfers.is_running(&got)).await;
+    let rows: Vec<_> = r.core.history().into_iter().map(|h| h.id).collect();
+    assert_eq!(rows, [held.id], "the holder's copy has the row");
 
     a.core.set_backgrounded(false);
     assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);
@@ -158,58 +195,6 @@ async fn saved_before_restart(fail: bool) {
     }
     h.core.shutdown().await;
     r.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn holder_copy_upgrade_keeps_a_local_decline_for_a_shared_standby() {
-    check_old_decline(true).await;
-    check_old_decline(false).await;
-}
-
-async fn check_old_decline(shared: bool) {
-    let (mut a, r) = paired().await;
-    make_mine(&a, &r).await;
-    r.core
-        .patch_settings(SettingsPatch {
-            auto_accept_from_my_devices: Some(false),
-            ..Default::default()
-        })
-        .unwrap();
-    let h = Device::start("Holder").await;
-    pair(&mut a, &h).await;
-    let target = net::parse_id(&r.id().0).unwrap();
-    let attempt = TransferId::random();
-    let inner = &a.core.inner;
-    let plain = inner
-        .import(&[a.file("upgrade.txt", b"upgrade")])
-        .await
-        .unwrap();
-    let mut recipients = vec![target];
-    if shared {
-        recipients.push(net::parse_id(&h.id().0).unwrap());
-    }
-    let content = inner
-        .seal_copy(&plain, &recipients, Some(&attempt))
-        .await
-        .unwrap();
-    keep_for_offer(&a, &h, &r, &content).await;
-    r.core.shutdown().await;
-    let legacy = iroh_blobs::Hash::new(format!("{} {}", a.id().0, attempt.0));
-    crate::platform::save_json(r.storage.as_ref(), "held_declined", &[legacy]).unwrap();
-    let r = r.restart().await;
-    let store = &h.core.inner.held;
-    assert!(store.set_standby(&content.root.to_string(), &r.id().0, &a.id().0, false));
-    store.wake.notify_one();
-    h.until(|_| store.list().is_empty() || !r.core.questions().offers.is_empty())
-        .await;
-    assert_eq!(
-        r.core.questions().offers.is_empty(),
-        shared,
-        "only a shared standby inherits the old decline"
-    );
-    for d in [a, h, r] {
-        d.core.shutdown().await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

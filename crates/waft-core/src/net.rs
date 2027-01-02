@@ -23,7 +23,8 @@ use crate::transfer::Route;
 /// The retired `waft/control/1` ALPN, answered only to tell older Wafts to update.
 pub(crate) const LEGACY_CONTROL_ALPN: &[u8] = b"waft/control/1";
 
-const DEVICE_KEY: &str = "device-key";
+/// The secret that is this device's identity ([`Platform::load_secret`]).
+pub const DEVICE_KEY: &str = "device-key";
 
 /// Changes a test endpoint's builder, given the endpoint's id.
 #[cfg(test)]
@@ -259,7 +260,7 @@ fn quic(stream: u32, conn: u32) -> QuicTransportConfig {
     let builder = builder
         .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()));
     match mobile_keep_alive() {
-        // Presence holds one control connection per contact; keep it from idling out.
+        // Presence holds one session per contact; keep it from idling out.
         None => builder.keep_alive_interval(Duration::from_secs(10)),
         // iroh caps each path at a 5 s ping and 15 s idle (it ignores larger
         // per-path values with a warning); these are the connection's.

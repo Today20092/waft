@@ -580,21 +580,31 @@ impl Contacts {
         })
     }
 
-    pub(crate) fn forget(&self, id: &ContactId) -> Result<()> {
+    /// Takes `id` off the list. `unpair` runs first and under the list's lock:
+    /// if it or the save fails, the contact stays listed, so no device is gone
+    /// from the list but still let in.
+    pub(crate) fn forget(
+        &self,
+        id: &ContactId,
+        unpair: impl FnOnce(&Contact) -> Result<()>,
+    ) -> Result<()> {
         self.change(|list| {
-            let before = list.len();
-            list.retain(|c| &c.id != id);
-            if list.len() == before {
-                Err(CoreError::not_found("contact"))
-            } else {
-                Ok(())
-            }
+            let at = (list.iter().position(|c| &c.id == id))
+                .ok_or_else(|| CoreError::not_found("contact"))?;
+            unpair(&list[at])?;
+            list.remove(at);
+            Ok(())
         })
     }
 
-    /// Adds or replaces a contact. A new one past [`MAX_CONTACTS`] is refused.
+    /// Puts a contact there for a test. Waft itself uses the calls below, which
+    /// can't write back a copy that is out of date.
+    #[cfg(test)]
     pub(crate) fn upsert(&self, contact: Contact) -> Result<()> {
-        self.upsert_all(vec![contact]).map(|_| ())
+        match self.merge(|_| (Vec::new(), vec![contact]))?.len() {
+            0 => Err(too_many()),
+            _ => Ok(()),
+        }
     }
 
     /// Adds `contact` unless there is one already: both sides can call at once.
@@ -611,15 +621,19 @@ impl Contacts {
         })
     }
 
-    /// Adds or replaces each contact in one write and one event; the ones it
-    /// took, in order. A contact past [`MAX_CONTACTS`] is left out.
-    pub(crate) fn upsert_all(&self, contacts: Vec<Contact>) -> Result<Vec<ContactId>> {
+    /// Forgets and saves the contacts that `plan` picks, in one write and one
+    /// event; the ones it saved, in order. `plan` sees the list as it is, and no
+    /// change comes in before its own is made, so don't call contacts from it.
+    /// A new contact past [`MAX_CONTACTS`] is left out.
+    pub(crate) fn merge(
+        &self,
+        plan: impl FnOnce(&[Contact]) -> (Vec<ContactId>, Vec<Contact>),
+    ) -> Result<Vec<ContactId>> {
         let mut taken = Vec::new();
-        if contacts.is_empty() {
-            return Ok(taken);
-        }
         self.change(|list| {
-            for contact in contacts {
+            let (forget, save) = plan(list);
+            list.retain(|c| !forget.contains(&c.id));
+            for contact in save {
                 let id = contact.id.clone();
                 let full = list.len() >= MAX_CONTACTS;
                 match list.iter_mut().find(|c| c.id == contact.id) {
@@ -629,14 +643,31 @@ impl Contacts {
                 }
                 taken.push(id);
             }
-            if taken.is_empty() {
-                return Err(CoreError::invalid(format!(
-                    "Waft keeps at most {MAX_CONTACTS} contacts. Forget one to add another."
-                )));
-            }
             Ok(())
         })?;
         Ok(taken)
+    }
+
+    /// Edits the contact `id`, or `new` if there is none, in one step: a change
+    /// that comes in meanwhile, such as an ask to join My devices, isn't lost.
+    pub(crate) fn update_or_add(
+        &self,
+        id: &ContactId,
+        new: impl FnOnce() -> Contact,
+        edit: impl FnOnce(&mut Contact),
+    ) -> Result<()> {
+        self.change(|list| {
+            let at = match list.iter().position(|c| &c.id == id) {
+                Some(at) => at,
+                None if list.len() >= MAX_CONTACTS => return Err(too_many()),
+                None => {
+                    list.push(new());
+                    list.len() - 1
+                }
+            };
+            edit(&mut list[at]);
+            Ok(())
+        })
     }
 
     /// The live presence link to `peer`, if it is online.
@@ -933,6 +964,12 @@ fn link_outcome(old: Option<OldLink>, preferred: bool) -> Linked {
     }
 }
 
+fn too_many() -> CoreError {
+    CoreError::invalid(format!(
+        "Waft keeps at most {MAX_CONTACTS} contacts. Forget one to add another."
+    ))
+}
+
 /// A name with something visible in it, after [`text::clean_name`].
 fn valid_name(name: &str) -> Result<String> {
     let name = text::clean_name(name);
@@ -957,30 +994,34 @@ impl Inner {
         kind: DeviceKind,
     ) -> Result<ContactId> {
         let id = ContactId(peer.to_string());
-        let mut contact = self.contacts.get(&id).unwrap_or_else(|| {
-            let mut new = Contact::new(id.clone(), name, kind);
-            new.holder_only = self.platform.headless();
-            new
-        });
-        contact.blocked = false;
-        contact.introduced = false;
-        contact.paired_at_ms = now_ms();
-        contact.touch();
-        if let Ok(name) = valid_name(name) {
-            contact.own_name = name.clone();
-            if !contact.renamed {
-                contact.name = name;
-            }
-        }
+        let holder_only = self.platform.headless();
         // A headless holder asks to join My devices before the link is kept,
         // so the greeting on whichever link wins carries the ask (#427).
-        if self.platform.headless_invite() == crate::HeadlessInvite::Owner
-            && contact.kind == ContactKind::Person
-            && contact.my_device_request.is_none()
-        {
-            contact.my_device_request = Some(MyDeviceRequest::Sent);
-        }
-        self.contacts.upsert(contact)?;
+        let asks = self.platform.headless_invite() == crate::HeadlessInvite::Owner;
+        let new = || {
+            let mut new = Contact::new(id.clone(), name, kind);
+            new.holder_only = holder_only;
+            new
+        };
+        // In one step: a device paired again over a live link can ask to join
+        // My devices while this runs, and it asks only once (#892).
+        self.contacts.update_or_add(&id, new, |contact| {
+            contact.blocked = false;
+            contact.introduced = false;
+            contact.paired_at_ms = now_ms();
+            contact.touch();
+            if let Ok(name) = valid_name(name) {
+                contact.own_name = name.clone();
+                if !contact.renamed {
+                    contact.name = name;
+                }
+            }
+            if asks && contact.kind == ContactKind::Person && contact.my_device_request.is_none() {
+                contact.my_device_request = Some(MyDeviceRequest::Sent);
+            }
+            // A sync that forgot the old contact may have unpaired it just now.
+            self.import_paired_contact(contact);
+        })?;
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
         Ok(id)
@@ -1504,7 +1545,7 @@ fn holders_to_meet(contacts: &[Contact], me: &str, removed: &[(String, u64)]) ->
     meet
 }
 
-/// Keeps a control connection to every contact that is reachable, so presence
+/// Keeps a PeerDrop session to every contact that is reachable, so presence
 /// and sends use a warm route.
 pub(crate) async fn run_presence(inner: Weak<Inner>) {
     let Some((wake, redial)) = inner
@@ -2121,11 +2162,11 @@ mod tests {
         assert_ne!(saved(), before, "a real change still saves");
 
         let mut events = c.events.subscribe();
-        let taken = c.upsert_all(vec![contact("b"), contact("c")]).unwrap();
+        let batch = vec![contact("b"), contact("c")];
+        let taken = c.merge(|_| (Vec::new(), batch)).unwrap();
         assert_eq!(taken.len(), 2);
         assert_eq!(events.len(), 1, "one event for the batch");
         assert!(matches!(events.try_recv(), Ok(CoreEvent::Contacts(l)) if l.len() == 3));
-        assert!(c.upsert_all(Vec::new()).unwrap().is_empty());
     }
 
     #[test]
@@ -2198,8 +2239,8 @@ mod tests {
     fn forget_removes_once() {
         let (c, _) = contacts();
         let id = ContactId("a".into());
-        c.forget(&id).unwrap();
+        c.forget(&id, |_| Ok(())).unwrap();
         assert!(c.list().is_empty());
-        assert!(c.forget(&id).is_err());
+        assert!(c.forget(&id, |_| Ok(())).is_err());
     }
 }

@@ -13,6 +13,7 @@ use crate::pairing::Flow;
 use crate::*;
 
 mod bench;
+mod codes;
 mod devices;
 mod discovery;
 mod drop_folders;
@@ -20,6 +21,7 @@ mod holders;
 mod links;
 mod offers;
 mod pairings;
+mod paused_sends;
 mod queued_sends;
 mod receiving;
 mod rest;
@@ -100,6 +102,8 @@ pub(crate) struct TestPlatform {
     invite: Mutex<HeadlessInvite>,
     /// When set, the next item read waits for it: an import that takes a while.
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// Taken by the next read of its file; see [`stall_source`].
+    stall: Mutex<Option<Stall>>,
     /// The push ID this device gives Contacts, as Android with Play Services would.
     pub(crate) push: Mutex<Option<String>>,
     /// The push IDs this device asked to wake: the fake push seam.
@@ -122,6 +126,13 @@ pub(crate) struct TestPlatform {
 
 /// After this many bytes, wait for a signal or fail if there's no signal.
 type WriteStop = Arc<Mutex<Option<(u64, Option<Arc<tokio::sync::Notify>>)>>>;
+
+/// A file to send that stalls: once let go, it gives its first bytes and never ends.
+struct Stall {
+    path: String,
+    bytes: u64,
+    go: tokio::sync::oneshot::Receiver<()>,
+}
 
 /// Says it was reached, then waits to be let through.
 type Gate = (
@@ -367,6 +378,7 @@ impl TestPlatform {
             headless: Default::default(),
             invite: Mutex::new(HeadlessInvite::Owner),
             gate: Mutex::default(),
+            stall: Mutex::default(),
             push: Mutex::default(),
             wakes: Mutex::default(),
             no_wake: Default::default(),
@@ -442,7 +454,20 @@ impl Platform for TestPlatform {
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
         let gate = self.gate.lock().unwrap().take();
+        let stall = (self.stall.lock().unwrap())
+            .take_if(|s| matches!(&source, ItemSource::Path { path } if *path == s.path));
         Box::pin(async move {
+            if let Some(Stall { path, bytes, go }) = stall {
+                let _ = go.await;
+                let mut data = std::fs::read(path).unwrap();
+                let size = data.len() as u64;
+                data.truncate(bytes as usize);
+                let (tx, chunks) = tokio::sync::mpsc::channel(1);
+                tx.try_send(Ok(data)).unwrap();
+                // Dropping `tx` would end the file.
+                tokio::spawn(async move { tx.closed().await });
+                return Ok(ItemData::Chunks { size, chunks });
+            }
             if let Some(gate) = gate {
                 let _ = gate.await;
             }
@@ -547,7 +572,17 @@ impl Device {
     pub(crate) async fn start_with_radio(name: &str, radio: Arc<dyn PeerLink>) -> Self {
         let platform = TestPlatform::new(name, DeviceKind::Phone);
         *platform.radio.lock().unwrap() = Some(radio);
-        let device = Self::open(platform, Arc::default()).await;
+        // The hotspot is its only network. Another route between the two, over
+        // this PC's own Wi-Fi or VPN, would outlive it, and Waft rightly keeps
+        // that.
+        let only_hotspot: net::EndpointHook = Arc::new(|builder, _| {
+            builder
+                .clear_ip_transports()
+                .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+        });
+        let open = Self::open(platform, Arc::default());
+        let device = net::ENDPOINT_HOOK.scope(only_hotspot, open).await;
         let node = &device.core.inner.node;
         for mdns in [&node.mdns, &node.peerdrop_mdns] {
             mdns.off.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1117,6 +1152,23 @@ pub(crate) fn stop_writes_after(a: &Device, bytes: u64, hang: bool) -> Arc<tokio
     let resume = Arc::new(tokio::sync::Notify::new());
     *a.platform.sink_stop.lock().unwrap() = Some((bytes, hang.then(|| resume.clone())));
     resume
+}
+
+/// Makes the next read of `item` on `b` wait for the returned sender, then give
+/// only its first `bytes`. The receiver can't finish the file, so a cancel wins
+/// however late it takes effect (#829). Call it once the offer is there:
+/// listing the files for the offer opens them too.
+fn stall_source(b: &Device, item: &SendItem, bytes: u64) -> tokio::sync::oneshot::Sender<()> {
+    let ItemSource::Path { path } = &item.source else {
+        panic!("not a file: {item:?}")
+    };
+    let (let_go, go) = tokio::sync::oneshot::channel();
+    *b.platform.stall.lock().unwrap() = Some(Stall {
+        path: path.clone(),
+        bytes,
+        go,
+    });
+    let_go
 }
 
 /// Sends `items` from `b` to `a`, whose write fails 3 MiB in; returns the

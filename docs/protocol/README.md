@@ -42,7 +42,7 @@ To hand files to a person, run `peerdrop token create --share ./album --link-fil
 | Waft (PeerDrop v2) | Other PeerDrop v2 apps                  | yes    | Direct sends, fetches, capability tokens, discovery, and any open extensions both sides list (`x-text`, `x-drop-folder`, `x-hold`, `x-pake-pair`, `x-short-code`). |
 | Waft (PeerDrop v2) | PeerDrop v1 apps                        | yes    | Waft still answers `/peerdrop/1` (frozen). Links Waft creates under **Settings > App access** are v2 links.                                                        |
 | Waft (PeerDrop v2) | Older Waft (0.15.0 and earlier)         | no     | Replaces `waft/control/1`. Older Waft versions need to update before they can send or pair; Waft asks them to update on connect.                                   |
-| Waft (PeerDrop v2) | LocalSend v2 and Magic Wormhole clients | yes    | Unchanged (ADR 0009).                                                                                                                                              |
+| Waft (PeerDrop v2) | LocalSend v2 and Magic Wormhole clients | yes    | As before (ADR 0009).                                                                                                                                              |
 
 When you update an existing Waft install to PeerDrop v2, your Contacts, My devices, History, Drop folders, rules and held sends carry over automatically on first launch.
 

@@ -18,7 +18,10 @@ use crate::history::now_ms;
 use crate::platform::{DeviceKind, Platform, Storage, load_json, lock, save_json};
 
 mod files;
+mod volunteer;
 pub(crate) use files::Files;
+pub(crate) use volunteer::{Delivery, Passage, Volunteers};
+pub use volunteer::{Volunteer, VolunteerState, Volunteering};
 
 /// A recipient's signed word that it has a held send (#321): its device key
 /// signs the send's root and the device it was for. The sender closes a held
@@ -58,6 +61,11 @@ impl Receipt {
     }
 }
 
+/// What a held send takes of a limit: its files, record and header.
+fn cost(size: u64, header: Option<&crate::seal::Sealed>) -> u64 {
+    size.saturating_add(OVERHEAD + header.map_or(0, crate::seal::Sealed::len))
+}
+
 /// How a held send ended, as its holder tells the sender.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum HeldOutcome {
@@ -86,6 +94,7 @@ impl HeldOutcome {
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
 const COPY_NOTICES: &str = "held_copy_notices";
+const LAST_DELIVERY: &str = "held_last_delivery";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The outer deadline shared by all copies, even on different holders.
@@ -98,21 +107,29 @@ pub(crate) fn hold_limit(now: u64) -> u64 {
 const MAX_HELD: u64 = 500;
 /// What each held send costs beside its files, against the storage limit: its
 /// record and listing, so empty sends can't pile up for free (#483).
-#[cfg(not(target_family = "wasm"))]
 pub(crate) const OVERHEAD: u64 = 64 << 10;
 /// One contact's sends take at most this part (a half) of a holder's space
 /// and count, so there is room left for others (#726).
 #[cfg(not(target_family = "wasm"))]
 const CONTACT_SHARE: u64 = 2;
+/// A stranger's sealed header may be this long, as every record is saved with
+/// its header whenever one changes.
+#[cfg(not(target_family = "wasm"))]
+const STRANGER_HEADER: u64 = 64 << 10;
+/// Free disk space strangers never use, on top of what trusted sends may
+/// still need.
+const DISK_SPARE: u64 = 1 << 30;
 /// The most other holders a sender may name for one send.
 const MAX_COPIES: usize = 8;
 
-/// Whose send it is: one of the user's own devices, or a contact's.
+/// Whose send it is: one of the user's own devices, a contact's, or, in
+/// volunteer mode, a stranger's (#298).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum HeldFor {
     MyDevices,
     Contacts,
+    Strangers,
 }
 
 /// One send this device holds. It never knows file names or contents.
@@ -146,6 +163,16 @@ pub struct Holding {
     /// The chosen held-sends folder isn't there (an unplugged drive): holding
     /// is paused until it is back. Its sends are kept.
     pub folder_missing: bool,
+}
+
+/// What [`crate::Core::prune_held`] deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pruned {
+    pub sends: usize,
+    pub bytes: u64,
+    /// Data folders on disk that belonged to no held send.
+    pub leftovers: usize,
 }
 
 /// A held send and its sealed header, which the recipient needs to open it.
@@ -183,6 +210,9 @@ pub(crate) struct Notice {
     /// The recipient's receipt for a delivered send, passed on (#321).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<Receipt>,
+    /// For a stranger's send: these never push out the others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stranger: bool,
 }
 
 /// A second copy this holder made (#322), kept until the send's sender hears
@@ -207,6 +237,8 @@ pub(crate) enum Which<'a> {
     MyDevices,
     /// Everything past its expiry at this time, in ms.
     ExpiredBy(u64),
+    /// Everything, also what is still arriving.
+    All,
 }
 
 /// Metadata reserved along with the ciphertext. None of it may lag behind
@@ -234,10 +266,14 @@ pub(crate) struct HeldStore {
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
     copy_notices: Mutex<Vec<CopyNotice>>,
+    /// When this holder last delivered a held send, in ms.
+    last_delivery: Mutex<Option<u64>>,
     /// Holder side: sends their sender cancelled, by root and device, so an
     /// offer still waiting for its answer is taken back without saying "done".
     /// The holding loop drops those no running offer will take.
     cancelled: Mutex<std::collections::HashSet<(String, String)>>,
+    /// What strangers may use, and did.
+    pub(crate) volunteers: Arc<Volunteers>,
     /// A move to another folder runs or is done: new sends are refused until
     /// the restart, since their data would land in the store being left.
     moving: std::sync::atomic::AtomicBool,
@@ -253,7 +289,9 @@ impl HeldStore {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
         let copy_notices = load_json(storage.as_ref(), COPY_NOTICES);
+        let last_delivery = load_json(storage.as_ref(), LAST_DELIVERY);
         Self {
+            volunteers: Volunteers::load(storage.clone()),
             storage,
             events,
             platform,
@@ -262,6 +300,7 @@ impl HeldStore {
             items: Mutex::new(items),
             notices: Mutex::new(notices),
             copy_notices: Mutex::new(copy_notices),
+            last_delivery: Mutex::new(last_delivery),
             cancelled: Mutex::default(),
             moving: Default::default(),
         }
@@ -275,8 +314,39 @@ impl HeldStore {
             .collect()
     }
 
+    /// Without strangers' sends, which have a limit of their own.
     pub(crate) fn used(&self) -> u64 {
-        lock(&self.items).iter().map(|r| r.send.size).sum()
+        (lock(&self.items).iter().map(|r| &r.send))
+            .filter(|h| h.group != HeldFor::Strangers)
+            .map(|h| h.size)
+            .sum()
+    }
+
+    /// What strangers use of what this volunteer gives.
+    /// `limit`: the space trusted sends may take.
+    pub(crate) fn volunteering(&self, limit: u64) -> Volunteering {
+        let items = lock(&self.items);
+        let held: Vec<u64> = (items.iter())
+            .filter(|r| r.send.group == HeldFor::Strangers)
+            .map(|r| cost(r.send.size, r.header.as_ref()))
+            .collect();
+        let mut now = self.volunteers.now(&held, now_ms());
+        let dir = self.volunteers.limits().dir;
+        if now.state == VolunteerState::Taking
+            && !self.disk_has_room(&items, dir.as_deref(), OVERHEAD, limit)
+        {
+            now.state = VolunteerState::Full;
+        }
+        now
+    }
+
+    /// The delivery of a send held for a stranger; `None` for any other.
+    pub(crate) fn delivery(&self, id: &str, for_device: &str) -> Option<Arc<Delivery>> {
+        let items = lock(&self.items);
+        let theirs = |h: &&HeldSend| h.id == id && h.for_device == for_device;
+        let send = items.iter().map(|r| &r.send).find(theirs)?;
+        (send.group == HeldFor::Strangers)
+            .then(|| Delivery::new(self.volunteers.clone(), send.size))
     }
 
     /// A cancellation or expiry withdrew this offer without delivery.
@@ -387,7 +457,9 @@ impl HeldStore {
         from: &str,
         copies: Vec<String>,
     ) -> bool {
-        let theirs = self.find_from(id, for_device, from).is_some();
+        // A volunteer keeps the only copy, and dials nobody a stranger names.
+        let theirs =
+            (self.find_from(id, for_device, from)).is_some_and(|h| h.group != HeldFor::Strangers);
         // Untrusted: only device ids, and few, so the holder dials no crowd.
         let copies = copies
             .into_iter()
@@ -438,11 +510,12 @@ impl HeldStore {
                         for_device: h.for_device.clone(),
                         outcome,
                         receipt: receipt.cloned(),
+                        stranger: h.group == HeldFor::Strangers,
                     });
                 }
             }
         }
-        keep_last(&mut next, NOTICES_KEEP);
+        keep_notices(&mut next);
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -463,6 +536,7 @@ impl HeldStore {
             for_device,
             outcome: HeldOutcome::Delivered,
             receipt: Some(receipt),
+            stranger: false,
         };
         let mut notices = lock(&self.notices);
         if notices.contains(&notice) {
@@ -470,7 +544,7 @@ impl HeldStore {
         }
         let mut next = notices.clone();
         next.push(notice);
-        keep_last(&mut next, NOTICES_KEEP);
+        keep_notices(&mut next);
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -490,13 +564,14 @@ impl HeldStore {
                 for_device: h.for_device.clone(),
                 outcome: HeldOutcome::Removed,
                 receipt: None,
+                stranger: h.group == HeldFor::Strangers,
             };
             // A cancel told again adds nothing.
             if !next.contains(&notice) {
                 next.push(notice);
             }
         }
-        keep_last(&mut next, NOTICES_KEEP);
+        keep_notices(&mut next);
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -615,28 +690,41 @@ impl HeldStore {
         if self.moving.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(CoreError::invalid("held sends are moving"));
         }
-        if items
-            .iter()
-            .any(|r| r.send.id == id && r.send.for_device == for_device)
-        {
+        let stranger = group == HeldFor::Strangers;
+        let same = |r: &Record| r.send.id == id && r.send.for_device == for_device;
+        // A stranger who took this send's id first doesn't keep a trusted one out.
+        let gives_way = |r: &Record| !stranger && r.send.group == HeldFor::Strangers && same(r);
+        if items.iter().any(|r| same(r) && !gives_way(r)) {
             return Err(CoreError::invalid("this send is already held"));
         }
-        let cost = |size: u64, header: Option<&crate::seal::Sealed>| {
-            size.saturating_add(OVERHEAD + header.map_or(0, crate::seal::Sealed::len))
-        };
         let new = cost(size, header.as_ref());
-        // Whether the sends `of` picks leave no room in 1/`share` of the space.
-        let full = |share: u64, of: &dyn Fn(&HeldSend) -> bool| {
-            let costs: Vec<u64> = (items.iter().filter(|r| of(&r.send)))
+        // Whether the sends `of` picks leave no room for this one. Strangers'
+        // and trusted sends never count against each other.
+        let full = |limit: u64, count: u64, of: &dyn Fn(&HeldSend) -> bool| {
+            let costs: Vec<u64> = (items.iter())
+                .filter(|r| (r.send.group == HeldFor::Strangers) == stranger && of(&r.send))
                 .map(|r| cost(r.send.size, r.header.as_ref()))
                 .collect();
-            costs.len() as u64 >= MAX_HELD / share
-                || costs.iter().sum::<u64>().saturating_add(new) > limit / share
+            costs.len() as u64 >= count || costs.iter().sum::<u64>().saturating_add(new) > limit
         };
-        let contact = incoming.as_ref().and_then(|h| h.contact.as_ref());
-        if full(1, &|_| true)
-            || contact.is_some_and(|c| full(CONTACT_SHARE, &|h| c.contains(&h.from_device)))
-        {
+        let volunteer = self.volunteers.limits();
+        let is_full = if stranger {
+            let count = u64::from(volunteer.max_sends);
+            header.as_ref().map_or(0, crate::seal::Sealed::len) > STRANGER_HEADER
+                || full(volunteer.limit_bytes, count, &|_| true)
+                || full(volunteer.sender_bytes, count, &|h| {
+                    h.from_device == from_device
+                })
+                || !self.disk_has_room(&items, volunteer.dir.as_deref(), new, limit)
+        } else {
+            let contact = incoming.as_ref().and_then(|h| h.contact.as_ref());
+            full(limit, MAX_HELD, &|_| true)
+                || contact.is_some_and(|c| {
+                    let (limit, count) = (limit / CONTACT_SHARE, MAX_HELD / CONTACT_SHARE);
+                    full(limit, count, &|h| c.contains(&h.from_device))
+                })
+        };
+        if is_full {
             return Err(CoreError::invalid("Desktop is full"));
         }
         // Untrusted: few, so a delivery dials no crowd.
@@ -647,7 +735,11 @@ impl HeldStore {
         // A shorter local policy may drop a copy early. Neither a relay nor
         // a clock far in the future can extend the previous holder's date.
         let now = now_ms();
-        let local = now.saturating_add(u64::from(keep_days) * DAY_MS);
+        let keep_ms = match stranger {
+            true => u64::from(volunteer.keep_hours) * (DAY_MS / 24),
+            false => u64::from(keep_days) * DAY_MS,
+        };
+        let local = now.saturating_add(keep_ms);
         let deadline_ms = incoming
             .as_ref()
             .and_then(|h| h.expires_at_ms)
@@ -666,6 +758,7 @@ impl HeldStore {
             ),
             None => (None, false, Vec::new(), None),
         };
+        let (gone, mut next): (Vec<_>, Vec<_>) = items.iter().cloned().partition(gives_way);
         let held = HeldSend {
             id,
             from_device,
@@ -675,7 +768,6 @@ impl HeldStore {
             group,
             copies,
         };
-        let mut next = items.clone();
         next.push(Record {
             send: held.clone(),
             deadline_ms: Some(deadline_ms),
@@ -686,7 +778,47 @@ impl HeldStore {
             standby,
         });
         self.commit(&mut items, next)?;
+        for files in gone.iter().filter_map(|r| r.files.as_ref()) {
+            self.delete_files(files);
+        }
         Ok(held)
+    }
+
+    /// Whether the disk strangers' sends go to has room for `new` more bytes,
+    /// after every send still arriving and all that trusted sends may still
+    /// take there: up to `limit`.
+    fn disk_has_room(
+        &self,
+        items: &[Record],
+        dir: Option<&std::path::Path>,
+        new: u64,
+        limit: u64,
+    ) -> bool {
+        if volunteer::missing(dir) {
+            return false;
+        }
+        let trusted_dir = self.blobs.held_dir();
+        let Some(free) = (match dir.or(trusted_dir) {
+            Some(dir) => crate::transfer::free_space(dir),
+            None => self.platform.free_space(),
+        }) else {
+            return true;
+        };
+        let shared = dir.is_none_or(|d| trusted_dir.is_none_or(|t| files::same_disk(d, t)));
+        let sum = |of: &dyn Fn(&Record) -> bool| -> u64 {
+            (items.iter().filter(|r| of(r)))
+                .map(|r| cost(r.send.size, r.header.as_ref()))
+                .sum()
+        };
+        let trusted = |r: &Record| r.send.group != HeldFor::Strangers;
+        let arriving = sum(&|r| !r.ready() && (shared || !trusted(r)));
+        let kept_free = if shared {
+            limit.saturating_sub(sum(&trusted))
+        } else {
+            0
+        };
+        let needed = [arriving, kept_free, DISK_SPARE];
+        needed.into_iter().fold(new, u64::saturating_add) <= free
     }
 
     /// Ends the held sends `which` picks, whatever the reason: drops their
@@ -724,12 +856,15 @@ impl HeldStore {
         notice: Option<HeldOutcome>,
         receipt: Option<&Receipt>,
     ) -> Result<Vec<HeldSend>> {
-        let sends = match which {
+        let removed = match which {
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
             Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
             Which::MyDevices => self.remove(|h| h.group == HeldFor::MyDevices),
-            Which::ExpiredBy(now) => self.remove(|h| {
-                let expired = h.expires_at_ms <= now;
+            Which::ExpiredBy(_) | Which::All => self.remove(|h| {
+                let expired = match which {
+                    Which::ExpiredBy(now) => h.expires_at_ms <= now,
+                    _ => true,
+                };
                 if expired {
                     // Mark before removal wakes an open offer. Expiry
                     // withdraws the question without claiming delivery.
@@ -738,18 +873,23 @@ impl HeldStore {
                 expired
             }),
         }?;
-        if sends.is_empty() {
-            return Ok(sends);
+        if removed.is_empty() {
+            return Ok(Vec::new());
         }
+        // The sender of one still arriving sees its hand-off fail. A notice
+        // would wait for it, and then end the copy it hands over next.
+        let arrived: Vec<_> = (removed.iter().filter(|r| r.ready()))
+            .map(|r| r.send.clone())
+            .collect();
         if let Some(outcome) = notice {
             let except = match which {
                 Which::Device(d) => vec![d],
                 _ => Vec::new(),
             };
-            self.tell(&sends, outcome, &except, receipt);
+            self.tell(&arrived, outcome, &except, receipt);
         }
         self.wake.notify_one();
-        Ok(sends)
+        Ok(removed.into_iter().map(|r| r.send).collect())
     }
 
     /// Drops what expired by `now`; its senders hear "Expired: not delivered".
@@ -759,6 +899,39 @@ impl HeldStore {
             .await
         {
             tracing::warn!("held sweep: {e}");
+        }
+    }
+
+    /// Deletes what expired, or everything with `all`, and the data folders
+    /// that belong to no held send. Safe beside running holds and deliveries.
+    pub(crate) async fn prune(&self, all: bool) -> Result<Pruned> {
+        // Its records are all that is known of the sends on that drive.
+        if all && self.blobs.held_missing() {
+            return Err(CoreError::invalid("the held sends folder is missing"));
+        }
+        let (which, outcome) = match all {
+            true => (Which::All, HeldOutcome::Removed),
+            false => (Which::ExpiredBy(now_ms()), HeldOutcome::Expired),
+        };
+        let gone = self.end(which, Some(outcome)).await?;
+        Ok(Pruned {
+            sends: gone.len(),
+            bytes: gone.iter().map(|h| h.size).sum(),
+            leftovers: self.sweep_files(),
+        })
+    }
+
+    /// When this holder last delivered a held send, in ms.
+    pub(crate) fn last_delivery(&self) -> Option<u64> {
+        *lock(&self.last_delivery)
+    }
+
+    pub(crate) fn delivered_now(&self) {
+        // Locked while it saves: sends to several devices end at once.
+        let mut last = lock(&self.last_delivery);
+        *last = Some(now_ms());
+        if let Err(e) = save_json(self.storage.as_ref(), LAST_DELIVERY, &*last) {
+            tracing::warn!("the last delivery's time wasn't saved: {e}");
         }
     }
 
@@ -787,21 +960,17 @@ impl HeldStore {
         }
     }
 
-    fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Vec<HeldSend>> {
+    fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Vec<Record>> {
         let mut items = lock(&self.items);
         let (removed, kept): (Vec<_>, Vec<_>) = items.iter().cloned().partition(|r| gone(&r.send));
         if !removed.is_empty() {
             self.commit(&mut items, kept)?;
         }
         drop(items);
-        let mut sends = Vec::with_capacity(removed.len());
-        for r in removed {
-            if let Some(files) = r.files {
-                self.delete_files(&files);
-            }
-            sends.push(r.send);
+        for files in removed.iter().filter_map(|r| r.files.as_ref()) {
+            self.delete_files(files);
         }
-        Ok(sends)
+        Ok(removed)
     }
 
     fn commit(&self, items: &mut Vec<Record>, next: Vec<Record>) -> Result<()> {
@@ -826,11 +995,13 @@ impl HeldStore {
         // A missing folder's sends are all incomplete; they are dropped by a move.
         if !self.blobs.held_missing() {
             let mut broken = std::collections::HashSet::new();
+            self.sweep_files();
             let records = lock(&self.items).clone();
-            self.sweep_files(&records);
             for record in records {
-                let held = record.send;
-                let whole = record.files.as_ref().is_some_and(|f| self.whole(f));
+                // On a strangers' drive that isn't there: it may come back.
+                let away = (record.files.as_ref()).is_some_and(|f| f.away() && record.ready());
+                let held = record.send.clone();
+                let whole = away || record.files.as_ref().is_some_and(|f| self.whole(f));
                 if !whole {
                     broken.insert((held.id, held.for_device));
                 }
@@ -853,6 +1024,16 @@ const NOTICES_KEEP: usize = 500;
 fn keep_last<T>(list: &mut Vec<T>, max: usize) {
     let extra = list.len().saturating_sub(max);
     list.drain(..extra);
+}
+
+/// Keeps the newest notices. Those of strangers' sends have fewer places of
+/// their own, so they never push out one of a trusted send.
+fn keep_notices(list: &mut Vec<Notice>) {
+    let (mut strangers, mut trusted): (Vec<_>, Vec<_>) = list.drain(..).partition(|n| n.stranger);
+    keep_last(&mut trusted, NOTICES_KEEP);
+    keep_last(&mut strangers, NOTICES_KEEP / 5);
+    trusted.append(&mut strangers);
+    *list = trusted;
 }
 
 /// The store a move left behind, deleted once it is no longer the one in use.
@@ -886,7 +1067,7 @@ impl HeldStore {
             return Ok(false);
         }
         let parent = target.parent().unwrap_or(&target);
-        if crate::transfer::free_space(parent).is_some_and(|free| free < self.used()) {
+        if crate::transfer::free_space(parent).is_some_and(|free| free < self.to_move()) {
             return Err(CoreError::invalid(
                 "that drive hasn't room for what is held",
             ));
@@ -1071,6 +1252,133 @@ mod tests {
         assert!(admit(&s, "one more", "kim", &["kim"], 0));
     }
 
+    /// Strangers and trusted sends never take each other's room, one stranger
+    /// has a share, and a notice for a stranger pushes out no other (#298).
+    #[tokio::test]
+    async fn strangers_have_room_of_their_own() {
+        let (s, _) = store();
+        let set = |change: &dyn Fn(&mut Volunteer)| {
+            let mut limits = Volunteer {
+                on: true,
+                ..Volunteer::default()
+            };
+            change(&mut limits);
+            s.volunteers.set(limits).unwrap();
+        };
+        let take = |id: &str, from: &str, size: u64, group| {
+            s.admit(
+                id.into(),
+                from.into(),
+                "to".into(),
+                size,
+                group,
+                7,
+                GB,
+                None,
+                Vec::new(),
+            )
+        };
+        let (strange, mine) = (HeldFor::Strangers, HeldFor::MyDevices);
+        set(&|l| {
+            l.limit_bytes = 10 * OVERHEAD;
+            l.sender_bytes = 4 * OVERHEAD;
+            l.keep_hours = 2;
+        });
+        let first = take("a", "sam", 3 * OVERHEAD, strange).unwrap();
+        let hours = (first.expires_at_ms - now_ms()) / (60 * 60 * 1000);
+        assert!((1..=2).contains(&hours));
+        assert!(take("b", "sam", 0, strange).is_err(), "sam's share");
+        // New identities get past the share, never past the total.
+        assert!(take("b", "sam2", 3 * OVERHEAD, strange).is_ok());
+        assert!(take("c", "sam3", 2 * OVERHEAD, strange).is_err());
+        assert!(take("d", "phone", GB - OVERHEAD, mine).is_ok(), "all of it");
+        assert!(take("e", "phone", 0, mine).is_err());
+        assert_eq!(s.used(), GB - OVERHEAD);
+        assert_eq!(s.to_move(), GB + 5 * OVERHEAD, "strangers' go along");
+        // The owner's being full changes nothing for strangers, nor back.
+        assert!(take("e", "sam3", OVERHEAD, strange).is_ok());
+        assert_eq!(s.volunteering(GB).state, VolunteerState::Full);
+        s.end(Which::For("d", "to"), None).await.unwrap();
+        // A stranger that took a send's id first gives way to a trusted one.
+        assert!(take("a", "phone", 1, mine).is_ok());
+        let a: Vec<_> = s.list().into_iter().filter(|h| h.id == "a").collect();
+        assert_eq!((a.len(), a[0].group), (1, mine));
+        assert!(take("a", "sam4", 1, strange).is_err());
+        // Nobody a stranger names is dialled.
+        let copy = iroh::SecretKey::generate().public().to_string();
+        assert!(!s.set_copies("b", "to", "sam2", vec![copy.clone()]));
+        assert!(s.set_copies("a", "to", "phone", vec![copy]));
+
+        s.end(Which::For("a", "to"), Some(HeldOutcome::Expired))
+            .await
+            .unwrap();
+        let strangers = HeldSend {
+            group: strange,
+            ..first
+        };
+        for _ in 0..NOTICES_KEEP + 1 {
+            s.tell(
+                std::slice::from_ref(&strangers),
+                HeldOutcome::Expired,
+                &[],
+                None,
+            );
+        }
+        let trusted = s.notices().iter().filter(|n| n.to == "phone").count();
+        assert_eq!(trusted, 1);
+        assert_eq!(s.notices().len(), 1 + NOTICES_KEEP / 5);
+    }
+
+    /// A strangers' folder of its own, its drive away and back.
+    #[tokio::test]
+    async fn strangers_sends_can_live_in_another_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = holding_data(&dir.path().join("data")).await;
+        let drive = dir.path().join("drive");
+        s.volunteers
+            .set(Volunteer {
+                on: true,
+                dir: Some(drive.clone()),
+                ..Volunteer::default()
+            })
+            .unwrap();
+        let mut files = Files::new_in(Some(drive.clone()));
+        let at = s.directory(&files).unwrap();
+        assert!(at.starts_with(&drive));
+        let hand_off = |files: &Files| HandOff {
+            expires_at_ms: None,
+            files: files.clone(),
+            standby: false,
+            relay: None,
+            push: None,
+            contact: None,
+        };
+        let take = |id: &str, files: &Files| {
+            let (id, from, to) = (id.into(), "sam".into(), "to".into());
+            let (group, incoming) = (HeldFor::Strangers, Some(hand_off(files)));
+            s.admit_record(id, from, to, 6, group, 7, GB, None, Vec::new(), incoming)
+        };
+        take("x", &files).unwrap();
+        assert_eq!(s.to_move(), 6, "only the phone's send: this one stays");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("0"), b"sealed").unwrap();
+        s.publish(&files, vec![6]).unwrap();
+        std::fs::create_dir_all(drive.join("held").join("ab".repeat(16))).unwrap();
+        s.sweep_orphans().await;
+        assert!(at.exists());
+        assert!(!drive.join("held").join("ab".repeat(16)).exists());
+
+        let away = dir.path().join("away");
+        std::fs::rename(&drive, &away).unwrap();
+        s.sweep_orphans().await;
+        assert!(s.list().iter().any(|h| h.id == "x"), "it may come back");
+        files = Files::new_in(Some(drive.clone()));
+        assert!(take("y", &files).is_err(), "never on another disk instead");
+        std::fs::rename(&away, &drive).unwrap();
+        s.end(Which::For("x", "to"), None).await.unwrap();
+        assert!(!at.exists());
+    }
+
     /// Empty sends still count against the limit, and against a cap on how
     /// many it keeps (#483).
     #[tokio::test]
@@ -1171,6 +1479,7 @@ mod tests {
                 for_device: "laptop".into(),
                 outcome,
                 receipt: None,
+                stranger: false,
             };
             assert_eq!(s.notices(), vec![notice]);
             // The holding loop hears of it.
@@ -1179,6 +1488,112 @@ mod tests {
                 .unwrap();
             s.blobs.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn prune_spares_what_is_live_unless_told_to_delete_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, whole) = holding_data(dir.path()).await;
+        // A second send is still arriving, and an old one left its folder behind.
+        let files = Files::new();
+        let arriving = s.directory(&files).unwrap();
+        let hand_off = HandOff {
+            expires_at_ms: None,
+            files: files.clone(),
+            standby: false,
+            relay: None,
+            push: None,
+            contact: None,
+        };
+        s.admit_record(
+            "b".into(),
+            "phone".into(),
+            "laptop".into(),
+            4,
+            HeldFor::MyDevices,
+            7,
+            10 * GB,
+            None,
+            Vec::new(),
+            Some(hand_off),
+        )
+        .unwrap();
+        let orphan = s.directory(&Files::new()).unwrap();
+        for dir in [&arriving, &orphan] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("0"), b"part").unwrap();
+        }
+
+        let leftovers = Pruned {
+            leftovers: 1,
+            ..Pruned::default()
+        };
+        assert_eq!(s.prune(false).await.unwrap(), leftovers);
+        assert!(whole.exists() && arriving.exists() && !orphan.exists());
+        assert_eq!(s.used(), 10);
+
+        let held = s.list().remove(0);
+        s.set_deadline(&held, now_ms());
+        let expired = s.prune(false).await.unwrap();
+        assert_eq!((expired.sends, expired.bytes, expired.leftovers), (1, 6, 0));
+        assert!(!whole.exists() && arriving.exists());
+
+        admit(&s, "c", "laptop", 5).unwrap();
+        let all = s.prune(true).await.unwrap();
+        assert_eq!((all.sends, all.bytes, all.leftovers), (2, 9, 0));
+        assert!(!arriving.exists());
+        // The send that was arriving can't come back.
+        assert!(s.publish(&files, vec![4]).is_err());
+        // Its sender hears nothing: a late notice would end its next hand-off.
+        let told: Vec<_> = (s.notices().into_iter())
+            .map(|n| (n.root, n.outcome))
+            .collect();
+        let ended = [("a", HeldOutcome::Expired), ("c", HeldOutcome::Removed)];
+        assert_eq!(told, ended.map(|(root, end)| (root.to_owned(), end)));
+        s.blobs.shutdown().await;
+    }
+
+    /// Notes a save that starts while another runs: both would write the same
+    /// temporary file.
+    #[derive(Default)]
+    struct OneSaveAtATime {
+        busy: Mutex<()>,
+        clashed: std::sync::atomic::AtomicBool,
+    }
+
+    impl Storage for OneSaveAtATime {
+        fn load(&self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn save(&self, _: &str, _: &str) -> Result<()> {
+            let free = self.busy.try_lock();
+            if free.is_err() {
+                (self.clashed).store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn deliveries_that_end_at_once_save_their_time_in_turn() {
+        let storage = Arc::new(OneSaveAtATime::default());
+        let events = crate::event::EventBus::new();
+        let platform = Arc::new(PlainPlatform::default());
+        let s = HeldStore::load(storage.clone(), events, platform, Blobs::memory());
+        assert_eq!(s.last_delivery(), None);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    s.delivered_now();
+                });
+            }
+        });
+        assert!(s.last_delivery().is_some());
+        assert!(!storage.clashed.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]
