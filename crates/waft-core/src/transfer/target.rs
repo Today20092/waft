@@ -207,7 +207,10 @@ impl Target {
                         if free != name {
                             sink.rename(free).await?;
                         }
-                        let at = sink.close().await?;
+                        let at = match reserved.replaces(&name) {
+                            true => sink.close().await?,
+                            false => sink.close_new().await?,
+                        };
                         landed.add(index);
                         Ok(at)
                     };
@@ -311,12 +314,17 @@ impl Reservation<'_> {
     pub(crate) async fn settle(&self, target: &Target, name: &str) -> Result<String> {
         // A host without a folder (the page) puts files nowhere they can clash.
         if self.folder.is_none()
-            || self.replace.contains(name)
+            || self.replaces(name)
             || target.look(name, &self.folders).await? == There::Nothing
         {
             return Ok(name.to_owned());
         }
         self.next_free(target, name).await
+    }
+
+    /// Whether the user said to replace the file at `name`.
+    pub(crate) fn replaces(&self, name: &str) -> bool {
+        self.replace.contains(name)
     }
 
     /// The first "name (n).ext" free in `target`, reserved with the rest.

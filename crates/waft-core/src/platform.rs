@@ -199,6 +199,11 @@ pub trait FileSink: Send + Sync {
     /// The open file is complete. Returns where it is, when the host can show
     /// it. On an error it stays open, for `abort` or `keep`.
     fn close(&self) -> BoxFuture<Result<Option<String>>>;
+    /// As `close`, for a file nobody agreed to replace another with: an error
+    /// when its name is used after all. A host with a folder has to say so.
+    fn close_new(&self) -> BoxFuture<Result<Option<String>>> {
+        self.close()
+    }
     /// The receive failed: drop the open file, leaving nothing half-written.
     fn abort(&self) -> BoxFuture<Result<()>>;
     /// The open file closes as `path` instead: something took its name since

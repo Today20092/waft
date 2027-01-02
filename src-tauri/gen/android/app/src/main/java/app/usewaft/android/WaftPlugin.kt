@@ -96,6 +96,8 @@ class FinishArgs {
   lateinit var name: String
   var treeUri: String? = null
   var keep: Boolean = false
+  /** Whether a file with this name may go; otherwise it's an error. */
+  var replace: Boolean = false
 }
 
 @InvokeArg

@@ -2096,9 +2096,10 @@ impl Hosted {
 
     async fn write_whole(&self, name: String, bytes: Vec<u8>) -> Result<()> {
         let _turn = self.turn.lock().await;
-        self.begin(name).await?;
+        self.begin(name.clone()).await?;
         let written = async {
             self.sink.write_chunk(bytes).await?;
+            self.renamed(&name).await?;
             self.close(None).await
         };
         let written = written.await;
@@ -2117,7 +2118,7 @@ impl Hosted {
     }
 
     async fn close(&self, note: Option<(&str, blake3::Hash)>) -> Result<()> {
-        let at = self.sink.close().await?;
+        let at = self.sink.close_new().await?;
         if let (Some(notes), Some((path, digest)), Some(saved)) = (&self.notes, note, &at)
             && let Ok(Some(there)) = self.sink.existing(path.to_owned()).await
             && &there.at == saved
@@ -2127,6 +2128,22 @@ impl Hosted {
         }
         lock(&self.places).extend(at);
         Ok(())
+    }
+
+    /// Gives the open file the first free "name (n).ext" when something took
+    /// `name` since the receive started, and says whether it did.
+    async fn renamed(&self, name: &str) -> Result<bool> {
+        if !self.keeps || !self.sink.exists(name.to_owned()).await? {
+            return Ok(false);
+        }
+        let mut n = 1;
+        let mut free = numbered(name, n);
+        while self.sink.exists(free.clone()).await? {
+            n += 1;
+            free = numbered(name, n);
+        }
+        self.sink.rename(free).await?;
+        Ok(true)
     }
 
     fn arrived(&self) -> Status {
@@ -2539,22 +2556,10 @@ impl ItemWriter for HostWriter {
     // unknown; tell it once a sink can.
     fn commit(mut self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
-            if self.to.keeps
-                && self
-                    .to
-                    .sink
-                    .exists(self.name.clone())
-                    .await
-                    .unwrap_or(false)
-            {
-                self.hasher = None;
-                let mut n = 1;
-                let mut free = numbered(&self.name, n);
-                while self.to.sink.exists(free.clone()).await.unwrap_or(false) {
-                    n += 1;
-                    free = numbered(&self.name, n);
-                }
-                if self.to.sink.rename(free).await.is_err() {
+            match self.to.renamed(&self.name).await {
+                Ok(false) => {}
+                Ok(true) => self.hasher = None,
+                Err(_) => {
                     let _ = self.to.sink.abort().await;
                     self.to.forget(self.key);
                     return ItemResult::failed("", FailReason::NotSaved);

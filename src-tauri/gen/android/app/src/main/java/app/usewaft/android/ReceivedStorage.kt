@@ -268,7 +268,7 @@ internal class ReceivedStorage(private val app: Context) {
     val uri = Uri.parse(args.uri)
     val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
     val name = args.name.substringAfterLast('/')
-    // The core picked `name`: a file already there is one the user chose to replace.
+    // With `replace`, a file already there is one the user chose to replace.
     when {
       uri.scheme == "file" -> {
         val part = File(uri.path!!)
@@ -277,6 +277,9 @@ internal class ReceivedStorage(private val app: Context) {
           return uri
         }
         val done = File(part.parentFile!!, name)
+        // shortcut: a file that appears between this look and the rename is still
+        // replaced; only Android 9 and older come here, so it goes with them.
+        if (!args.replace && done.exists()) error("${args.name} is already there")
         // The file being replaced moves aside until ours has its name, so a
         // failed rename leaves it where it was.
         val aside = File(part.parentFile!!, asideName(name)).takeIf { done.exists() }
@@ -299,7 +302,9 @@ internal class ReceivedStorage(private val app: Context) {
         // The entry being replaced moves aside until ours is published, so a
         // failed publish leaves it as it was. Another app's entry can't be
         // renamed: then ours keeps the name Android gives it.
-        val aside = downloadsEntry(name, folders)?.takeIf { renameEntry(it, asideName(name)) }
+        val old = downloadsEntry(name, folders)
+        if (!args.replace && old != null) error("${args.name} is already there")
+        val aside = old?.takeIf { renameEntry(it, asideName(name)) }
         try {
           val published = resolver.update(uri, ContentValues().apply {
             put(MediaStore.Downloads.IS_PENDING, 0)
@@ -322,6 +327,7 @@ internal class ReceivedStorage(private val app: Context) {
         // a failed rename leaves it as it was. A provider that can't rename it
         // gets the old behaviour: it goes first.
         val old = args.treeUri?.let { find(Uri.parse(it), args.name) }
+        if (!args.replace && old != null) error("${args.name} is already there")
         val aside = old?.let { runCatching { DocumentsContract.renameDocument(resolver, it, asideName(name)) }.getOrNull() }
         if (old != null && aside == null) DocumentsContract.deleteDocument(resolver, old)
         val done = try {
