@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "crates/waft-core"
 # Retire each exception with the corresponding migration in #843.
 CARRIERS = {"peerdrop", "iroh", "localsend", "wormhole"}
-LEGACY = {"iroh", "iroh-blobs", "iroh-mdns-address-lookup", "iroh-dns", "iroh-base"}
+LEGACY = {"iroh", "iroh-blobs", "iroh-dns", "iroh-base"}
 # The SDK and its adapter crates that Waft uses, all as released on crates.io.
 UPSTREAM = {"peerdrop", "peerdrop-wormhole"}
 

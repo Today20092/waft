@@ -380,7 +380,7 @@ async fn apps_on_the_network_are_listed_once_and_sent_to() {
     let waft = Device::start("Alpha").await;
     let app = Receiver::start(true).await;
     let inner = &waft.core.inner;
-    inner.discovered_app(addr(&app.node), None);
+    inner.discovered_app(addr(&app.node), false, None);
     quiet_for(Duration::from_millis(300)).await;
     let listed = |core: &Core, id: &str| core.nearby().iter().any(|d| d.id.contains(id));
     assert!(
@@ -389,7 +389,7 @@ async fn apps_on_the_network_are_listed_once_and_sent_to() {
     );
 
     everyone(&waft);
-    inner.discovered_app(addr(&app.node), Some("v=1 rev=1".into()));
+    inner.discovered_app(addr(&app.node), false, Some("1".into()));
     waft.until(|core| listed(core, &app.node.id())).await;
     let nearby = waft.core.nearby();
     let found = nearby.iter().find(|d| d.id.contains(&app.node.id()));
@@ -403,14 +403,14 @@ async fn apps_on_the_network_are_listed_once_and_sent_to() {
     let other = Device::start("Bravo").await;
     everyone(&other);
     let there = other.core.inner.node.endpoint.addr();
-    inner.discovered_app(there.clone(), Some("v=2 rev=2".into()));
+    inner.discovered_app(there.clone(), true, Some("2".into()));
     let key = other.id().0;
     waft.until(|core| {
         let listed = core.nearby().into_iter().find(|d| d.id == key);
         listed.is_some_and(|d| d.app == NearbyApp::Waft && d.name == "Bravo")
     })
     .await;
-    inner.discovered_app(there, Some("v=2 rev=3".into()));
+    inner.discovered_app(there, true, Some("3".into()));
     quiet_for(Duration::from_millis(300)).await;
     let with_key = |core: &Core| core.nearby().iter().filter(|d| d.id.contains(&key)).count();
     assert_eq!(with_key(&waft.core), 1);
@@ -926,7 +926,7 @@ async fn an_app_that_speaks_v2_is_listed_and_sent_to_over_v2() {
     let app = Receiver::start(true).await;
     everyone(&waft);
     let inner = &waft.core.inner;
-    inner.discovered_app(addr(&app.node), Some("v=2 rev=1".into()));
+    inner.discovered_app(addr(&app.node), true, Some("1".into()));
     let id = app.node.id();
     let find = |core: &Core| core.nearby().into_iter().find(|d| d.id.contains(&id));
     waft.until(|core| find(core).is_some()).await;

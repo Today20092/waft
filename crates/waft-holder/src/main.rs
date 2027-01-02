@@ -1,7 +1,8 @@
 //! `waft-holder`: Waft with no screen, for an always-on machine. It holds
 //! sealed sends for its owner's devices and, optionally, Person
-//! contacts (ADR 0013), and strangers' when its owner volunteers (#298). It pairs only through its own invite link;
-//! the core refuses every other pairing on a headless platform.
+//! contacts (ADR 0013), and strangers' when its owner volunteers (#298). It can
+//! also run a relay for them (ADR 0028). It pairs only through its own invite
+//! link; the core refuses every other pairing on a headless platform.
 
 mod config;
 mod control;
@@ -266,8 +267,11 @@ async fn reload(
                 log::info!("the settings changed and are in use");
                 if (&config.data_dir, &config.held_dir, config.log_level)
                     != (&started.data_dir, &started.held_dir, started.log_level)
+                    || config.relay != started.relay
                 {
-                    log::warn!("a new data_dir, held_dir or log_level needs a restart");
+                    log::warn!(
+                        "a new data_dir, held_dir, log_level or relay setting needs a restart"
+                    );
                 }
             }
             Err(e) => log::error!("the changed settings aren't used: {e}"),
@@ -501,6 +505,17 @@ async fn run(
     config: &Config,
     reload: impl Future<Output = ()>,
 ) -> Result<(), String> {
+    let mut relay = match &config.relay {
+        Some(relay) => {
+            let running = core.start_relay(relay).await.map_err(|e| e.to_string())?;
+            log::info!(
+                "relay running at https://{}: add it in Waft, under Settings, Advanced",
+                relay.domain
+            );
+            Some(running)
+        }
+        None => None,
+    };
     if let HeadlessInvite::Contacts { minutes, reusable } = invite {
         let link = core.create_invite_link().await.map_err(|e| e.to_string())?;
         let uses = if reusable { "reusable" } else { "single use" };
@@ -514,12 +529,22 @@ async fn run(
     }
     let control = Control::open(&platform(config, invite)?).await?;
     log::info!("holding sends as {:?}", core.my_device().name);
-    tokio::select! {
-        () = stopped() => {}
-        () = control.serve(core.clone()) => {}
-        () = reload => {}
+    let relay_ended = async {
+        match &mut relay {
+            Some(relay) => relay.run().await,
+            None => std::future::pending().await,
+        }
+    };
+    let ended = tokio::select! {
+        () = stopped() => Ok(()),
+        () = control.serve(core.clone()) => Ok(()),
+        () = reload => Ok(()),
+        () = relay_ended => Err("the relay stopped by itself".into()),
+    };
+    if let Some(relay) = relay {
+        relay.stop().await;
     }
-    Ok(())
+    ended
 }
 
 fn platform(config: &Config, invite: HeadlessInvite) -> Result<HolderPlatform, String> {
@@ -879,6 +904,7 @@ mod tests {
             invite_reusable: false,
             invite_minutes: 10,
             volunteer: Volunteer::default(),
+            relay: None,
         };
         let core = start(&config, HeadlessInvite::Closed).await.unwrap();
         assert!(held.is_dir());

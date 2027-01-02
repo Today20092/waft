@@ -432,6 +432,8 @@ impl Links {
 pub(crate) struct Contacts {
     storage: Arc<dyn Storage>,
     events: EventBus,
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+    pub(crate) relay_changed: tokio::sync::watch::Sender<()>,
     list: Mutex<Vec<Contact>>,
     /// The live presence link to each online contact, each with whether it
     /// is the one both sides keep (see `connected`).
@@ -457,6 +459,8 @@ impl Contacts {
         Self {
             storage,
             events,
+            #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+            relay_changed: tokio::sync::watch::Sender::new(()),
             list: Mutex::new(list),
             links: Mutex::default(),
             wake: Arc::new(Notify::new()),
@@ -514,8 +518,14 @@ impl Contacts {
     /// The device keys of everyone who isn't blocked.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn peers(&self) -> Vec<EndpointId> {
+        self.peers_that(|_| true)
+    }
+
+    /// The device keys of everyone `keep` names who isn't blocked.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn peers_that(&self, keep: impl Fn(&Contact) -> bool) -> Vec<EndpointId> {
         (lock(&self.list).iter())
-            .filter(|c| !c.blocked)
+            .filter(|c| !c.blocked && keep(c))
             .filter_map(|c| net::parse_id(&c.id.0).ok())
             .collect()
     }
@@ -839,6 +849,8 @@ impl Contacts {
         }
         *list = next.clone();
         drop(list);
+        #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+        self.relay_changed.send_replace(());
         self.events.emit(CoreEvent::Contacts(next));
         Ok(())
     }
@@ -1398,25 +1410,16 @@ impl Inner {
         required: Option<&str>,
     ) -> Result<Option<(Connection, peerdrop::v2::Persistent)>> {
         use peerdrop::v2;
-        let options =
-            iroh::endpoint::ConnectOptions::new().with_transport_config(net::peerdrop_transport());
-        let connecting = async {
-            let endpoint = &self.node.endpoint;
-            let connecting = endpoint
-                .connect_with_opts(addr, v2::ALPN, options)
-                .await
-                .map_err(|_| CoreError::network("offline"))?;
-            connecting.await.map_err(|err| {
+        let conn = timeout(DIAL_TIMEOUT, self.node.connect(addr, v2::ALPN))
+            .await
+            .map_err(|_| CoreError::network("offline"))?
+            .map_err(|err| {
                 if net::is_alpn_mismatch(&err) {
                     CoreError::invalid(OLDER_WAFT)
                 } else {
                     CoreError::network("offline")
                 }
-            })
-        };
-        let conn = timeout(DIAL_TIMEOUT, connecting)
-            .await
-            .map_err(|_| CoreError::network("offline"))??;
+            })?;
         let us = named.then(|| crate::transfer::peerdrop_profile(self));
         let me = self.node.device_id();
         let experiments = crate::transfer::WAFT_EXPERIMENTS;
@@ -1498,7 +1501,7 @@ pub(crate) async fn run_address_watch(inner: Weak<Inner>) {
             .replace(lan.clone())
             .is_some_and(|before| before != lan)
         {
-            this.node.mdns.refresh(&this.node.endpoint);
+            this.node.mdns.refresh();
             // Starts PeerDrop's afresh, and forgets who was near on the old network.
             loop {
                 let value = this.settings.get().discoverability;

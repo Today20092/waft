@@ -385,6 +385,9 @@ impl Inner {
         if changed.is_empty() {
             return;
         }
+        // A removal can arrive without the earlier join, leaving the contact unchanged.
+        #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+        self.contacts.relay_changed.send_replace(());
         let me = self.node.device_id();
         let mut added = false;
         for entry in self.group.entries().into_iter().filter(|e| e.id != me) {

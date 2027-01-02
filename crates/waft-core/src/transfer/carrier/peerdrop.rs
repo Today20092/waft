@@ -184,21 +184,11 @@ impl Inner {
     }
 
     async fn peerdrop_connect(&self, peer: &Peer) -> Result<Connection> {
-        let options = ::iroh::endpoint::ConnectOptions::new()
-            .with_transport_config(net::peerdrop_transport());
-        let endpoint = &self.node.endpoint;
         let alpn = if peer.v2 { v2::ALPN } else { peerdrop::ALPN };
-        let connecting = async {
-            endpoint
-                .connect_with_opts(peer.addr.clone(), alpn, options)
-                .await
-                .map_err(CoreError::network)?
-                .await
-                .map_err(CoreError::network)
-        };
-        timeout(CONNECT_TIMEOUT, connecting)
+        timeout(CONNECT_TIMEOUT, self.node.connect(peer.addr.clone(), alpn))
             .await
             .map_err(|_| CoreError::network("the device didn't answer"))?
+            .map_err(CoreError::network)
     }
 
     async fn peerdrop_session(&self, peer: &Peer) -> Result<(Greeted, Connection)> {

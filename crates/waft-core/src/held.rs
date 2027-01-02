@@ -1329,6 +1329,18 @@ mod tests {
         assert_eq!(s.notices().len(), 1 + NOTICES_KEEP / 5);
     }
 
+    #[tokio::test]
+    async fn a_held_send_in_the_main_folder_can_go_away_and_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, files) = holding_data(dir.path()).await;
+        let away = dir.path().join("away");
+        std::fs::rename(&files, &away).unwrap();
+        assert!(s.away("a", "laptop"));
+        std::fs::rename(&away, &files).unwrap();
+        assert!(!s.away("a", "laptop"));
+        s.blobs.shutdown().await;
+    }
+
     /// A strangers' folder of its own, its drive away and back.
     #[tokio::test]
     async fn strangers_sends_can_live_in_another_folder() {
@@ -1370,11 +1382,13 @@ mod tests {
 
         let away = dir.path().join("away");
         std::fs::rename(&drive, &away).unwrap();
+        assert!(s.away("x", "to"));
         s.sweep_orphans().await;
         assert!(s.list().iter().any(|h| h.id == "x"), "it may come back");
         files = Files::new_in(Some(drive.clone()));
         assert!(take("y", &files).is_err(), "never on another disk instead");
         std::fs::rename(&away, &drive).unwrap();
+        assert!(!s.away("x", "to"));
         s.end(Which::For("x", "to"), None).await.unwrap();
         assert!(!at.exists());
     }

@@ -76,20 +76,14 @@ pub(crate) fn peerdrop_id(id: &str) -> Option<&str> {
     id.strip_prefix(PEERDROP_PREFIX)
 }
 
-/// PeerDrop's mDNS details without a code's slot.
+/// Where a device that PeerDrop's search found is.
 #[cfg(not(target_family = "wasm"))]
-fn without_slot(details: &str) -> String {
-    let parts = details.split(' ').filter(|part| !part.starts_with("slot="));
-    parts.collect::<Vec<_>>().join(" ")
-}
-
-/// Whether a PeerDrop app's mDNS details (`v=2 rev=…`) name v2 or later. One
-/// that names none speaks v1.
-#[cfg(not(target_family = "wasm"))]
-fn speaks_v2(details: Option<&str>) -> bool {
-    let mut parts = details.unwrap_or_default().split(' ');
-    let version = parts.find_map(|part| part.strip_prefix("v="));
-    version.and_then(|v| v.parse::<u32>().ok()).unwrap_or(1) >= 2
+pub(crate) fn addr_of(link: &peerdrop::link::Link) -> Option<iroh::EndpointAddr> {
+    use iroh::TransportAddr::{Ip, Relay};
+    let relays = link.relays.iter().filter_map(|r| r.parse().ok()).map(Relay);
+    let ips = link.addrs.iter().copied().map(Ip);
+    let id = link.peer.parse().ok()?;
+    Some(iroh::EndpointAddr::from_parts(id, relays.chain(ips)))
 }
 
 /// Why Nearby can't run here (multicast blocked, no network).
@@ -303,15 +297,17 @@ impl Inner {
             // everyone, or while it shows an invite's code.
             lock(&self.nearby.peerdrop).clear();
             lock(&self.nearby.waft_addrs).clear();
-            self.node.peerdrop_mdns.stop();
-            if (value == Discoverability::Everyone || self.pairing.slot().is_some())
-                && let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true)
-            {
-                log::warn!("PeerDrop apps can't find this device: {e}");
+            if value == Discoverability::Everyone || self.pairing.slot().is_some() {
+                // Starts over, so it reports every device again.
+                self.node.peerdrop_mdns.refresh();
+                if let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true) {
+                    log::warn!("PeerDrop apps can't find this device: {e}");
+                }
+            } else {
+                self.node.peerdrop_mdns.stop();
             }
-            // PeerDrop's restarts above, so it reports every device again.
             match self.node.mdns.set(&self.node.endpoint, advertise) {
-                Ok(_) => self.check_multicast(),
+                Ok(()) => self.check_multicast(),
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
                     reason: error.to_string(),
                 })),
@@ -361,54 +357,48 @@ fn multicast_refused() -> Option<std::io::Error> {
 /// of Waft's own service, which finds only Contacts, until the endpoint closes.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool) {
-    use iroh_mdns_address_lookup::DiscoveryEvent;
     use n0_future::StreamExt;
+    use peerdrop::nearby::Sighting;
 
     loop {
         let Some(this) = inner.upgrade() else { return };
-        if this.node.endpoint.is_closed() {
-            return;
-        }
         let mdns = if peerdrop {
             this.node.peerdrop_mdns.clone()
         } else {
             this.node.mdns.clone()
         };
-        let swapped = mdns.swapped.notified();
+        let changed = mdns.changed.notified();
+        if this.node.endpoint.is_closed() {
+            return;
+        }
+        drop(this);
         let Some(current) = mdns.current() else {
-            drop(this);
-            swapped.await;
+            changed.await;
             continue;
         };
-        let mut found = current.subscribe().await;
-        drop(this);
-        tokio::pin!(swapped);
-        loop {
-            let event = tokio::select! {
-                event = found.next() => event,
-                () = &mut swapped => break,
-            };
+        // Ends when the search stops or starts over.
+        let mut found = current.watch_detailed().await;
+        drop(current);
+        while let Some(event) = found.next().await {
             let Some(this) = inner.upgrade() else { return };
-            match event {
-                Some(DiscoveryEvent::Discovered { endpoint_info, .. }) => {
-                    let version = endpoint_info.user_data().map(ToString::to_string);
-                    let addr = endpoint_info.into_endpoint_addr();
+            match event.sighting {
+                Sighting::Seen { link, protocol } => {
+                    let Some(addr) = addr_of(&link) else { continue };
                     if peerdrop {
-                        this.discovered_app(addr, version);
+                        this.discovered_app(addr, protocol >= 2, event.rev);
                     } else {
                         this.discovered(addr);
                     }
                 }
-                Some(DiscoveryEvent::Expired { endpoint_id }) if peerdrop => {
-                    let key = endpoint_id.to_string();
-                    let id = peerdrop_device(&key);
-                    this.nearby.forget_app(&id);
+                Sighting::Gone(key) if peerdrop => {
+                    this.nearby.forget_app(&peerdrop_device(&key));
                     this.nearby.left_network(&key);
                 }
-                Some(_) => {}
-                None => break,
+                Sighting::Gone(_) => {}
             }
         }
+        // A loopback-only search returns an empty stream immediately.
+        changed.await;
     }
 }
 
@@ -496,49 +486,44 @@ impl Inner {
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
         let token =
             visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
-        self.node.mdns.set_version(&self.node.endpoint, token);
+        if let Some(waft) = self.node.mdns.current()
+            && let Err(e) = waft.set_user_data(token)
+        {
+            log::warn!("Nearby doesn't say that the profile changed: {e}");
+        }
         // A Wi-Fi change reannounces mDNS. Rotating the Bluetooth hint
         // here would also invalidate the next handover during a send.
-        let rev = data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<4>());
-        // It answers v1 too; the newest is the one named.
-        let details = format!("v={} rev={rev}", peerdrop::v2::PROTOCOL);
-        self.publish_details(&details);
+        if let Some(apps) = self.node.peerdrop_mdns.current() {
+            apps.details_changed();
+            apps.show_slot(self.pairing.slot());
+        }
     }
 
-    /// Publishes PeerDrop's mDNS `details`, with the slot of an open invite's
-    /// code, where a joiner looks for it (PeerDrop v2 §11.2).
-    fn publish_details(&self, details: &str) {
-        let slot = (self.pairing.slot()).map_or_else(String::new, |s| format!(" slot={s}"));
-        let details = format!("{}{slot}", without_slot(details));
-        self.node
-            .peerdrop_mdns
-            .set_version(&self.node.endpoint, Some(details));
-    }
-
-    /// Shows the slot of an open invite's code on PeerDrop's mDNS, or stops
-    /// showing it. While hidden from everyone, that mDNS runs only meanwhile.
+    /// Shows the slot of an open invite's code on PeerDrop's mDNS, where a
+    /// joiner looks for it (PeerDrop v2 §11.2), or stops showing it. While
+    /// hidden from everyone, that mDNS runs only meanwhile.
     pub(crate) fn show_code_slot(&self) {
+        let slot = self.pairing.slot();
         if self.settings.get().discoverability != Discoverability::Everyone {
-            if self.pairing.slot().is_none() {
+            if slot.is_none() {
                 self.node.peerdrop_mdns.stop();
             } else if let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true) {
                 log::warn!("nobody here can find this device by its code: {e}");
             }
         }
-        // The same `rev`: Nearby peers have no reason to look this device up again.
-        match self.node.peerdrop_mdns.version() {
-            Some(details) => self.publish_details(&details),
-            None => self.announce_profile(),
+        // It keeps its `rev`: Nearby peers have no reason to look this device up again.
+        if let Some(apps) = self.node.peerdrop_mdns.current() {
+            apps.show_slot(slot);
         }
     }
 
-    /// PeerDrop's mDNS reported a peer at `addr`, with its details `version`.
+    /// PeerDrop's mDNS reported a peer at `addr`. `rev` changes with its profile.
     pub(crate) fn discovered_app(
         self: &std::sync::Arc<Self>,
         addr: iroh::EndpointAddr,
-        version: Option<String>,
+        v2: bool,
+        rev: Option<String>,
     ) {
-        let addr = peerdrop::nearby::on_this_network(addr);
         let key = addr.id.to_string();
         if self.contacts.get(&crate::ContactId(key.clone())).is_some() {
             self.discovered(addr);
@@ -548,7 +533,6 @@ impl Inner {
             return;
         }
         let id = peerdrop_device(&key);
-        let v2 = speaks_v2(version.as_deref());
         if let Some(listed) = lock(&self.nearby.peerdrop).get_mut(&id) {
             *listed = (addr.clone(), v2);
         }
@@ -557,9 +541,7 @@ impl Inner {
         {
             *listed = addr.clone();
         }
-        // A code's slot coming or going is no new profile.
-        let version = version.as_deref().map(without_slot);
-        if !self.nearby.should_ask(&id, &version) {
+        if !self.nearby.should_ask(&id, &rev) {
             return;
         }
         let this = self.clone();
@@ -568,7 +550,7 @@ impl Inner {
                 true => this.clone().look_up(addr).await,
                 false => this.look_up_app(addr, false).await.is_some(),
             };
-            this.nearby.asked(&id, version, answered);
+            this.nearby.asked(&id, rev, answered);
         });
     }
 
@@ -586,7 +568,7 @@ impl Inner {
             } else {
                 peerdrop::ALPN
             };
-            let conn = self.node.endpoint.connect(addr.clone(), alpn).await.ok()?;
+            let conn = self.node.connect(addr.clone(), alpn).await.ok()?;
             if v2 {
                 return peerdrop::v2::probe(&conn).await.ok();
             }
@@ -879,15 +861,6 @@ impl Nearby {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_peerdrop_app_is_dialled_in_the_version_it_names() {
-        assert!(speaks_v2(Some("v=2 rev=0a1b2c3d")));
-        assert!(speaks_v2(Some("later=1 v=3 rev=x slot=12")));
-        assert!(!speaks_v2(Some("v=1 rev=x")));
-        assert!(!speaks_v2(Some("rev=x")));
-        assert!(!speaks_v2(None));
-    }
 
     #[test]
     fn a_device_is_asked_once_per_profile_token() {

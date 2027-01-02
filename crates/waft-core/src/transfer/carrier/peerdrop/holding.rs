@@ -478,6 +478,9 @@ impl Inner {
         if crate::history::now_ms() >= local_expiry {
             return Ok((HeldOutcome::Expired, None));
         }
+        if self.held.away(&root.to_string(), target) {
+            return Err(CoreError::network("the held data isn't there"));
+        }
         let hold = SendHold {
             root,
             size,
