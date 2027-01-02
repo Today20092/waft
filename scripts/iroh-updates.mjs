@@ -1,5 +1,5 @@
 // Tells us when Waft's iroh crates fall behind crates.io. Dependabot can't see the vendored
-// forks, so this compares what Waft uses (Cargo.lock, or vendor/*/Cargo.toml) with each crate's
+// fork, so this compares what Waft uses (Cargo.lock, or vendor/*/Cargo.toml) with each crate's
 // newest stable release and prints a Markdown table. Always exits 0.
 // --issue: opens or updates the "iroh updates available" issue through `gh`, and closes it
 // once everything is current. Run weekly by .github/workflows/iroh-updates.yml; the upgrade
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 
 const TITLE = 'iroh updates available'
 const MANIFESTS = ['crates/waft-core', 'crates/waft-holder', 'crates/waft-web']
-const VENDORED = ['iroh-blobs', 'swarm-discovery']
+const VENDORED = ['iroh-blobs']
 
 /** Names of `iroh` and `iroh-*` dependencies in a Cargo.toml, any section. */
 export function irohDeps(toml) {

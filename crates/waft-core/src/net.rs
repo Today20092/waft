@@ -93,9 +93,9 @@ impl Node {
         let blobs = crate::blobs::Blobs::open(platform.data_dir(), held_dir).await?;
         Ok(Self {
             #[cfg(not(target_family = "wasm"))]
-            mdns: mdns::Mdns::attach(&endpoint, mdns::SERVICE)?,
+            mdns: mdns::Mdns::new(Some(mdns::SERVICE)),
             #[cfg(not(target_family = "wasm"))]
-            peerdrop_mdns: mdns::Mdns::attach(&endpoint, peerdrop::nearby::SERVICE)?,
+            peerdrop_mdns: mdns::Mdns::new(None),
             dialer: peerdrop::Dialer::new(endpoint.clone()),
             endpoint,
             blobs,
@@ -138,6 +138,11 @@ impl Node {
                 let _ = router.shutdown().await;
             }
             None => self.endpoint.close().await,
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.mdns.stop();
+            self.peerdrop_mdns.stop();
         }
         self.dialer.close().await;
         self.blobs.shutdown().await;
@@ -462,157 +467,91 @@ pub(crate) async fn watch_route(
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod mdns {
-    //! mDNS on the device endpoint, swappable so Discoverability can turn
-    //! advertising on and off without rebuilding the endpoint.
+    //! PeerDrop's search on the local network, switched by Discoverability.
 
-    use std::sync::{Arc, RwLock};
+    use std::sync::{Arc, Mutex};
 
     use iroh::Endpoint;
-    use iroh::address_lookup::{AddressLookup, EndpointData, Error, Item, UserData};
-    use iroh_mdns_address_lookup::MdnsAddressLookup;
-    use n0_future::boxed::BoxStream;
+    use peerdrop::nearby::{Nearby, NearbyOptions};
     use tokio::sync::Notify;
 
     use crate::error::{CoreError, Result};
+    use crate::platform::lock;
 
     /// Only Waft devices, not every iroh app on the network.
     pub(crate) const SERVICE: &str = "waft";
 
-    #[derive(Debug, Default)]
+    /// One service's search. A running one asks the network who is there even
+    /// while it doesn't show this device; a stopped one sends nothing.
     pub(crate) struct Mdns {
-        service: &'static str,
-        current: RwLock<Option<Arc<MdnsAddressLookup>>>,
-        /// A token that changes with this device's name and photo, carried in
-        /// mDNS only (never published to DNS), so Nearby peers look it up again.
-        version: RwLock<Option<UserData>>,
-        /// Whether `current` advertises, so a setting that keeps it doesn't rebuild.
-        advertising: RwLock<Option<bool>>,
-        /// Fires when `current` is replaced, so subscribers resubscribe.
-        pub(crate) swapped: Notify,
+        /// Waft's own service, or `None` for PeerDrop's.
+        service: Option<&'static str>,
+        running: Mutex<Option<Arc<Nearby>>>,
+        /// Wakes the watcher on start, refresh or stop, including shutdown.
+        pub(crate) changed: Notify,
         /// Stays off whatever is asked: a count or a test without discovery.
         #[cfg(test)]
         pub(crate) off: std::sync::atomic::AtomicBool,
     }
 
     impl Mdns {
-        pub(super) fn attach(endpoint: &Endpoint, service: &'static str) -> Result<Arc<Self>> {
-            let mdns = Arc::new(Self {
+        pub(super) fn new(service: Option<&'static str>) -> Arc<Self> {
+            Arc::new(Self {
                 service,
-                ..Self::default()
-            });
-            endpoint
-                .address_lookup()
-                .map_err(CoreError::network)?
-                .add(mdns.clone());
-            Ok(mdns)
+                running: Mutex::default(),
+                changed: Notify::new(),
+                #[cfg(test)]
+                off: Default::default(),
+            })
         }
 
-        /// Starts (or restarts) mDNS; `advertise: false` listens and resolves only.
-        /// Keeps a running mDNS that already advertises (or not) as asked, and
-        /// returns whether it started a new one. Publishes nothing: the caller
-        /// sets the version next, which publishes once.
-        pub(crate) fn set(&self, endpoint: &Endpoint, advertise: bool) -> Result<bool> {
+        /// Starts the search, or keeps the one that runs. `advertise: false`
+        /// only finds others.
+        pub(crate) fn set(&self, endpoint: &Endpoint, advertise: bool) -> Result<()> {
             #[cfg(test)]
             if self.off.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(false);
+                return Ok(());
             }
-            let mut advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
-            if self.current().is_some() && *advertising == Some(advertise) {
-                return Ok(false);
+            let mut running = lock(&self.running);
+            if let Some(nearby) = &*running {
+                nearby.set_advertise(advertise);
+                return Ok(());
             }
-            let next = MdnsAddressLookup::builder()
-                .service_name(self.service)
-                .advertise(advertise)
-                .build(endpoint.id())
-                .map_err(CoreError::network)?;
-            *self.current.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(next));
-            *advertising = Some(advertise);
-            self.swapped.notify_waiters();
-            Ok(true)
-        }
-
-        /// Neither advertises nor listens until the next [`Self::set`].
-        pub(crate) fn stop(&self) {
-            let mut advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
-            *self.current.write().unwrap_or_else(|e| e.into_inner()) = None;
-            *advertising = None;
-            self.swapped.notify_waiters();
-        }
-
-        /// Rebinds an active mDNS instance after a network change (such as
-        /// starting or joining an Android offline hotspot) so multicast joins
-        /// the new interface and announces our updated addresses.
-        pub(crate) fn refresh(&self, endpoint: &Endpoint) {
-            // Held to the end: a device hidden meanwhile must not show again.
-            let advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
-            let Some(advertise) = *advertising else {
-                return;
+            let options = NearbyOptions {
+                advertise,
+                service: self.service.map(str::to_owned),
+                ..NearbyOptions::default()
             };
-            match MdnsAddressLookup::builder()
-                .service_name(self.service)
-                .advertise(advertise)
-                .build(endpoint.id())
-            {
-                Ok(next) => {
-                    *self.current.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(next));
-                    self.swapped.notify_waiters();
-                    self.republish(endpoint);
-                }
-                Err(error) => {
-                    log::warn!(
-                        "couldn't refresh {} mDNS after network change: {error}",
-                        self.service
-                    );
+            let nearby = Nearby::attach_with(endpoint, options).map_err(CoreError::network)?;
+            *running = Some(Arc::new(nearby));
+            self.changed.notify_waiters();
+            Ok(())
+        }
+
+        /// Neither shows this device nor looks for others until the next [`Self::set`].
+        pub(crate) fn stop(&self) {
+            lock(&self.running).take();
+            self.changed.notify_waiters();
+        }
+
+        /// Starts a running search over on the networks this device is on now
+        /// (such as after starting or joining an Android offline hotspot), so it
+        /// reports every device again.
+        pub(crate) fn refresh(&self) {
+            // Held to the end: a device hidden meanwhile must not show again.
+            if let Some(nearby) = &*lock(&self.running) {
+                match nearby.refresh() {
+                    Ok(()) => self.changed.notify_waiters(),
+                    Err(error) => {
+                        log::warn!("couldn't refresh mDNS after a network change: {error}")
+                    }
                 }
             }
         }
 
-        /// Sets the profile token peers see (`None` hides it) and announces it.
-        pub(crate) fn set_version(&self, endpoint: &Endpoint, version: Option<String>) {
-            let version = version.and_then(|v| UserData::try_from(v).ok());
-            *self.version.write().unwrap_or_else(|e| e.into_inner()) = version;
-            self.republish(endpoint);
-        }
-
-        fn republish(&self, endpoint: &Endpoint) {
-            self.publish(&EndpointData::new(
-                endpoint.addr().addrs.into_iter().collect(),
-            ));
-        }
-
-        /// The details peers see, as last set.
-        pub(crate) fn version(&self) -> Option<String> {
-            let version = self.version.read().unwrap_or_else(|e| e.into_inner());
-            version.as_ref().map(ToString::to_string)
-        }
-
-        pub(crate) fn current(&self) -> Option<Arc<MdnsAddressLookup>> {
-            self.current
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        }
-    }
-
-    impl AddressLookup for Mdns {
-        fn publish(&self, data: &EndpointData) {
-            if let Some(m) = self.current() {
-                let mut data = data.clone();
-                let version = self
-                    .version
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                data.set_user_data(version);
-                m.publish(&data);
-            }
-        }
-
-        fn resolve(
-            &self,
-            endpoint_id: iroh::EndpointId,
-        ) -> Option<BoxStream<std::result::Result<Item, Error>>> {
-            self.current()?.resolve(endpoint_id)
+        /// Not to be kept: the search goes on while someone holds it.
+        pub(crate) fn current(&self) -> Option<Arc<Nearby>> {
+            lock(&self.running).clone()
         }
     }
 }
@@ -755,31 +694,38 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
-    async fn mdns_refresh_keeps_version_and_stays_stopped_when_off() {
+    async fn a_search_keeps_running_until_stopped_and_refresh_starts_none() {
         let endpoint = Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
             .relay_mode(RelayMode::Disabled)
             .bind()
             .await
             .unwrap();
-        let mdns = mdns::Mdns::attach(&endpoint, mdns::SERVICE).unwrap();
-        // Stopped: refresh does nothing and keeps it stopped.
-        mdns.refresh(&endpoint);
+        let mdns = mdns::Mdns::new(Some(mdns::SERVICE));
+        mdns.refresh();
         assert!(mdns.current().is_none());
 
-        // Active: refresh swaps the instance, preserves its version, and wakes subscribers.
-        assert!(mdns.set(&endpoint, true).unwrap());
-        mdns.set_version(&endpoint, Some("v=2 rev=01234567".into()));
-        let before = mdns.current().unwrap();
-        let swapped = mdns.swapped.notified();
-        mdns.refresh(&endpoint);
-        swapped.await;
-        let after = mdns.current().unwrap();
-        assert!(!Arc::ptr_eq(&before, &after), "rebound on network change");
-        assert_eq!(mdns.version().as_deref(), Some("v=2 rev=01234567"));
+        let started = mdns.changed.notified();
+        mdns.set(&endpoint, true).unwrap();
+        started.await;
+        let kept = Arc::downgrade(&mdns.current().unwrap());
+        mdns.set(&endpoint, false).unwrap();
+        let refreshed = mdns.changed.notified();
+        mdns.refresh();
+        timeout(Duration::from_secs(5), refreshed).await.unwrap();
+        assert!(kept.upgrade().is_some(), "the same search goes on");
 
+        // Stopped: nothing holds it, so its sockets are closed.
+        let mut found = mdns.current().unwrap().watch().await;
+        let stopped = mdns.changed.notified();
         mdns.stop();
-        mdns.refresh(&endpoint);
-        assert!(mdns.current().is_none());
+        timeout(Duration::from_secs(5), stopped).await.unwrap();
+        mdns.refresh();
+        assert!(mdns.current().is_none() && kept.upgrade().is_none());
+        let ended = async { while found.next().await.is_some() {} };
+        timeout(Duration::from_secs(5), ended).await.unwrap();
         endpoint.close().await;
     }
 }

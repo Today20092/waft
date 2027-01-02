@@ -411,11 +411,8 @@ impl Core {
                     .inner
                     .apply_discoverability(self.settings().discoverability);
             } else {
-                self.inner.node.mdns.refresh(&self.inner.node.endpoint);
-                self.inner
-                    .node
-                    .peerdrop_mdns
-                    .refresh(&self.inner.node.endpoint);
+                self.inner.node.mdns.refresh();
+                self.inner.node.peerdrop_mdns.refresh();
                 self.inner.check_multicast();
             }
             self.inner.localsend.announce_now();

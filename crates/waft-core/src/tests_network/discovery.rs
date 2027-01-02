@@ -91,24 +91,82 @@ async fn sending_to_a_backed_off_contact_looks_for_it_at_once() {
     b.core.shutdown().await;
 }
 
+/// Off takes this device away from everybody who watches the network, on Waft's
+/// own service and on PeerDrop's.
+#[tokio::test(flavor = "multi_thread")]
+async fn off_stops_showing_this_device() {
+    use n0_future::StreamExt;
+    use peerdrop::nearby::{Nearby, NearbyOptions, Sighting};
+
+    let a = Device::start("Alpha").await;
+    let everyone = Discoverability::Everyone;
+    a.core.set_discoverability(everyone).unwrap();
+    let id = a.id().0;
+    let watcher = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    let watch = |service: Option<&str>| {
+        let options = NearbyOptions {
+            service: service.map(str::to_owned),
+            ..NearbyOptions::default()
+        };
+        Nearby::attach_with(&watcher, options).unwrap()
+    };
+    let services = [watch(Some(crate::net::mdns::SERVICE)), watch(None)];
+    let mut heard = Vec::new();
+    for service in &services {
+        let mut found = service.watch().await;
+        let seen = async {
+            while !matches!(found.next().await.unwrap(), Sighting::Seen { link, .. } if link.peer == id)
+            {
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), seen)
+            .await
+            .expect("everyone finds it");
+        heard.push(found);
+    }
+
+    a.core.set_discoverability(Discoverability::Off).unwrap();
+    for mut found in heard {
+        let gone = async {
+            while !matches!(found.next().await.unwrap(), Sighting::Gone(peer) if peer == id) {}
+        };
+        tokio::time::timeout(Duration::from_secs(60), gone)
+            .await
+            .expect("off takes it away");
+    }
+
+    watcher.close().await;
+    a.core.shutdown().await;
+}
+
 /// `contactsOnly` and `everyone` both advertise: switching between them keeps
 /// mDNS running instead of rebuilding its sockets.
 #[tokio::test(flavor = "multi_thread")]
 async fn switching_between_contacts_only_and_everyone_keeps_mdns() {
     let a = Device::start("Alpha").await;
-    let mdns = || a.core.inner.node.mdns.current().unwrap();
+    let node = &a.core.inner.node;
+    let mdns = || node.mdns.current().unwrap();
     let before = mdns();
+    assert!(node.peerdrop_mdns.current().is_none(), "for contacts only");
     a.core
         .set_discoverability(Discoverability::Everyone)
         .unwrap();
+    // Even a search that shows nothing asks the network, so hidden stops it.
+    let strangers = Arc::downgrade(&node.peerdrop_mdns.current().unwrap());
     a.core
         .set_discoverability(Discoverability::ContactsOnly)
         .unwrap();
     assert!(Arc::ptr_eq(&before, &mdns()), "mDNS was rebuilt");
-    a.core.set_discoverability(Discoverability::Off).unwrap();
-    assert!(!Arc::ptr_eq(&before, &mdns()), "off stops advertising");
+    assert!(node.peerdrop_mdns.current().is_none());
+    // A watcher may still be finishing its subscription.
+    a.until(|_| strangers.upgrade().is_none()).await;
 
     a.core.shutdown().await;
+    assert!(node.mdns.current().is_none());
 }
 
 /// A dropped link (a network blip) comes back at once, not on the 30 s tick.

@@ -39,7 +39,6 @@ web-time = "1.1"
 # Pinned: the tests use iroh's unstable custom transports (ADR 0018).
 iroh = "=1.7.0"
 iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
-iroh-mdns-address-lookup = "0.6.1"
 # Finds contacts through the Mainline DHT while n0's DNS server can't be reached
 # (#312): the DHT that iroh-mainline-address-lookup uses, and its signed records.
 iroh-dns = "1.7"
