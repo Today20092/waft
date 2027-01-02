@@ -24,6 +24,7 @@ mod pairings;
 mod paused_sends;
 mod queued_sends;
 mod receiving;
+mod relays;
 mod rest;
 mod sending;
 

@@ -46,6 +46,8 @@
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
+**Own relay**: a relay the person added in Settings, Advanced. It stands in while n0's relays can't be reached, and the list syncs across My devices (ADR 0028). In code: `net::own_relays`, `Settings.relays`.
+
 **Sealed send**: a send encrypted before it goes into the blob store, so a device can keep and serve it without reading it (ADR 0012). A signed header, sealed to each of the recipient's devices, carries the key and the real names; the recipient checks the sender's signature, never whoever served the bytes. In code: `seal`, `Content::sealed`.
 
 **Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; for strangers only as a Volunteer. With _Take sends right away_ on, my own devices hand it a send at once instead of first waiting for a wake, and on the same network copy it a send whose recipient hasn't answered yet; "Hand to …" does that for one send. While none of my devices holds, a phone offers "Let … hold it": one tap turns holding for My devices on at that desktop and hands it the waiting sends. In code: `holding`, `HeldStore`, `hold_right_away`, `Core::hand_to_holder`.
