@@ -904,7 +904,7 @@ async fn add_open_file(store: &iroh_blobs::api::Store, mut file: std::fs::File) 
 }
 
 /// Adds a stream of chunks to the store as one blob.
-pub(super) async fn add_chunks(
+pub(crate) async fn add_chunks(
     store: &iroh_blobs::api::Store,
     rx: tokio::sync::mpsc::Receiver<std::io::Result<impl Into<bytes::Bytes> + Send + 'static>>,
 ) -> Result<TempTag> {

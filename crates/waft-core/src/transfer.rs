@@ -62,6 +62,8 @@ use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
 pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) use content::add_chunks;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use content::blob_bytes;
 pub use delivery::DeliveryCheck;
 use delivery::SentDelivery;
@@ -2130,11 +2132,9 @@ impl Inner {
         let of_each = &mut items;
         let landed = &target::Landed::default();
         let work = async {
-            let store = self.node.blobs.inbox();
-            let (collection, mut lease) = collecting.await?;
+            let (collection, lease) = collecting.await?;
             report.report(Step::Progress { done: total, total });
-            let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
-            let files = self.collection_files(root).await?;
+            let files = checked_files(&collection)?;
             *of_each = item_of_each(files.iter().map(|(name, _)| name.as_str()));
             let target = self.target(sink, files.len()).await?;
             let cancel = cancel.clone();
@@ -2317,12 +2317,7 @@ impl Inner {
         let collection = Collection::load(root, self.node.blobs.inbox())
             .await
             .map_err(CoreError::storage)?;
-        let mut files = Vec::new();
-        for (name, hash) in collection.iter() {
-            safe_relative_path(name)?;
-            files.push((name.clone(), *hash));
-        }
-        Ok(files)
+        checked_files(&collection)
     }
 
     /// The destination `sink` names for a receive of `files` files: what the
@@ -2506,6 +2501,16 @@ pub struct SaveFolderMissing {
     pub contact: ContactId,
     /// The contact's name, to say whose folder it was.
     pub name: String,
+}
+
+/// The names and hashes in a collection, each name checked.
+fn checked_files(collection: &Collection) -> Result<Vec<(String, Hash)>> {
+    let mut files = Vec::new();
+    for (name, hash) in collection.iter() {
+        safe_relative_path(name)?;
+        files.push((name.clone(), *hash));
+    }
+    Ok(files)
 }
 
 /// Where offers go when accepted without choosing: the Download folder, or

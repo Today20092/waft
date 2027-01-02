@@ -24,7 +24,7 @@ use tokio::sync::watch;
 use super::{End, Ended, Race, Reporter, Step, cancelled};
 use crate::ContactId;
 use crate::Inner;
-use crate::blobs::{Blobs, Lease, Partial};
+use crate::blobs::{Blobs, Lease, Partial, fits_listing};
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::net;
@@ -39,16 +39,6 @@ use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, ChunkRangesSeq, GetReque
 
 /// How long a send to a person waits for its other offers to be withdrawn.
 const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
-
-/// A file this small arrives whole as its last chunk, which a listing reads.
-const SMALL_FILE: u64 = 1024;
-/// How much of an offer's small files its listing keeps before anyone said
-/// yes (64 KiB in tests, so a test needn't send 16,384 files).
-const KEEP_BEFORE_CONSENT: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
-
-fn fits_listing(size: u64, kept: u64) -> bool {
-    size <= SMALL_FILE && kept + size <= KEEP_BEFORE_CONSENT
-}
 
 /// How long a fetch waits for the peer's next bytes (#483): QUIC keep-alives
 /// hold a connection open while a peer sends nothing.
@@ -484,7 +474,10 @@ impl Inner {
         within(closing.next()).await?.map_err(CoreError::network)?;
         // Verified as they streamed; the listing's tag keeps them all.
         let small = small.into_iter().map(bytes::Bytes::from);
-        for data in [seq_bytes, names.into()].into_iter().chain(small) {
+        let listed: Vec<_> = [seq_bytes, names.into()].into_iter().chain(small).collect();
+        let hashes: Vec<_> = listed.iter().map(Hash::new).collect();
+        let _planning = self.node.blobs.disown(&hashes).await?;
+        for data in listed {
             let _ = store
                 .add_bytes(data)
                 .temp_tag()
@@ -745,9 +738,9 @@ async fn wanted(
     root: Hash,
     keep: bool,
 ) -> Result<(GetRequest, u64, Vec<Hash>)> {
-    let _planning = blobs.planning_partial().await;
+    let mut kept = blobs.planning_partial().await;
     let mut files = Vec::with_capacity(lease.children().len());
-    let mut carried = Vec::new();
+    let (mut fetched, mut carried) = (Vec::new(), Vec::new());
     let mut local = 0;
     for &hash in lease.children() {
         let has = blobs
@@ -758,12 +751,16 @@ async fn wanted(
         let listed = has.is_complete() && fits_listing(has.size(), local);
         if listed {
             local += has.size();
-        } else if !has.ranges.is_empty() {
-            carried.push(hash);
+        } else {
+            fetched.push(hash);
+            if !has.ranges.is_empty() {
+                carried.push(hash);
+            }
         }
         files.push((listed, has));
     }
-    let own = partial.prepare(lease, !carried.is_empty(), keep).await?;
+    let flags = (!carried.is_empty(), keep);
+    let own = partial.prepare(&mut kept, lease, &fetched, flags).await?;
     // The root and names came with the listing.
     let mut ranges = vec![ChunkRanges::empty(), ChunkRanges::empty()];
     for (listed, has) in files {
@@ -867,6 +864,15 @@ pub(crate) enum Withdrawn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blobs::{KEEP_BEFORE_CONSENT, SMALL_FILE};
+
+    /// Takes `data` in as LocalSend and Wormhole do.
+    async fn take_in(blobs: &Blobs, data: Vec<u8>) -> TempTag {
+        let (chunks, rx) = tokio::sync::mpsc::channel(1);
+        chunks.send(Ok(data.into())).await.unwrap();
+        drop(chunks);
+        blobs.take_in(rx).await.unwrap()
+    }
 
     async fn link_partial(blobs: &Blobs, link: u8, files: &[Hash]) -> (GetRequest, u64) {
         let collection: Collection = files
@@ -885,7 +891,7 @@ mod tests {
 
     #[tokio::test]
     async fn link_partial_cannot_claim_a_file_it_never_reached() {
-        let blobs = Blobs::memory();
+        let blobs = Blobs::in_memory(false, None);
         let first = vec![1; 2048];
         let second = vec![2; 2048];
         let folder = [Hash::new(&first), Hash::new(&second)];
@@ -905,8 +911,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn link_partial_needs_the_same_link_and_no_other_writer() {
+    async fn link_partial_lets_go_of_a_file_that_came_another_way() {
+        let blobs = Blobs::in_memory(false, None);
+        let (first, second) = (vec![1; 2048], vec![2; 2048]);
+        let folder = [Hash::new(&first), Hash::new(&second)];
+        let (whole, _) = link_partial(&blobs, 1, &folder).await;
+        let _first = blobs.inbox().add_bytes(first).temp_tag().await.unwrap();
+        drop(take_in(&blobs, vec![3; 2048]).await);
+        assert_eq!(link_partial(&blobs, 1, &folder).await.1, 2048);
+        let _second = take_in(&blobs, second).await;
+        assert_eq!(link_partial(&blobs, 1, &folder).await, (whole, 0));
+        assert!(blobs.partials().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn link_partial_outlives_a_tiny_file_that_others_share() {
+        let blobs = Blobs::in_memory(false, None);
+        let tiny = take_in(&blobs, vec![9; 10]).await.hash();
+        let big = vec![1; 2048];
+        let folder = [tiny, Hash::new(&big)];
+        link_partial(&blobs, 1, &folder).await;
+        let _big = blobs.inbox().add_bytes(big).temp_tag().await.unwrap();
+        // From another link, which is still at it, and by another way.
+        link_partial(&blobs, 2, &[tiny, Hash::new(b"other")]).await;
+        let mut writer = blobs.receive_lease();
+        writer.add(take_in(&blobs, vec![9; 10]).await);
+        assert_eq!(link_partial(&blobs, 1, &folder).await.1, 10 + 2048);
+    }
+
+    #[tokio::test]
+    async fn link_partial_is_not_kept_with_one_store() {
         let blobs = Blobs::memory();
+        let files = [Hash::new(vec![1; 2048])];
+        let (whole, _) = link_partial(&blobs, 1, &files).await;
+        assert!(blobs.partials().await.is_empty());
+        let sent = blobs.serving().add_bytes(vec![1; 2048]);
+        let _sent = sent.temp_tag().await.unwrap();
+        assert_eq!(link_partial(&blobs, 1, &files).await, (whole, 0));
+    }
+
+    #[tokio::test]
+    async fn link_partial_needs_the_same_link_and_no_other_writer() {
+        let blobs = Blobs::in_memory(false, None);
         let data = vec![1; 2048];
         let files = [Hash::new(&data); 2];
         let (whole, _) = link_partial(&blobs, 1, &files).await;
@@ -931,7 +977,7 @@ mod tests {
 
     #[tokio::test]
     async fn link_partial_skips_only_small_files_that_fit_the_listing() {
-        let blobs = Blobs::memory();
+        let blobs = Blobs::in_memory(false, None);
         let file = blobs
             .inbox()
             .add_bytes(vec![1; 1024])

@@ -869,6 +869,8 @@ async fn start_upload(
 async fn a_file_on_its_way_arrives_though_the_device_is_hidden() {
     for hidden in [Discoverability::Off, Discoverability::ContactsOnly] {
         let (mut b, port) = visible("Bravo").await;
+        let inner = b.core.inner.clone();
+        inner.node.blobs.keep_partial_of(&[7; 18 * 20_000]).await;
         let (offer, mut tls) = start_upload(&mut b, port, 18 * 20_000).await;
         for part in 0..18 {
             tls.write_all(&[7; 20_000]).await.unwrap();
@@ -879,6 +881,8 @@ async fn a_file_on_its_way_arrives_though_the_device_is_hidden() {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         assert_eq!(b.finished(&offer.id).await, TransferOutcome::Completed);
+        let kept = inner.node.blobs.partials().await;
+        assert!(kept.is_empty(), "the link starts over");
     }
 }
 

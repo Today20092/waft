@@ -17,7 +17,7 @@ use std::time::Duration;
 use iroh_blobs::Hash;
 #[cfg(test)]
 use iroh_blobs::HashAndFormat;
-use iroh_blobs::api::Store;
+use iroh_blobs::api::{Store, TempTag};
 use iroh_blobs::provider::events::EventSender;
 use iroh_blobs::store::GcConfig;
 
@@ -27,7 +27,9 @@ mod lease;
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use lease::Retiring;
-pub(crate) use lease::{Lease, Partial};
+#[cfg(test)]
+pub(crate) use lease::{KEEP_BEFORE_CONSENT, SMALL_FILE};
+pub(crate) use lease::{Lease, Partial, fits_listing};
 use lease::{Leases, sweep_partials};
 
 /// The serving store's folder inside a chosen held-sends folder.
@@ -53,7 +55,9 @@ struct Stores {
     serving_leases: Leases,
     inbox: Store,
     inbox_leases: Leases,
-    partials: tokio::sync::Mutex<()>,
+    /// Held to plan a link's download or to take a file in. False once no
+    /// partial download is known to be kept.
+    partials: tokio::sync::Mutex<bool>,
     /// `inbox` is `serving`.
     one_store: bool,
     /// The chosen held-sends folder isn't there: holding pauses (issue #178).
@@ -93,6 +97,11 @@ impl Blobs {
             }
             None => (inbox.clone(), inbox_leases.clone(), true),
         };
+        if one_store {
+            // See [`Self::partial`].
+            let old = inbox.tags().delete_prefix(lease::PARTIAL_TAG).await;
+            old.map_err(CoreError::storage)?;
+        }
         let swept = inbox.clone();
         // Ends once the store is shut down.
         n0_future::task::spawn(async move {
@@ -105,7 +114,7 @@ impl Blobs {
             serving_leases,
             inbox,
             inbox_leases,
-            partials: Default::default(),
+            partials: true.into(),
             one_store,
             held_missing,
             held_dir: dir,
@@ -121,7 +130,7 @@ impl Blobs {
 
     /// Stores in memory: one, or two as on a desktop with a data folder.
     #[cfg(test)]
-    fn in_memory(one_store: bool, gc: Option<GcConfig>) -> Self {
+    pub(crate) fn in_memory(one_store: bool, gc: Option<GcConfig>) -> Self {
         use iroh_blobs::store::mem::{MemStore, Options};
         let open = || {
             MemStore::new_with_opts(Options {
@@ -145,7 +154,7 @@ impl Blobs {
             serving_leases,
             inbox: store,
             inbox_leases,
-            partials: Default::default(),
+            partials: true.into(),
             one_store,
             held_missing: false,
             held_dir: None,
@@ -178,7 +187,8 @@ impl Blobs {
         Lent(iroh_blobs::BlobsProtocol::new(&self.0.serving, events))
     }
 
-    /// The store this device downloads into, to fetch into or read.
+    /// The store this device downloads into, to fetch into or read. A file
+    /// that no link brings enters by [`Self::take_in`].
     pub(crate) fn inbox(&self) -> &Store {
         &self.0.inbox
     }
@@ -226,14 +236,55 @@ impl Blobs {
         Ok(sound)
     }
 
-    /// A download of `root` from `link` into the inbox, to keep through restarts.
+    /// A download of `root` from `link` into the inbox, to keep through
+    /// restarts. Not with one store: it holds what is sent from here too, so
+    /// nothing tells a download's files apart.
     pub(crate) fn partial(&self, link: Hash, root: Hash) -> Partial {
-        Partial::new(&self.0.inbox, link, root)
+        Partial::new(&self.0.inbox, link, root, !self.0.one_store)
     }
 
     /// Read the local ranges and claim them together, before any download starts.
-    pub(crate) async fn planning_partial(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    pub(crate) async fn planning_partial(&self) -> tokio::sync::MutexGuard<'_, bool> {
         self.0.partials.lock().await
+    }
+
+    /// Lets go of the partial downloads that wait for one of `files`, which
+    /// come another way. While the guard lives, no download is planned.
+    pub(crate) async fn disown(&self, files: &[Hash]) -> Result<tokio::sync::MutexGuard<'_, bool>> {
+        let mut kept = self.0.partials.lock().await;
+        // shortcut: lists the tags for each file while one is kept; index
+        // them if receives of many files get slow.
+        if *kept {
+            *kept = lease::disown(&self.0.inbox, files, None).await?.1;
+        }
+        Ok(kept)
+    }
+
+    /// Takes a file that no link brings into the inbox. In a task, so it
+    /// finishes also when the receive ends here.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn take_in(
+        &self,
+        chunks: tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>,
+    ) -> Result<TempTag> {
+        let blobs = self.clone();
+        let adding = tokio::spawn(async move {
+            let tag = crate::transfer::add_chunks(blobs.inbox(), chunks).await?;
+            // Only now: a file's hash is known once all of it is stored.
+            drop(blobs.disown(&[tag.hash()]).await?);
+            Ok(tag)
+        });
+        adding.await.map_err(CoreError::storage)?
+    }
+
+    /// Keeps a link's cut-off download that waits for a file of `bytes`.
+    #[cfg(test)]
+    pub(crate) async fn keep_partial_of(&self, bytes: &[u8]) {
+        let files = [("a.bin".to_owned(), Hash::new(bytes))].into_iter();
+        let files: iroh_blobs::format::collection::Collection = files.collect();
+        let root = files.store(self.inbox()).await.unwrap();
+        let link = self.partial(Hash::EMPTY, root.hash());
+        link.keep().await.unwrap();
     }
 
     /// The partial downloads kept, by content.
@@ -328,7 +379,6 @@ async fn open_store(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iroh_blobs::api::TempTag;
     use iroh_blobs::format::collection::Collection;
     use n0_future::StreamExt;
 
