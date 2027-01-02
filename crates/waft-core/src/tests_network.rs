@@ -1380,7 +1380,7 @@ fn meet(a: &Device, b: &Device) {
 
 /// An in-memory iroh custom transport: one port per endpoint, named by its
 /// id, with datagrams between ports over channels, and the address lookup
-/// that finds them (iroh 1.6 neither reports nor publishes custom addresses).
+/// that finds them (iroh 1.7 neither reports nor publishes custom addresses).
 /// Shaped after iroh's own `test_utils::test_transport` (MIT OR Apache-2.0).
 mod memory_transport {
     use std::collections::HashMap;
