@@ -44,6 +44,9 @@ const settings: Settings = {
 	bluetoothNearby: false,
 	relays: [],
 	relaysAtMs: 0,
+	askedSetup: false,
+	askedOpenAtLogin: false,
+	askedToHold: false,
 }
 
 describe('unwrap', () => {

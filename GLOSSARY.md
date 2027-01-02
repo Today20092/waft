@@ -42,7 +42,7 @@
 
 **Leg**: one Recipient's part of a send (or a receive's one sender). A Transfer to three Contacts runs three legs at once; their ends decide its outcome.
 
-**Carrier**: the protocol that moves one leg's bytes: PeerDrop (Contacts, Nearby Waft devices, Request links, Holders and other PeerDrop apps), iroh (Link shares and `sendme` tickets), LocalSend or Magic Wormhole (ADR 0009, ADR 0022). The direct adapters are being retired under [ADR 0026](docs/adr/0026-peerdrop-first.md). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
+**Carrier**: the protocol that moves one leg's bytes: PeerDrop (Contacts, Nearby Waft devices, Request links, Holders and other PeerDrop apps), iroh (Link shares and `sendme` tickets), LocalSend or Magic Wormhole (through PeerDrop's `peerdrop-wormhole` crate; ADR 0009, ADR 0022). The remaining direct adapters are being retired under [ADR 0026](docs/adr/0026-peerdrop-first.md). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
@@ -50,7 +50,9 @@
 
 **Sealed send**: a send encrypted before it goes into the blob store, so a device can keep and serve it without reading it (ADR 0012). A signed header, sealed to each of the recipient's devices, carries the key and the real names; the recipient checks the sender's signature, never whoever served the bytes. In code: `seal`, `Content::sealed`.
 
-**Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; never for strangers. With _Take sends right away_ on, my own devices hand it a send at once instead of first waiting for a wake, and on the same network copy it a send whose recipient hasn't answered yet; "Hand to …" does that for one send. While none of my devices holds, a phone offers "Let … hold it": one tap turns holding for My devices on at that desktop and hands it the waiting sends. In code: `holding`, `HeldStore`, `hold_right_away`, `Core::hand_to_holder`.
+**Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; for strangers only as a Volunteer. With _Take sends right away_ on, my own devices hand it a send at once instead of first waiting for a wake, and on the same network copy it a send whose recipient hasn't answered yet; "Hand to …" does that for one send. While none of my devices holds, a phone offers "Let … hold it": one tap turns holding for My devices on at that desktop and hands it the waiting sends. In code: `holding`, `HeldStore`, `hold_right_away`, `Core::hand_to_holder`.
+
+**Volunteer**: a headless Holder whose owner also lets strangers leave sends (#298), off by default. A stranger is anyone who is neither one of the owner's devices nor a contact it holds for. Strangers have their own budget of space, data, speed, people and hours, checked and charged before a byte is taken, and never use the room for trusted sends. In code: `held::volunteer`, `HeldFor::Strangers`, `Core::set_volunteer`.
 
 **Standby copy**: a held send kept beside its sender's direct offer, not offered while the sender is online. An answer to the direct offer drops it; the sender going offline or releasing it lets the holder deliver it (ADR 0013). In code: `Hold.standby`, `OutboxEntry.alongside`.
 

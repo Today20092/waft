@@ -130,6 +130,11 @@ pub struct Settings {
     pub relays: Vec<String>,
     /// When `relays` last changed, on any of them. Never set through a patch.
     pub relays_at_ms: u64,
+    /// Questions Waft asks once on this device, whatever the answer. Kept here
+    /// because a power cut can make a web view lose its own storage (#933).
+    pub asked_setup: bool,
+    pub asked_open_at_login: bool,
+    pub asked_to_hold: bool,
 }
 
 pub(crate) const GB: u64 = 1 << 30;
@@ -170,6 +175,9 @@ impl Default for Settings {
             bluetooth_nearby: false,
             relays: Vec::new(),
             relays_at_ms: 0,
+            asked_setup: false,
+            asked_open_at_login: false,
+            asked_to_hold: false,
         }
     }
 }
@@ -210,6 +218,9 @@ pub struct SettingsPatch {
     pub apps_may_send: Option<bool>,
     /// The whole new list: `https://` addresses, at most 8.
     pub relays: Option<Vec<String>>,
+    pub asked_setup: Option<bool>,
+    pub asked_open_at_login: Option<bool>,
+    pub asked_to_hold: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -372,6 +383,15 @@ impl SettingsStore {
         if let Some(v) = patch.bluetooth_nearby {
             next.bluetooth_nearby = v;
         }
+        if let Some(v) = patch.asked_setup {
+            next.asked_setup = v;
+        }
+        if let Some(v) = patch.asked_open_at_login {
+            next.asked_open_at_login = v;
+        }
+        if let Some(v) = patch.asked_to_hold {
+            next.asked_to_hold = v;
+        }
         if let Some(v) = patch.install_updates_automatically {
             next.install_updates_automatically = v;
         }
@@ -463,6 +483,24 @@ mod tests {
             storage,
             events,
         )
+    }
+
+    #[test]
+    fn a_question_asked_once_stays_asked_after_a_restart() {
+        let (settings, storage, events) = store();
+        settings
+            .patch(
+                SettingsPatch {
+                    asked_setup: Some(true),
+                    asked_open_at_login: Some(true),
+                    asked_to_hold: Some(true),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let again = SettingsStore::load(storage, events).get();
+        assert!(again.asked_setup && again.asked_open_at_login && again.asked_to_hold);
     }
 
     #[test]

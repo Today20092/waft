@@ -1,8 +1,13 @@
 import { CaretLeftIcon, GearSixIcon } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
 import type { ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { ActivityLink, AppNav, type NavKey } from '@/components/layouts/AppNav'
+import { useLocation, useNavigate } from 'react-router-dom'
+import {
+	ActivityLink,
+	AppNav,
+	type NavKey,
+	paths,
+} from '@/components/layouts/AppNav'
 import { Button } from '@/components/ui/button'
 import { spring } from '@/lib/motion'
 
@@ -30,6 +35,10 @@ export function ScreenShell({
 	children,
 }: ScreenShellProps) {
 	const navigate = useNavigate()
+	// The first screen opened (a bookmark) has nothing to go back to: its tab instead.
+	const first = useLocation().key === 'default'
+	const goBack = () =>
+		first ? navigate(paths[nav], { replace: true }) : navigate(-1)
 	return (
 		<div className="@container flex h-full bg-background text-foreground">
 			<AppNav active={nav} className="hidden @3xl:flex" />
@@ -40,9 +49,7 @@ export function ScreenShell({
 							variant="ghost"
 							size="icon"
 							aria-label="Back"
-							onClick={() =>
-								typeof back === 'function' ? back() : navigate(-1)
-							}
+							onClick={() => (typeof back === 'function' ? back() : goBack())}
 						>
 							<CaretLeftIcon />
 						</Button>

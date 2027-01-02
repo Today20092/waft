@@ -1,6 +1,6 @@
 # 0028: Your own relays stand in while n0's can't be reached
 
-Status: accepted (2026-12-29). Extends ADR 0017. Issue #323.
+Status: accepted (2026-12-29; the owner confirmed the stand-in on 2027-01-02). Extends ADR 0017. Issue #323.
 
 ## Context
 
@@ -17,7 +17,7 @@ The issue asks for them "alongside" n0's. iroh gives each device one home relay,
 
 ## A relay on waft-holder
 
-`waft-holder` should be able to run a relay for its owner's devices. PeerDrop already has a relay server with limits, but inside its command and open to anybody. By ADR 0026 it gets the public interface first: [PeerDrop #336](https://github.com/Today20092/peerdrop/issues/336). A trial that runs iroh's server directly is on the branch `feat/323-holder-relay`. #323 stays open for this part.
+`waft-holder` should be able to run a relay for its owner's devices. By ADR 0026 it uses PeerDrop's relay server, which has limits and asks the app who may use it: `peerdrop::relay_server`, since PeerDrop 0.3.2 ([PeerDrop #336](https://github.com/Today20092/peerdrop/issues/336)). That needs iroh 1.7 here first. An older trial that runs iroh's server directly is on the branch `feat/323-holder-relay`. #323 stays open for this part.
 
 ## Not chosen
 

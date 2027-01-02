@@ -1,0 +1,12 @@
+# Only what the build reads. rust-toolchain.toml stays out: the image has its Rust.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!vendor
+!src/i18n
+!src/assets/waftlings
+# Cargo reads every workspace member's manifest and wants its sources there.
+!src-tauri/Cargo.toml
+!src-tauri/build.rs
+!src-tauri/src

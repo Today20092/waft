@@ -71,19 +71,32 @@ Kotlin unit tests (after a build): `./gradlew :app:testUniversalDebugUnitTest -x
 
 `PresenceService` is one foreground service with two types. `connectedDevice` keeps the endpoint reachable while the device has Contacts or is discoverable, unless push can wake it (below). `dataSync` is added only while a Transfer runs (core `Platform::keep_alive`), with a partial wake lock (6 h timeout as a safety net) and a high-perf Wi-Fi lock so transfers continue with the screen off. Android 15+ allows `dataSync` 6 h a day, and resets that when Waft comes on screen; `onTimeout`, or a start Android refuses with `ForegroundServiceStartNotAllowedException`, drops the type and the locks until Waft is next on screen.
 
+A send pauses only while Waft is off screen and this service doesn't carry it: Android refused it, or its daily time ran out (`BackgroundState::transfer_uncovered`, #886). The receiver then waits 10 minutes for the rest before it calls the receive failed.
+
 While a Transfer runs, the service's notification moves from the hidden "Ready to receive" channel to "Transfers in progress" (low importance: a status bar icon, no sound) and shows the title and a progress bar. The shell sends it from each `CoreEvent::Transfer`, at most once a second (`android::show_progress`). On Android 16 it asks to be a Live Update (`EXTRA_REQUEST_PROMOTED_ONGOING`, `POST_PROMOTED_NOTIFICATIONS`). In Needs attention or Off the bar stays anonymous. In All transfers a separate notification reports the result while Waft is away.
 
 Play Console: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
 
 ## Swiped away from Recents
 
-The core, `PresenceService` and the process outlive the window (#751). Three pieces keep that true:
+The core, `PresenceService` and the process outlive the window (#751). Four pieces make that work:
 
 - **`lib.rs` refuses the exit** Tauri asks for when its last window closes, and answers `RunEvent::ActivityRequested` with a new window when Waft is opened again. Without that window the screen stays blank. Its label is `main<activity id>`, since the old window can still be closing; `capabilities/` therefore allow `main*`.
 - **Plugins load once per process.** `WaftPlugin` moves to the new Activity in `onResume`, and `MainActivity` hands it the intent that opened it.
 - **`MainActivity.onDestroy` destroys the WebView.** Tauri doesn't, and a page left running would take shares meant for the new one.
+- **`MainActivity` handles Back** (#901). Tauri's `AppPlugin` does too, but only for the first Activity it loaded with. Without this, Back closes a reopened Waft from any screen. `node scripts/android-back-check.mjs` checks it on an emulator, and CI runs that after `smoke`. On the Android 17 emulator use Waft Dev for it. That emulator counts shared memory wrongly, and WebView 141 to 154 crashes on such a count when Android asks a background app for memory back, so the ordinary build's process ends soon after its window closes (#912). Waft Dev's service spares it that request, and WebView 155 has the fix.
 
 When no service runs (nobody may send to this phone, or Wake by push is on), Android may still end the process. To test, press Home, then `adb shell am stack remove <task id>` (from `dumpsys activity activities`); `pidof` must give the same process afterwards, and a send must arrive.
+
+## When the Keystore fails
+
+The device key is encrypted in the preferences file `keyring-default`, with a key of the same name in Android's Keystore. Waft never takes a failure for a first run (#906), because a new device key makes it another device to every contact:
+
+- **The Keystore fails for a moment:** Waft shows why and closes. The next start uses the same key.
+- **The key or the file is gone for good:** Waft offers "Start as a new device", which deletes what is left of both. When both turn out to be there, it deletes nothing: Android 11 and older also call a key missing when the Keystore fails for a moment. Android also reports a file it can't read as empty, so a passing read error looks like this too: the message says to restart the phone first.
+- **It never worked on this phone:** the device key stays in a file in the app's data folder.
+
+To cause each on an emulator image without Google Play (`adb root` works there): `adb shell stop keystore2` and `start keystore2`; delete `shared_prefs/keyring-default.xml`; or keep a copy of that file, run `pm clear` and put it back.
 
 ## Shares and Direct Share
 

@@ -89,8 +89,7 @@ function Row({ children }: { children: ReactNode }) {
 		<motion.div
 			exit={{ opacity: 0, scale: 0.96 }}
 			className="relative flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-3 has-[>button:hover]:bg-muted"
-			// React 18 has no `inert` prop; as a plain attribute it still reaches the element.
-			{...(leaving && { inert: '' })}
+			inert={leaving}
 		>
 			{children}
 		</motion.div>

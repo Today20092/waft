@@ -183,6 +183,7 @@ impl Told {
                 inner.held_receives.confirmed(&key)
             };
             if arrived(Some(root)) || arrived(None) {
+                inner.paused_receives.settle(peer, delivery);
                 return Some(Map::from_iter([("saved".into(), true.into())]));
             }
         }
@@ -535,7 +536,7 @@ impl Inner {
                     answered = true;
                     if race.is_some_and(|r| !r.claim(peer)) {
                         // shortcut: a second Accept in the same instant is
-                        // cancelled on its device, as over `waft/control/1`.
+                        // cancelled on its device.
                         withdrawn = true;
                         canceller.cancel();
                         continue;
@@ -606,7 +607,7 @@ impl Inner {
             if reason == R::Busy && matches!(recipient, Recipient::Contact { .. }) {
                 return Err(End::Unreachable(CoreError::Busy));
             }
-            // As over `waft/control/1`, where a refusal read as a no too.
+            // A refusal reads as a no.
             if matches!(reason, R::UserDeclined | R::Unauthorized | R::Busy) {
                 return Ok(End::Declined);
             }

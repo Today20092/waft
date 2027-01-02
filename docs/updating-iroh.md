@@ -19,7 +19,7 @@ Dependabot doesn't cover these crates, because two of them are vendored forks.
 
 Both forks are wired in by `[patch.crates-io]` in the root `Cargo.toml`.
 
-`waft-core` also takes the `peerdrop` library from [PeerDrop's repository](https://github.com/Today20092/peerdrop), pinned to a release tag, and that library depends on iroh too. Both repositories keep one iroh version and the same `vendor/swarm-discovery`: move iroh there first and release it, then move the tag here in the same PR as the iroh update, and copy its `vendor/swarm-discovery` if it changed.
+`waft-core` also takes the `peerdrop` library ([PeerDrop's repository](https://github.com/Today20092/peerdrop)) from crates.io, and that library depends on iroh too. Both repositories keep one iroh version and the same `vendor/swarm-discovery`: move iroh there first and release it, then move its version here in the same PR as the iroh update, and copy its `vendor/swarm-discovery` if it changed.
 
 ## Recipe
 
@@ -48,5 +48,5 @@ Both forks are wired in by `[patch.crates-io]` in the root `Cargo.toml`.
    - `cargo test -p waft-core`, `cargo test -p waft-holder`, `cargo test -p waft`
    - `cargo clippy --workspace --all-targets -- -D warnings`, and the wasm clippy from `AGENTS.md`
    - `cargo deny check advisories licenses`, `cargo fmt --all --check`, `pnpm check:changed`
-   - `pnpm bench counts` (connections and messages must not grow), and `pnpm bench net` to compare
+   - `pnpm bench counts` (connections must not grow), and `pnpm bench net` to compare
      speed. Accept size growth with `--accept "<reason>"` only when it is the upgrade's cost.

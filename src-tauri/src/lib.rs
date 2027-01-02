@@ -62,139 +62,116 @@ type Result<T> = std::result::Result<T, CoreError>;
 pub struct CoreUpdate(pub CoreEvent);
 
 #[tauri::command]
-#[specta::specta]
 fn get_settings(core: CoreState<'_>) -> Settings {
     core.settings()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn patch_settings(core: CoreState<'_>, patch: SettingsPatch) -> Result<Settings> {
     core.patch_settings(patch)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn my_device(core: CoreState<'_>) -> MyDevice {
     core.my_device()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_contacts(core: CoreState<'_>) -> Vec<Contact> {
     core.contacts()
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn pair_by_code(core: CoreState<'_>, code: String) -> Result<Contact> {
     core.pair_by_code(&code).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn pair_by_link(core: CoreState<'_>, link: String) -> Result<Contact> {
     core.pair_by_link(&link).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn create_invite_link(core: CoreState<'_>) -> Result<InviteLink> {
     core.create_invite_link().await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn create_request_link(core: CoreState<'_>) -> Result<RequestLink> {
     core.create_request_link().await
 }
 
 #[tauri::command]
-#[specta::specta]
 fn request_link(core: CoreState<'_>) -> Option<RequestLink> {
     core.request_link()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn stop_request_link(core: CoreState<'_>) {
     core.stop_request_link()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn rename_contact(core: CoreState<'_>, id: ContactId, name: String) -> Result<()> {
     core.rename_contact(&id, &name)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn clear_contact_nickname(core: CoreState<'_>, id: ContactId) -> Result<()> {
     core.clear_contact_nickname(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn set_contact_save_dir(core: CoreState<'_>, id: ContactId, dir: Option<String>) -> Result<()> {
     core.set_contact_save_dir(&id, dir)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn set_contact_favorite(core: CoreState<'_>, id: ContactId, favorite: bool) -> Result<()> {
     core.set_contact_favorite(&id, favorite)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn set_contact_kind(core: CoreState<'_>, id: ContactId, kind: ContactKind) -> Result<()> {
     core.set_contact_kind(&id, kind)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn set_device_face(core: CoreState<'_>, id: ContactId, photo: String, face: String) -> Result<()> {
     core.set_device_face(&id, photo, face)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn set_contact_blocked(core: CoreState<'_>, id: ContactId, blocked: bool) -> Result<()> {
     core.set_contact_blocked(&id, blocked)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn forget_contact(core: CoreState<'_>, id: ContactId) -> Result<()> {
     core.forget_contact(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_nearby(core: CoreState<'_>) -> Vec<NearbyDevice> {
     core.nearby()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn set_discoverability(core: CoreState<'_>, value: Discoverability) -> Result<Settings> {
     core.set_discoverability(value)
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn request_nearby_pair(core: CoreState<'_>, device_id: String) -> Result<()> {
     core.request_nearby_pair(&device_id).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn holding(core: CoreState<'_>) -> Result<Holding> {
     Ok(core.holding().await)
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn drop_held(core: CoreState<'_>, id: String, for_device: String) -> Result<()> {
     core.drop_held(id, for_device).await
 }
@@ -203,7 +180,6 @@ async fn drop_held(core: CoreState<'_>, id: String, for_device: String) -> Resul
 /// it; picking the folder already in use changes nothing. The restart passes
 /// through `RunEvent::Exit`, which shuts the core down first.
 #[tauri::command]
-#[specta::specta]
 async fn move_held_dir(app: AppHandle, core: CoreState<'_>, dir: Option<String>) -> Result<()> {
     if core.move_held_dir(dir).await? {
         app.request_restart();
@@ -212,181 +188,151 @@ async fn move_held_dir(app: AppHandle, core: CoreState<'_>, dir: Option<String>)
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<SendItem>> {
     core.describe_paths(paths).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn send(core: CoreState<'_>, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<Sent> {
     core.send(items, to).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn receive(core: CoreState<'_>, offer: Offer, sink: ReceiveSink) -> Result<TransferId> {
     core.receive(offer, sink).await
 }
 
 #[tauri::command]
-#[specta::specta]
 fn cancel_transfer(core: CoreState<'_>, id: TransferId) -> Result<()> {
     core.cancel_transfer(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_transfers(core: CoreState<'_>) -> Vec<TransferStatus> {
     core.transfers()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn questions(core: CoreState<'_>) -> Questions {
     core.questions()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_outbox(core: CoreState<'_>) -> Vec<OutboxEntry> {
     core.outbox()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn cancel_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.cancel_outbox(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn hand_to_holder(core: CoreState<'_>, send: HandOver) -> Result<()> {
     core.hand_to_holder(send)
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn turn_on_holding(core: CoreState<'_>, device: ContactId) -> Result<()> {
     core.turn_on_holding(&device).await
 }
 
 #[tauri::command]
-#[specta::specta]
 fn keep_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.keep_outbox(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn create_app_token(core: CoreState<'_>, token: NewAppToken) -> Result<AppTokenLink> {
     core.create_app_token(token).await
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_app_tokens(core: CoreState<'_>) -> Result<Vec<AppToken>> {
     core.app_tokens()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn revoke_app_token(core: CoreState<'_>, id: String) -> Result<()> {
     core.revoke_app_token(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_drop_folders(core: CoreState<'_>) -> Vec<DropFolder> {
     core.drop_folders()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn add_drop_folder(core: CoreState<'_>, contact: ContactId, path: String) -> Result<DropFolder> {
     core.add_drop_folder(&contact, path)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn remove_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
     core.remove_drop_folder(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn resume_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
     core.resume_drop_folder(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn stop_drop_folder(core: CoreState<'_>, contact: ContactId, id: String) -> Result<()> {
     core.stop_drop_folder(&contact, &id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn set_drop_folder_paused(core: CoreState<'_>, id: String, paused: bool) -> Result<()> {
     core.set_drop_folder_paused(&id, paused)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_drop_folder_pending(core: CoreState<'_>) -> Vec<PendingDropFile> {
     core.drop_folder_pending()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn unsend_drop_file(core: CoreState<'_>, folder: String, path: String) -> Result<()> {
     core.unsend_drop_file(&folder, &path)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn accept_offer_into(core: CoreState<'_>, id: TransferId, folder: String) -> Result<()> {
     core.accept_offer_into(&id, folder)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn respond_to_offer(core: CoreState<'_>, id: TransferId, accept: bool) -> Result<()> {
     core.respond_to_offer(&id, accept)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn undo_decline(core: CoreState<'_>, id: TransferId) -> Result<()> {
     core.undo_decline(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn respond_to_pair_request(core: CoreState<'_>, id: PairRequestId, accept: bool) -> Result<()> {
     core.respond_to_pair_request(&id, accept)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn resolve_conflict(core: CoreState<'_>, transfer: TransferId, replace: bool) -> Result<()> {
     core.resolve_conflict(&transfer, replace)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn nearby_unavailable(core: CoreState<'_>) -> Option<NearbyUnavailable> {
     core.nearby_unavailable()
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn resend(core: CoreState<'_>, id: TransferId, to: Option<Vec<Recipient>>) -> Result<Sent> {
     core.resend(&id, to).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn retry_failed(
     core: CoreState<'_>,
     id: TransferId,
@@ -396,7 +342,6 @@ async fn retry_failed(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn check_delivery(
     core: CoreState<'_>,
     id: TransferId,
@@ -406,43 +351,36 @@ async fn check_delivery(
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_history(core: CoreState<'_>) -> Vec<HistoryEntry> {
     core.history()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn list_activity(core: CoreState<'_>) -> Vec<Placed> {
     core.activity()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn diagnostics(core: CoreState<'_>) -> Diagnostics {
     core.diagnostics()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn usage_preview(core: CoreState<'_>) -> UsageReport {
     core.usage_preview()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn clear_history(core: CoreState<'_>) -> Result<()> {
     core.clear_history()
 }
 
 #[tauri::command]
-#[specta::specta]
 fn remove_history(core: CoreState<'_>, id: TransferId) {
     core.remove_history(&id)
 }
 
 #[tauri::command]
-#[specta::specta]
 fn dismiss_attention(core: CoreState<'_>, id: TransferId) {
     core.dismiss_attention(&id)
 }
@@ -458,7 +396,6 @@ fn shell_error(err: impl ToString) -> CoreError {
 /// Opens the system file picker (`media`: photos and videos) and describes the
 /// chosen files as items to send. Empty when the user cancels.
 #[tauri::command]
-#[specta::specta]
 async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<Vec<SendItem>> {
     // iOS too: the dialog plugin shows the photo picker for media and copies
     // what is picked into the app's Caches, so a later Outbox retry can read it.
@@ -499,7 +436,6 @@ async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<
 /// Android, and on iOS a copy in the app's Caches (to send; iOS receives
 /// into the app's own folder, so the receive screen doesn't offer this).
 #[tauri::command]
-#[specta::specta]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
     #[cfg(desktop)]
     {
@@ -528,7 +464,6 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
 
 /// Opens the phone's share sheet with `text` (a link to send someone, the log).
 #[tauri::command]
-#[specta::specta]
 async fn share_text(text: String) -> Result<()> {
     #[cfg(target_os = "android")]
     {
@@ -550,7 +485,6 @@ async fn share_text(text: String) -> Result<()> {
 /// Android has no "reveal": it opens the file or folder, or the Downloads app.
 /// iOS opens the Files app at it.
 #[tauri::command]
-#[specta::specta]
 async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
     #[cfg(desktop)]
     {
@@ -582,14 +516,12 @@ async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
 /// Items dropped or shared since the last call, one entry per share. Call at
 /// startup and on each `ExternalItemsWaiting` event.
 #[tauri::command]
-#[specta::specta]
 fn take_external_items() -> Vec<external::ExternalItems> {
     external::take()
 }
 
 /// Acknowledge a handled link, if any, and return the latest pending tap.
 #[tauri::command]
-#[specta::specta]
 fn take_external_link(handled: Option<u32>) -> Option<external::ExternalLink> {
     external::take_link(handled)
 }
@@ -756,6 +688,17 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+/// Names an event in the log. What is inside it stays out: file names, and
+/// links that carry a token.
+fn log_event(event: &waft_core::CoreEvent) {
+    // Formatted inside the macro, so a release build skips the work.
+    log::debug!(
+        target: "waft_lib::events",
+        "{}",
+        format!("{event:?}").split('(').next().unwrap_or_default()
+    );
+}
+
 /// Brings the window back from the tray or the taskbar. On Android a
 /// notification tap already opens the activity.
 fn show_main(app: &AppHandle) {
@@ -875,7 +818,7 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            builder.mount_events(app);
+            builder.mount_events(app)?;
             // The window starts hidden (tauri.conf.json) and is shown only once
             // the core is managed, so the page never calls a command without it.
             // A login launch, or a relaunch after an update installed from the
@@ -926,28 +869,57 @@ pub fn run() {
             let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
             {
                 Ok(core) => Arc::new(core),
-                // Say why before quitting, instead of vanishing (a refused keychain on macOS).
-                #[cfg(desktop)]
+                // Say why before quitting, instead of vanishing (a refused keychain on
+                // macOS, a Keystore that fails on Android).
                 Err(err) => {
                     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                     log::error!("could not start: {err}");
+                    #[cfg(desktop)]
                     tray::in_dock(app.handle(), true);
-                    // Never shown; a blank page stops it calling commands too.
+                    // Never shown on a computer; a blank page stops it calling commands too.
                     if let Some(window) = app.get_webview_window("main")
                         && let Ok(blank) = "about:blank".parse()
                     {
                         let _ = window.navigate(blank);
                     }
                     let handle = app.handle().clone();
-                    app.dialog()
-                        .message(err.to_string())
-                        .title("Waft couldn't start")
-                        .kind(MessageDialogKind::Error)
-                        .show(move |_| handle.exit(1));
+                    #[cfg(not(target_os = "android"))]
+                    let quit = {
+                        let handle = handle.clone();
+                        move || handle.exit(1)
+                    };
+                    #[cfg(target_os = "android")]
+                    let quit = android::quit;
+                    // Without "platform failed:" before words written for the person.
+                    let say = move |err| {
+                        let message = match err {
+                            CoreError::Platform { reason } => reason,
+                            err => err.to_string(),
+                        };
+                        handle
+                            .dialog()
+                            .message(message)
+                            .title("Waft couldn't start")
+                            .kind(MessageDialogKind::Error)
+                    };
+                    #[cfg(target_os = "android")]
+                    if platform.key_is_gone() {
+                        let buttons = tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                            "Start as a new device".into(),
+                            "Close".into(),
+                        );
+                        say(err).buttons(buttons).show(move |new_device| {
+                            if new_device && let Err(err) = platform.start_over() {
+                                say(err).show(move |_| quit());
+                            } else {
+                                quit();
+                            }
+                        });
+                        return Ok(());
+                    }
+                    say(err).show(move |_| quit());
                     return Ok(());
                 }
-                #[cfg(mobile)]
-                Err(err) => return Err(err.into()),
             };
             platform.set_presence(core.wants_presence());
             #[cfg(target_os = "macos")]
@@ -988,7 +960,7 @@ pub fn run() {
                 loop {
                     match events.recv().await {
                         Ok(event) => {
-                            log::debug!(target: "waft_lib::events", "{event:?}");
+                            log_event(&event);
                             let _ = CoreUpdate(event).emit(&handle);
                         }
                         // Skipped events may have changed state the UI shows: send it whole.
@@ -1085,6 +1057,8 @@ pub fn run() {
         if let tauri::RunEvent::ExitRequested {
             code: None, api, ..
         } = &event
+            // Without a core there is nothing to keep, and the next open tries again.
+            && _app.try_state::<Arc<Core>>().is_some()
         {
             api.prevent_exit();
         }
@@ -1124,4 +1098,44 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Keep;
+
+    impl log::Log for Keep {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            if record.target() == "waft_lib::events" {
+                LOGGED.lock().unwrap().push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn an_event_is_logged_without_its_links_and_files() {
+        log::set_logger(&Keep).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        let event = serde_json::from_value(serde_json::json!({
+            "kind": "transfers",
+            "data": [{
+                "id": "1", "direction": "send", "items": [], "recipients": [],
+                "done": 0, "total": 0, "states": {}, "progress": {}, "routes": {},
+                "link": "https://example.com/#a-secret-token",
+                "cancelling": false, "results": {},
+            }],
+        }))
+        .unwrap();
+        assert!(format!("{event:?}").contains("a-secret-token"));
+        super::log_event(&event);
+        assert_eq!(*LOGGED.lock().unwrap(), ["Transfers"]);
+    }
 }

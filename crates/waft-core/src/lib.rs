@@ -36,8 +36,6 @@ mod text;
 mod transfer;
 mod usage;
 mod waft_profile;
-#[cfg(not(target_family = "wasm"))]
-mod wormhole;
 
 use std::sync::Arc;
 
@@ -52,10 +50,14 @@ pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use drop_folder::{AcceptedDropFolder, DropFolder, DropFolderStatus, PendingDropFile};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
-pub use held::{HeldFor, HeldSend, Holding};
+pub use held::{HeldFor, HeldSend, Holding, Pruned, Volunteer, VolunteerState, Volunteering};
 pub use history::HistoryEntry;
+/// The crypto of every TLS connection Waft opens itself: what iroh uses for its own.
+#[cfg(not(target_family = "wasm"))]
+pub use iroh::tls::default_provider as tls_provider;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
+pub use net::DEVICE_KEY;
 pub use notify::{
     ContentKind, ContentSummary, Notification, RunningSummary, SendAction, TransferPeer, wording,
 };
@@ -63,12 +65,12 @@ pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeSta
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use peer_link::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
-#[cfg(not(target_family = "wasm"))]
-pub use platform::FileStorage;
 pub use platform::{
     BoxFuture, DeviceKind, Existing, FileSink, HeadlessInvite, ItemData, MemoryStorage, Platform,
     Storage,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use platform::{FileStorage, replace_file};
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Delivery, DeliveryCheck, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally,
@@ -133,8 +135,9 @@ pub(crate) struct Inner {
     intent_batcher: Arc<app_tokens::IntentBatcher>,
     #[cfg(not(target_family = "wasm"))]
     localsend: localsend::LocalSend,
-    #[cfg(not(target_family = "wasm"))]
-    wormhole: wormhole::Wormhole,
+    /// Tests: the servers Wormhole codes use.
+    #[cfg(test)]
+    wormhole: std::sync::Mutex<peerdrop_wormhole::Options>,
     outbox: outbox::Outbox,
     drop_folders: Arc<drop_folder::DropFolders>,
     usage: usage::Usage,
@@ -170,6 +173,7 @@ pub(crate) struct Inner {
     kept: transfer::kept::KeptReceives,
     /// Held sends this device has or is receiving now (ADR 0013, decision 7).
     held_receives: transfer::held_receive::HeldReceives,
+    paused_receives: transfer::PausedReceives,
 }
 
 impl Core {
@@ -214,11 +218,12 @@ impl Core {
             peer_links: peer_link::PeerLinks::new(platform.peer_link()),
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref(), platform.as_ref())?,
-            #[cfg(not(target_family = "wasm"))]
-            wormhole: wormhole::Wormhole::new(),
+            #[cfg(test)]
+            wormhole: Default::default(),
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
+            paused_receives: Default::default(),
             outbox: outbox::Outbox::load(
                 storage.clone(),
                 events.clone(),
@@ -705,17 +710,10 @@ impl Core {
             .get(id)
             .filter(|c| c.kind == ContactKind::Person);
         self.inner.leave_my_device(id)?;
-        self.inner.forget_here(id)?;
-        if let Some(c) = person.filter(|c| !c.holder_only) {
-            // Never edited: its pairing is the change the removal must beat.
-            let last = if c.changed_ms == 0 {
-                c.paired_at_ms
-            } else {
-                c.changed_ms
-            };
-            self.inner.sync_forgotten(id, last);
+        if person.is_some_and(|c| !c.holder_only) {
+            return self.inner.forget_synced(id);
         }
-        Ok(())
+        self.inner.forget_here(id)
     }
 
     // Nearby
@@ -1081,6 +1079,31 @@ impl Core {
         Ok(())
     }
 
+    /// Deletes expired held sends and leftover data now, not on the next sweep.
+    /// `all` deletes every held send; each sender hears that the holder removed it.
+    pub async fn prune_held(&self, all: bool) -> Result<Pruned> {
+        self.inner.held.prune(all).await
+    }
+
+    /// When this device last delivered a held send, in ms since 1970.
+    pub fn last_held_delivery(&self) -> Option<u64> {
+        self.inner.held.last_delivery()
+    }
+
+    /// What this device gives strangers from now on (volunteer mode, #298).
+    /// Nothing until a host sets it, at each start.
+    pub fn set_volunteer(&self, limits: Volunteer) -> Result<()> {
+        self.inner.held.volunteers.set(limits)?;
+        self.inner.held.wake.notify_one();
+        Ok(())
+    }
+
+    /// What strangers use of it.
+    pub fn volunteering(&self) -> Volunteering {
+        let limit = self.inner.settings.get().hold_limit_bytes;
+        self.inner.held.volunteering(limit)
+    }
+
     /// Moves held sends to `dir` (`None`: the app's own folder): copies them
     /// into a store there and records the folder. The shell restarts the app
     /// to use it. Refused when the drive lacks room for what is held. Returns
@@ -1165,8 +1188,13 @@ impl Core {
 impl Inner {
     /// Forgets a contact on this device: its links, held sends and Drop folders.
     fn forget_here(&self, id: &ContactId) -> Result<()> {
-        self.contacts.forget(id)?;
-        self.unpair(id);
+        self.contacts.forget(id, |_| self.unpair(id))?;
+        self.forgotten(id)
+    }
+
+    /// The rest of [`Inner::forget_here`], for a contact already off the list
+    /// and unpaired.
+    fn forgotten(&self, id: &ContactId) -> Result<()> {
         self.drop_peer(id);
         let removed = Some(held::HeldOutcome::Removed);
         self.held.end_soon(held::Which::Device(&id.0), removed);

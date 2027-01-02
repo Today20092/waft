@@ -43,8 +43,8 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 semver = "1"
 # Checks a downloaded Android update against the feed's hash; already in the tree via the core.
-sha2 = "0.10"
-tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+sha2 = "0.11"
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 log = "0.4"
 # The anonymous daily count's one POST (src/usage.rs), on the TLS stack iroh already brings.
@@ -59,7 +59,7 @@ tauri-plugin-autostart = "2"
 # Finds the crash log's folder before the app is built, as Tauri's own app_data_dir does.
 dirs = "7"
 # Free disk space, which caps the holder's storage limit.
-fs4 = "0.13"
+fs4 = "1"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2.14"
 
@@ -68,6 +68,7 @@ tauri-plugin-updater = "2.14"
 tauri-plugin-haptics = "2"
 
 [target.'cfg(windows)'.dependencies]
+# windows: on 0.62 as Tauri is, or a second copy would be built.
 windows-native-keyring-store = "1"
 windows = { version = "0.62", features = [
   "UI_ViewManagement",
@@ -98,13 +99,14 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 apple-native-keyring-store = { version = "1", features = ["protected"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
 # Asks D-Bus whether a tray host runs (src/tray.rs); already in the tree via the notification plugin.
-zbus = "5"
+zbus = "6"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 data-encoding = "2.8"
+# On 0.21: its types come from Tauri and android-native-keyring-store, which use 0.21.
 jni = "0.21"
 
 [lints]
