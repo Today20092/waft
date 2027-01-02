@@ -27,6 +27,8 @@ mod pairing;
 #[cfg(not(target_family = "wasm"))]
 mod peer_link;
 mod platform;
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+mod relay_server;
 mod seal;
 mod settings;
 mod synced;
@@ -71,6 +73,8 @@ pub use platform::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use platform::{FileStorage, replace_file};
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+pub use relay_server::{RelayConfig, RelayFor, RunningRelay};
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Delivery, DeliveryCheck, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally,
@@ -416,6 +420,13 @@ impl Core {
             }
             self.inner.localsend.announce_now();
         }
+    }
+
+    /// Starts a relay for this person's devices on TCP port 443 and UDP port
+    /// 7842 (ADR 0028). Await [`RunningRelay::run`] for as long as it should work.
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "relay-server")))]
+    pub async fn start_relay(&self, config: &RelayConfig) -> Result<RunningRelay> {
+        relay_server::start(&self.inner, config).await
     }
 
     pub async fn shutdown(&self) {

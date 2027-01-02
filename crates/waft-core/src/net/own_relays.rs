@@ -47,7 +47,7 @@ pub(crate) struct OwnRelays {
 
 /// `url` in the one form it is kept in. PeerDrop's rule for a relay's address:
 /// `https`, a host name (its certificate needs one), and no path.
-fn clean(url: &str) -> Option<String> {
+pub(crate) fn clean(url: &str) -> Option<String> {
     let url = url.trim().parse::<RelayUrl>().ok()?.to_string();
     peerdrop::v2::relays::relay_url(&url).then_some(url)
 }

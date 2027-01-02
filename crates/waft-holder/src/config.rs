@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use waft_core::Volunteer;
+use waft_core::{RelayConfig, RelayFor, Volunteer};
 
 /// Where the config file is when neither `--config` nor this says otherwise.
 pub const CONFIG_ENV: &str = "WAFT_HOLDER_CONFIG";
@@ -13,6 +13,7 @@ pub const DEFAULT_NAME: &str = "Waft holder";
 /// The core's own defaults, repeated for the template; a test keeps them equal.
 pub const DEFAULT_LIMIT_GB: u64 = 10;
 pub const DEFAULT_KEEP_DAYS: u32 = 7;
+const DEFAULT_RELAY_MONTH_GB: u64 = 100;
 
 const GB: u64 = 1 << 30;
 const MB: u64 = 1 << 20;
@@ -51,6 +52,11 @@ struct File {
     volunteer_hours: Option<String>,
     volunteer_allow: Option<Vec<String>>,
     volunteer_refuse: Option<Vec<String>>,
+    relay_domain: Option<String>,
+    relay_for: Option<String>,
+    relay_month_gb: Option<u64>,
+    relay_cert: Option<PathBuf>,
+    relay_key: Option<PathBuf>,
 }
 
 /// The settings in force: file, then env, then defaults.
@@ -72,6 +78,8 @@ pub struct Config {
     pub invite_minutes: u32,
     /// What strangers get: nothing unless it is on.
     pub volunteer: Volunteer,
+    /// `None` runs no relay.
+    pub relay: Option<RelayConfig>,
 }
 
 /// `22-6`: from the first hour up to the second.
@@ -250,6 +258,41 @@ impl Config {
             allowed: ids("volunteer_allow", file.volunteer_allow)?,
             refused: ids("volunteer_refuse", file.volunteer_refuse)?,
         };
+        let open_to = match env("WAFT_HOLDER_RELAY_FOR").or(file.relay_for).as_deref() {
+            None | Some("my-devices") => RelayFor::MyDevices,
+            Some("contacts") => RelayFor::Contacts,
+            Some(other) => {
+                return Err(format!(
+                    "relay_for must be \"my-devices\" or \"contacts\", not {other:?}"
+                ));
+            }
+        };
+        let path = |key: &str, file: Option<PathBuf>| env(key).map(PathBuf::from).or(file);
+        let cert = match (
+            path("WAFT_HOLDER_RELAY_CERT", file.relay_cert),
+            path("WAFT_HOLDER_RELAY_KEY", file.relay_key),
+        ) {
+            (Some(cert), Some(key)) => Some((cert, key)),
+            (None, None) => None,
+            _ => return Err("relay_cert and relay_key go together: set both or neither".into()),
+        };
+        let month_bytes = limit(
+            "relay_month_gb",
+            file.relay_month_gb,
+            GB,
+            DEFAULT_RELAY_MONTH_GB * GB,
+        )?;
+        let relay = env("WAFT_HOLDER_RELAY_DOMAIN")
+            .or(file.relay_domain)
+            .map(|domain| RelayConfig {
+                domain,
+                open_to,
+                cert,
+                month_bytes,
+            });
+        if let Some(relay) = &relay {
+            relay.url().map_err(|e| format!("relay_domain: {e}"))?;
+        }
         let level = env("WAFT_HOLDER_LOG")
             .or(file.log_level)
             .unwrap_or_else(|| "info".into());
@@ -276,6 +319,7 @@ impl Config {
             invite_reusable: boolean("WAFT_HOLDER_INVITE_REUSABLE", file.invite_reusable)?,
             invite_minutes,
             volunteer,
+            relay,
         })
     }
 }
@@ -394,6 +438,26 @@ pub fn template(default_data: &Path) -> String {
 # volunteer_allow = []
 # WAFT_HOLDER_VOLUNTEER_REFUSE
 # volunteer_refuse = []
+
+# Run a relay for your devices, for when Waft's usual ones can't be reached: the
+# name that leads to this machine. Unset: no relay. Read docs/holder-relay.md first.
+# WAFT_HOLDER_RELAY_DOMAIN
+# relay_domain = "relay.example.org"
+
+# Who may use the relay: "my-devices", or "contacts" for those and your contacts.
+# WAFT_HOLDER_RELAY_FOR
+# relay_for = "my-devices"
+
+# Data for the relay in a month (UTC), in and out together. Then it closes until
+# the next month. What strangers send before they are refused counts too.
+# WAFT_HOLDER_RELAY_MONTH_GB
+# relay_month_gb = {DEFAULT_RELAY_MONTH_GB}
+
+# Your own certificate chain and its key (PEM). Unset gets one from Let's Encrypt.
+# WAFT_HOLDER_RELAY_CERT
+# relay_cert = "/etc/ssl/relay.pem"
+# WAFT_HOLDER_RELAY_KEY
+# relay_key = "/etc/ssl/relay.key"
 "#,
         data = default_data.display().to_string(),
         limit = usual.limit_bytes / GB,
@@ -441,6 +505,11 @@ hold_right_away = true
 allow_contacts = true
 invite_reusable = true
 invite_minutes = 45
+relay_domain = "file.example.org"
+relay_for = "contacts"
+relay_month_gb = 5
+relay_cert = "/file/cert"
+relay_key = "/file/key"
 "#;
 
     fn load(text: &str, env: &[(&str, &str)]) -> Result<Config, String> {
@@ -468,6 +537,7 @@ invite_minutes = 45
                 invite_reusable: false,
                 invite_minutes: 10,
                 volunteer: Volunteer::default(),
+                relay: None,
             }
         );
         let core = waft_core::Settings::default();
@@ -490,6 +560,44 @@ invite_minutes = 45
         assert!(config.hold_right_away);
         assert!(config.allow_contacts && config.invite_reusable);
         assert_eq!(config.invite_minutes, 45);
+        assert_eq!(
+            config.relay,
+            Some(RelayConfig {
+                domain: "file.example.org".into(),
+                open_to: RelayFor::Contacts,
+                cert: Some(("/file/cert".into(), "/file/key".into())),
+                month_bytes: 5 * GB,
+            })
+        );
+    }
+
+    #[test]
+    fn a_relay_is_for_my_devices_unless_opened() {
+        let domain = "relay_domain = \"relay.example.org\"";
+        let usual = RelayConfig {
+            domain: "relay.example.org".into(),
+            open_to: RelayFor::MyDevices,
+            cert: None,
+            month_bytes: 100 * GB,
+        };
+        assert_eq!(load(domain, &[]).unwrap().relay, Some(usual.clone()));
+        // The template shows the same defaults.
+        let shown: String = (template(Path::new("/default")).lines())
+            .filter_map(|l| l.strip_prefix("# "))
+            .filter(|l| l.starts_with("relay_for =") || l.starts_with("relay_month_gb ="))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(shown.lines().count(), 2);
+        let shown = load(&format!("{shown}{domain}"), &[]).unwrap();
+        assert_eq!(shown.relay, Some(usual));
+        for bad in [
+            "relay_for = \"everyone\"",
+            "relay_month_gb = 0",
+            "relay_domain = \"https://relay.example.org\"",
+            "relay_cert = \"/only/cert\"",
+        ] {
+            assert!(load(bad, &[]).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -505,6 +613,11 @@ invite_minutes = 45
             ("WAFT_HOLDER_ALLOW_CONTACTS", "false"),
             ("WAFT_HOLDER_INVITE_REUSABLE", "false"),
             ("WAFT_HOLDER_INVITE_MINUTES", "10"),
+            ("WAFT_HOLDER_RELAY_DOMAIN", "env.example.org"),
+            ("WAFT_HOLDER_RELAY_FOR", "my-devices"),
+            ("WAFT_HOLDER_RELAY_MONTH_GB", "6"),
+            ("WAFT_HOLDER_RELAY_CERT", "/env/cert"),
+            ("WAFT_HOLDER_RELAY_KEY", "/env/key"),
         ];
         let config = load(FILE, &env).unwrap();
         assert_eq!(
@@ -521,6 +634,12 @@ invite_minutes = 45
                 invite_reusable: false,
                 invite_minutes: 10,
                 volunteer: Volunteer::default(),
+                relay: Some(RelayConfig {
+                    domain: "env.example.org".into(),
+                    open_to: RelayFor::MyDevices,
+                    cert: Some(("/env/cert".into(), "/env/key".into())),
+                    month_bytes: 6 * GB,
+                }),
             }
         );
         // The template names every one of them.

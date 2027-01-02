@@ -11,7 +11,7 @@ This guide uses Docker. An agent can follow it from top to bottom: each step say
 - Git, and Waft on a phone or computer of yours.
 - Free disk space for held sends: up to 10 GB, unless you change the limit.
 
-You don't need to open a port. The machine must be able to reach the internet.
+You don't need to open a port, unless you also [run a relay](holder-relay.md). The machine must be able to reach the internet.
 
 ## 1. Get the image
 
@@ -93,7 +93,7 @@ docker run --rm --network none -v waft-holder_data:/data:ro alpine:3.25@sha256:d
 
 Leave `WAFT_HOLDER_DATA_DIR` as it is: the volume is at `/data`.
 
-To hold for friends too, read [Invite friends](../crates/waft-holder/README.md).
+To hold for friends too, read [Invite friends](../crates/waft-holder/README.md). To let it pass files along for your devices while the usual relays are down, read [Run your own relay](holder-relay.md).
 
 `init`, `invite` and `contacts` need the holder to be stopped. Run them with `docker compose stop` first, then `docker compose run --rm waft-holder contacts`, then `docker compose up -d --wait`. `contacts` lists friends only, not your own devices.
 

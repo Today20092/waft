@@ -17,7 +17,12 @@ The issue asks for them "alongside" n0's. iroh gives each device one home relay,
 
 ## A relay on waft-holder
 
-`waft-holder` should be able to run a relay for its owner's devices. By ADR 0026 it uses PeerDrop's relay server, which has limits and asks the app who may use it: `peerdrop::relay_server`, since PeerDrop 0.3.2 ([PeerDrop #336](https://github.com/Today20092/peerdrop/issues/336)). `waft-holder` must reach it through `waft-core`, the only crate that may use PeerDrop. An older trial that runs iroh's server directly is on the branch `feat/323-holder-relay`. #323 stays open for this part.
+`waft-holder` can run a relay for its owner's devices ([guide](../holder-relay.md)).
+
+- **It is PeerDrop's relay server** (ADR 0026), `peerdrop::relay_server`, which limits traffic and connections and asks the app who gets in. Only `waft-core` may use PeerDrop, so the relay is in its module `relay_server`, behind a Cargo feature that only `waft-holder` turns on. The apps don't carry a server.
+- **Off by default. When on, it serves only the owner's devices**, unless the config opens it to contacts (the owner, 2027-01-02). There is no setting for everybody: `peerdrop relay run` does that.
+- **Who gets in** is a small set of device IDs, made again whenever contacts or My devices change. A group removal overrides contact access until the device rejoins. PeerDrop checks each connection when it opens and again every second.
+- **Strangers who are refused still count** towards the month's data. The guide says how to keep them from the port.
 
 ## Not chosen
 
