@@ -324,30 +324,29 @@ pub(crate) async fn wait_for_relay(endpoint: &Endpoint) {
 /// How long an invite waits for this device to have an address a peer can dial.
 const ADDR_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 20 });
 
+/// Settings can change while we wait, and iroh can still report a removed
+/// relay. Only the built-in relays belong in a link meant for strangers.
+fn link_addr(mut addr: EndpointAddr) -> Option<EndpointAddr> {
+    let public = relay_mode().relay_map();
+    addr.addrs.retain(|a| match a {
+        TransportAddr::Relay(url) => public.contains(url),
+        _ => true,
+    });
+    (!addr.addrs.is_empty()).then_some(addr)
+}
+
 /// This endpoint's address once it carries a route a peer can dial: a browser
 /// has none until its home relay connects, and a link without one can't be joined.
-/// `own_relays` don't count and are left out: they may refuse a stranger.
-pub(crate) async fn dialable_addr(
-    endpoint: &Endpoint,
-    own_relays: &[String],
-) -> Result<EndpointAddr> {
+pub(crate) async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr> {
     let found = n0_future::time::timeout(ADDR_WAIT, async {
         // A browser shows its relay URL while the WebSocket handshake still runs;
         // only `online` says a peer dialing that relay will reach it.
         if cfg!(target_family = "wasm") {
             endpoint.online().await;
         }
-        let mut addrs = iroh::Watcher::stream(endpoint.watch_addr());
-        while let Some(mut addr) = addrs.next().await {
-            addr.addrs.retain(|a| match a {
-                TransportAddr::Relay(url) => !own_relays.contains(&url.to_string()),
-                _ => true,
-            });
-            if !addr.addrs.is_empty() {
-                return Some(addr);
-            }
-        }
-        None
+        iroh::Watcher::stream(endpoint.watch_addr())
+            .find_map(link_addr)
+            .await
     })
     .await;
     found.ok().flatten().ok_or_else(|| {
@@ -643,6 +642,18 @@ pub(crate) mod test_lan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_exclude_unlisted_relays_even_when_settings_are_empty() {
+        let addr = EndpointAddr::new(SecretKey::generate().public());
+        let own: iroh::RelayUrl = "https://own.example/".parse().unwrap();
+        assert_eq!(link_addr(addr.clone().with_relay_url(own.clone())), None);
+        let public = relay_mode().relay_map().urls::<Vec<_>>().pop().unwrap();
+        let routes = addr
+            .with_ip_addr("127.0.0.1:1234".parse().unwrap())
+            .with_relay_url(public);
+        assert_eq!(link_addr(routes.clone().with_relay_url(own)), Some(routes));
+    }
 
     #[test]
     fn local_routes_are_private_link_local_ula_or_on_our_lan() {

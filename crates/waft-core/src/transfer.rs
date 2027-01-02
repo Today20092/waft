@@ -1565,7 +1565,7 @@ impl Inner {
     /// only, unasked, until it expires or is stopped.
     pub(crate) async fn create_request_link(&self) -> Result<RequestLink> {
         // Never hand out a link nobody can reach (#192).
-        net::dialable_addr(&self.node.endpoint, &self.settings.get().relays).await?;
+        net::dialable_addr(&self.node.endpoint).await?;
         let device = self.node.device_id();
         let name = data_encoding::BASE64URL_NOPAD.encode(self.device_name().as_bytes());
         let expires_at_ms = now_ms() + self.transfers.link_lifetime().as_millis() as u64;

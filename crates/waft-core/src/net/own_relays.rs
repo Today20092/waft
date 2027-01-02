@@ -100,7 +100,6 @@ pub(crate) async fn run(weak: Weak<Inner>) {
         tokio::select! {
             () = out_of_reach(&endpoint) => {}
             () = changed.notified() => continue,
-            _ = endpoint.closed() => return,
         }
         log::info!(
             "n0's relays can't be reached: using {} of our own",
@@ -132,7 +131,6 @@ pub(crate) async fn run(weak: Weak<Inner>) {
                     willing.retain(|url| now.contains(url));
                     used = now;
                 }
-                _ = endpoint.closed() => return,
             }
         }
         log::info!("back to n0's relays");

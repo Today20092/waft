@@ -308,7 +308,8 @@ impl Core {
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
-        n0_future::task::spawn(net::own_relays::run(weak.clone()));
+        let closed = inner.node.endpoint.closed();
+        n0_future::task::spawn(closed.run_until(net::own_relays::run(weak.clone())));
         n0_future::task::spawn(outbox::run_delivery(
             weak.clone(),
             outbox::retry_tick(),

@@ -78,7 +78,9 @@ export function RelayList({
 				onSubmit={(e) => {
 					e.preventDefault()
 					if (busy) return
-					void save([...relays, value]).then((saved) => saved && setValue(''))
+					void save([...relays, value]).then((saved) => {
+						if (saved) setValue((current) => (current === value ? '' : current))
+					})
 				}}
 			>
 				<label className="font-medium text-sm" htmlFor={`${noteId}-url`}>

@@ -354,7 +354,7 @@ impl Inner {
             Policy::AutoAccept
         };
         net::wait_for_relay(&self.node.endpoint).await;
-        let addr = net::dialable_addr(&self.node.endpoint, &self.settings.get().relays).await?;
+        let addr = net::dialable_addr(&self.node.endpoint).await?;
         let mut token = Token::new(grant, policy);
         token.label = Some(label);
         token.expires_ms = new.expires_at_ms;

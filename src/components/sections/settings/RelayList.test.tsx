@@ -1,4 +1,5 @@
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -39,6 +40,15 @@ it('adds, shows and removes relays', async () => {
 			screen.getByRole('list', { name: 'Your relays' })
 		)
 	)
+})
+
+it('keeps the next address typed while the first saves', async () => {
+	render(<Saved first={[]} />)
+	add('https://one.example/')
+	fireEvent.change(field(), { target: { value: 'https://two.example/' } })
+	await act(async () => {})
+	expect(screen.getByText('https://one.example')).toBeTruthy()
+	expect(field().value).toBe('https://two.example/')
 })
 
 it('says why an address was refused and keeps it to fix', async () => {

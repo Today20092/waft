@@ -15,6 +15,15 @@ fn home(d: &Device) -> Option<String> {
     addr.relay_urls().next().map(ToString::to_string)
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_stops_the_relay_listener_even_with_an_empty_list() {
+    let d = Device::start("Alpha").await;
+    let listeners = |core: &Core| Arc::strong_count(&core.inner.settings.relays_changed);
+    d.until(|core| listeners(core) == 2).await;
+    d.core.shutdown().await;
+    d.until(|core| listeners(core) == 1).await;
+}
+
 /// Neither device has an IP path, and n0's relay never answers in tests.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_goes_over_our_own_relay_while_n0s_cannot_be_reached() {
