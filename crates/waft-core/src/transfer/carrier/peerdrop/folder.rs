@@ -25,8 +25,10 @@ use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Stat
 use peerdrop::{Destination, Intent, ItemWriter, SourceReader};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
+use super::Reuse;
 use crate::app_tokens::IntentBatcher;
 use crate::platform::lock;
+use crate::transfer::sent_before::{Notes, Stamp};
 
 /// Matches `peerdrop::folder::PARTIALS` so partial files remain interoperable
 /// with `peerdrop::Folder`'s pruning, resume, and tests.
@@ -79,15 +81,14 @@ struct FolderState {
     /// Storage key (`will-got-<hash>`) used by `peerdrop`'s `Intents` journal.
     intents_key: String,
     intent_batcher: Arc<IntentBatcher>,
-    check_existing: bool,
-    /// Existing-file candidates matching a Contact's offered file size (#400).
-    same: Mutex<HashMap<String, PathBuf>>,
+    /// What this Contact sent here before; `None` for anyone else (#400).
+    notes: Option<Arc<Notes>>,
+    /// Files of this Contact whose bytes still need to match the saved digest.
+    same: Mutex<HashMap<String, Reuse<PathBuf>>>,
     /// Items confirmed byte-for-byte identical to a file already in place.
     already_here: Mutex<HashMap<String, PathBuf>>,
     /// Whether `<root>/.peerdrop-partial/<key>` exists (set in `prepare` or on `keep`).
     has_partials: AtomicBool,
-    /// Folded top-level entry names present in `root` at `prepare()` time.
-    existing_top: Mutex<HashSet<String>>,
     /// Estimated number of files in this delivery not yet committed/ended.
     remaining_files: AtomicUsize,
     /// Cached partials directory (created lazily on first write).
@@ -143,7 +144,7 @@ impl WaftFolder {
         folder: PathBuf,
         peer: &str,
         delivery_id: &str,
-        check_existing: bool,
+        notes: Option<Arc<Notes>>,
         intent_batcher: Arc<IntentBatcher>,
     ) -> Self {
         let key = delivery_key(peer, delivery_id);
@@ -160,11 +161,10 @@ impl WaftFolder {
             key,
             intents_key,
             intent_batcher,
-            check_existing,
+            notes,
             same: Mutex::default(),
             already_here: Mutex::default(),
             has_partials: AtomicBool::new(false),
-            existing_top: Mutex::default(),
             remaining_files: AtomicUsize::new(0),
             partials: Mutex::default(),
             dirs: Mutex::default(),
@@ -186,6 +186,26 @@ impl WaftFolder {
         ));
         tokio::spawn(run_publisher(Arc::downgrade(&state), publish_rx));
         Self(state)
+    }
+
+    fn noting(
+        &self,
+        item: &Item,
+        offset: u64,
+    ) -> impl FnOnce(Box<dyn ItemWriter>) -> Box<dyn ItemWriter> + Send + use<> {
+        let (state, id) = (self.0.clone(), item.id.clone());
+        let notes = state.notes.clone().zip(item.path.clone());
+        move |inner| match notes.filter(|_| offset == 0) {
+            Some((notes, rel)) => Box::new(Noting {
+                inner,
+                hasher: blake3::Hasher::new(),
+                state,
+                notes,
+                id,
+                rel,
+            }),
+            None => inner,
+        }
     }
 
     pub(super) fn all_already_here(&self, ids: impl Iterator<Item = impl AsRef<str>>) -> bool {
@@ -602,6 +622,15 @@ impl FolderState {
         Ok(())
     }
 
+    /// The file at the very path `rel`, and its stamp. `None` for a link.
+    fn own_place(&self, rel: &str) -> Option<(PathBuf, Stamp)> {
+        let parts = names(&self.root, rel, true).ok()?;
+        let at = self.root.join(parts.iter().collect::<PathBuf>());
+        let there = fs::symlink_metadata(&at).ok().filter(|m| m.is_file())?;
+        let stamp = Stamp::of(there.len(), there.modified().ok())?;
+        Some((at, stamp))
+    }
+
     fn plan_publish(&self, item: &Item, intent: &Intent) -> io::Result<PublishPlan> {
         let path = item.path.as_deref().unwrap_or_default();
         let mut parts = names(&self.root, path, true)?;
@@ -820,26 +849,10 @@ impl Destination for WaftFolder {
                 .fetch_add(file_count, Ordering::AcqRel);
             let root = state.root.clone();
             let key = state.key.clone();
-            let check_existing = state.check_existing;
-            let (has_partials, top) = tokio::task::spawn_blocking(move || {
-                let has_partials = root.join(PARTIALS).join(&key).is_dir();
-                let mut top = HashSet::new();
-                if check_existing && let Ok(entries) = fs::read_dir(&root) {
-                    for entry in entries.flatten() {
-                        if let Some(name) = entry.file_name().to_str() {
-                            top.insert(peerdrop::path::fold(name));
-                        }
-                    }
-                }
-                (has_partials, top)
-            })
-            .await
-            .unwrap_or((false, HashSet::new()));
-            if has_partials {
+            let has_partials =
+                tokio::task::spawn_blocking(move || root.join(PARTIALS).join(&key).is_dir());
+            if has_partials.await.unwrap_or(false) {
                 state.has_partials.store(true, Ordering::Release);
-            }
-            if check_existing {
-                lock(&state.existing_top).extend(top);
             }
             Ok(())
         })
@@ -847,48 +860,42 @@ impl Destination for WaftFolder {
 
     fn reuse(&self, item: &Item) -> BoxFuture<bool> {
         let state = self.0.clone();
-        if !state.check_existing || item.kind != ItemKind::File {
-            return Box::pin(async { false });
-        }
-        let Some(size) = item.size.filter(|&s| s > 0) else {
-            return Box::pin(async { false });
-        };
-        let Some(rel) = item.path.as_deref() else {
+        let (Some(notes), Some(size), Some(rel)) =
+            (state.notes.clone(), item.size, item.path.clone())
+        else {
             return Box::pin(async { false });
         };
-        if crate::text::safe_relative_path(rel).is_err() {
-            return Box::pin(async { false });
-        }
-        let top = rel.split('/').next().unwrap_or(rel);
-        if !lock(&state.existing_top).contains(&peerdrop::path::fold(top)) {
+        if item.kind != ItemKind::File || size == 0 || !notes.has(&rel, size) {
             return Box::pin(async { false });
         }
         let item = item.clone();
-        let rel = rel.to_owned();
         Box::pin(async move {
-            let has_partials = state.has_partials.load(Ordering::Acquire);
-            let root = state.root.clone();
-            let key = state.key.clone();
-            let p_name = partial_name(&item);
-            let folder = state.folder.clone();
-            let found = tokio::task::spawn_blocking(move || {
-                if has_partials && root.join(PARTIALS).join(&key).join(&p_name).exists() {
-                    return None;
+            let there = tokio::task::spawn_blocking(move || {
+                let partial = state.root.join(PARTIALS).join(&state.key);
+                if state.has_partials.load(Ordering::Acquire)
+                    && partial.join(partial_name(&item)).exists()
+                {
+                    return false;
                 }
-                let path = folder.join(&rel);
-                fs::metadata(&path)
-                    .ok()
-                    .filter(|m| m.is_file() && m.len() == size)
-                    .map(|_| path)
-            })
-            .await
-            .ok()
-            .flatten();
-            if let Some(path) = found {
-                lock(&state.same).insert(item.id, path);
-                return true;
-            }
-            false
+                let Some((at, stamp)) = state.own_place(&rel) else {
+                    return false;
+                };
+                let Ok(file) = File::open(&at) else {
+                    return false;
+                };
+                let Some(bytes) = notes.checked(&rel, Some(stamp), file) else {
+                    return false;
+                };
+                lock(&state.same).insert(
+                    item.id,
+                    Reuse {
+                        at,
+                        bytes: Some(Box::new(bytes)),
+                    },
+                );
+                true
+            });
+            there.await.unwrap_or(false)
         })
     }
 
@@ -903,12 +910,9 @@ impl Destination for WaftFolder {
     }
 
     fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
-        if let Some(path) = lock(&self.0.same).get(&item.id).cloned() {
-            return Box::pin(async move {
-                let file = tokio::fs::File::open(&path).await.ok()?;
-                let len = file.metadata().await.ok()?.len();
-                Some((len, Box::pin(file) as SourceReader))
-            });
+        if let Some(existing) = lock(&self.0.same).get_mut(&item.id) {
+            let partial = existing.partial(item);
+            return Box::pin(async move { partial });
         }
         if !self.0.has_partials.load(Ordering::Acquire) {
             return Box::pin(async { None });
@@ -944,17 +948,18 @@ impl Destination for WaftFolder {
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
         if offset > 0
             && item.size == Some(offset)
-            && let Some(path) = lock(&self.0.same).get(&item.id).cloned()
+            && let Some(existing) = lock(&self.0.same).remove(&item.id)
         {
             self.0.file_ended();
             let writer: Box<dyn ItemWriter> = Box::new(FolderExistingWriter {
                 id: item.id.clone(),
-                path,
+                path: existing.at,
                 state: self.0.clone(),
             });
             return Box::pin(async move { Ok(writer) });
         }
         lock(&self.0.same).remove(&item.id);
+        let noting = self.noting(item, offset);
         let state = self.0.clone();
         let item = item.clone();
         if offset == 0
@@ -976,12 +981,12 @@ impl Destination for WaftFolder {
                     permit: Some(permit),
                     finished: false,
                 });
-                Ok(writer)
+                Ok(noting(writer))
             });
         }
         Box::pin(async move {
             let writer = LargeFileWriter::open(state, item, offset).await?;
-            Ok(Box::new(writer) as Box<dyn ItemWriter>)
+            Ok(noting(Box::new(writer)))
         })
     }
 
@@ -1013,6 +1018,57 @@ impl Destination for WaftFolder {
             let _ = tokio::task::spawn_blocking(move || tidy.tidy_partials()).await;
             state.delivery.finish(whole).await
         })
+    }
+}
+
+/// shortcut: drop the second hash and note resumed files when PeerDrop
+/// exposes the digest on `Intent`.
+struct Noting {
+    inner: Box<dyn ItemWriter>,
+    hasher: blake3::Hasher,
+    state: Arc<FolderState>,
+    notes: Arc<Notes>,
+    id: String,
+    rel: String,
+}
+
+impl ItemWriter for Noting {
+    fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
+        self.hasher.update(&bytes);
+        self.inner.write(bytes)
+    }
+
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        let Self {
+            inner,
+            hasher,
+            state,
+            notes,
+            id,
+            rel,
+        } = *self;
+        Box::pin(async move {
+            let ended = inner.commit(intent).await;
+            if ended.status == Status::Saved {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some((at, stamp)) = state.own_place(&rel)
+                        && lock(&state.saved).get(&id) == Some(&at)
+                    {
+                        notes.add(&rel, hasher.finalize(), stamp);
+                    }
+                })
+                .await;
+            }
+            ended
+        })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.keep()
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.discard()
     }
 }
 
@@ -1911,7 +1967,7 @@ mod tests {
                 downloads.clone(),
                 "peer-1",
                 delivery,
-                false,
+                None,
                 Arc::new(IntentBatcher::noop()),
             )
         });
@@ -1930,6 +1986,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reuse_checks_the_bytes_it_hands_to_peerdrop_at_the_local_name() {
+        use crate::transfer::sent_before::SentBefore;
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let opened =
+            peerdrop::Folder::open(dir.path(), peerdrop::FolderOptions::default()).unwrap();
+        let notes = SentBefore::load(Arc::new(crate::MemoryStorage::default()), &[1; 32]);
+        let folder = WaftFolder::new(
+            &opened,
+            dir.path().to_owned(),
+            "peer",
+            "delivery",
+            Some(notes.by("peer", "inbox")),
+            Arc::new(IntentBatcher::noop()),
+        );
+        let item = file_item("1", "a?.txt", 4);
+        folder.prepare(std::slice::from_ref(&item)).await.unwrap();
+        let mut writer = folder.open(&item, 0).await.unwrap();
+        writer.write(Bytes::from_static(b"sent")).await.unwrap();
+        assert_eq!(writer.commit(Intent::default()).await.status, Status::Saved);
+
+        assert!(folder.reuse(&item).await);
+        let (_, mut reader) = folder.partial(&item).await.unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"sent");
+
+        assert!(folder.reuse(&item).await);
+        fs::write(dir.path().join("a_.txt"), b"edit").unwrap();
+        let (_, mut reader) = folder.partial(&item).await.unwrap();
+        assert!(reader.read_to_end(&mut Vec::new()).await.is_err());
+    }
+
+    #[tokio::test]
     async fn batch_commits_preserve_existing_files_and_number_collisions() {
         let dir = tempfile::tempdir().unwrap();
         let downloads = dir.path().join("downloads");
@@ -1943,7 +2034,7 @@ mod tests {
             downloads.clone(),
             "peer-1",
             "del-1",
-            false,
+            None,
             Arc::new(IntentBatcher::noop()),
         );
         let items = vec![
@@ -1991,7 +2082,7 @@ mod tests {
             downloads.clone(),
             "peer-2",
             "del-2",
-            false,
+            None,
             Arc::new(IntentBatcher::noop()),
         );
         let total = (SMALL_FILE_LIMIT as usize) + 64 * 1024;
@@ -2042,7 +2133,7 @@ mod tests {
             downloads.clone(),
             "peer-3",
             "del-3",
-            false,
+            None,
             Arc::new(IntentBatcher::noop()),
         );
         let item = file_item("bad", ".peerdrop-partial/evil.txt", 3);
@@ -2067,7 +2158,7 @@ mod tests {
             downloads.clone(),
             "peer-4",
             "del-4",
-            false,
+            None,
             Arc::new(IntentBatcher::noop()),
         );
         let mtime_ms = 1_700_000_000_000u64;

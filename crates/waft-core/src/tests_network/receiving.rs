@@ -828,6 +828,79 @@ async fn an_android_receive_of_a_file_already_there_skips_it() {
     b.core.shutdown().await;
 }
 
+/// Only a file that this contact sent before counts as already here: one from
+/// elsewhere stays as it is, and theirs is saved beside it (PeerDrop v2 §9.6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contacts_file_is_saved_beside_one_they_did_not_send() {
+    for tree in [false, true] {
+        let (mut a, mut b) = paired().await;
+        a.accept_from(&b.id());
+        if tree {
+            save_to_tree(&a, "content://tree/Waft");
+        }
+        let item = b.big_file("same.bin", 1);
+        let ItemSource::Path { path } = &item.source else {
+            unreachable!()
+        };
+        std::fs::copy(path, a.downloads_dir().join("same.bin")).unwrap();
+        let sent = b
+            .core
+            .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
+            .await
+            .unwrap();
+        let got = a.incoming().await;
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+        assert_eq!(saved_names(&a), ["same (2).bin", "same.bin"]);
+        assert!(a.downloaded_matches("same.bin", &item));
+        assert!(a.downloaded_matches("same (2).bin", &item));
+        assert!(a.platform.opened_existing.lock().unwrap().is_empty());
+        let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
+        assert!(!row.already_here);
+
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+}
+
+/// A file changed since its contact sent it stays, and theirs is saved beside
+/// it, also when its length and time still look the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_changed_since_it_was_sent_is_kept() {
+    for tree in [false, true] {
+        let (mut a, mut b) = paired().await;
+        a.accept_from(&b.id());
+        if tree {
+            save_to_tree(&a, "content://tree/Waft");
+        }
+        let item = b.big_file("same.bin", 1);
+        let to_a = Recipient::Contact { id: a.id() };
+        let sent = b.core.send_one(vec![item.clone()], to_a).await.unwrap();
+        let got = a.incoming().await;
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+
+        let at = a.downloads_dir().join("same.bin");
+        let saved = std::fs::metadata(&at).unwrap().modified().unwrap();
+        let mine = vec![7; MIB];
+        std::fs::write(&at, &mine).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&at).unwrap();
+        file.set_modified(saved).unwrap();
+        drop(file);
+
+        let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+        let got = a.incoming().await;
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+        assert_eq!(saved_names(&a), ["same (2).bin", "same.bin"]);
+        assert_eq!(std::fs::read(&at).unwrap(), mine);
+        assert!(a.downloaded_matches("same (2).bin", &item));
+
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+}
+
 /// Declining a send of the same files on purpose drops the kept part, and a
 /// folder that can't append starts the file afresh but still finishes it.
 #[tokio::test(flavor = "multi_thread")]

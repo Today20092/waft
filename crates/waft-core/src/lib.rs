@@ -171,6 +171,8 @@ pub(crate) struct Inner {
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
     kept: transfer::kept::KeptReceives,
+    /// Which saved files came from which contact (#400).
+    sent_before: Arc<transfer::sent_before::SentBefore>,
     /// Held sends this device has or is receiving now (ADR 0013, decision 7).
     held_receives: transfer::held_receive::HeldReceives,
     paused_receives: transfer::PausedReceives,
@@ -222,6 +224,10 @@ impl Core {
             wormhole: Default::default(),
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
+            sent_before: transfer::sent_before::SentBefore::load(
+                storage.clone(),
+                &node.endpoint.secret_key().to_bytes(),
+            ),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
             paused_receives: Default::default(),
             outbox: outbox::Outbox::load(

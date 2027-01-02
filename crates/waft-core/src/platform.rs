@@ -255,6 +255,9 @@ pub struct Existing {
     /// Where it is, as `FileSink::close` would say.
     pub at: String,
     pub len: u64,
+    /// When it changed last. `None` where the host can't say: a contact who
+    /// sends it again then gets it saved beside this one.
+    pub modified: Option<std::time::SystemTime>,
     pub bytes: Box<dyn std::io::Read + Send>,
 }
 

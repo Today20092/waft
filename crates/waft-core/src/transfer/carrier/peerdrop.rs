@@ -36,6 +36,7 @@ use crate::settings::Discoverability;
 use crate::transfer::content::SourceFile;
 use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
 use crate::transfer::kept::{Claim, Kept};
+use crate::transfer::sent_before::{Notes, Stamp};
 use crate::transfer::target::Target;
 use crate::transfer::{
     CONNECT_TIMEOUT, Consent, Content, Direction, ItemSource, ItemSummary, ItemTally, OfferSender,
@@ -1572,13 +1573,13 @@ impl Inner {
             }
             None => None,
         };
-        let check_existing = self.waft_contact(&offer.peer).is_some() && offer.token.is_none();
+        let contact = self.waft_contact(&offer.peer).is_some() && offer.token.is_none();
         let place = self.place(
             sink,
             &offer.peer,
             &offer.delivery_id,
             offer.items.len(),
-            check_existing,
+            contact,
         );
         let place = match place.await {
             Ok(place) => place,
@@ -1838,7 +1839,8 @@ impl Inner {
         Err(cut_short(why, &items, &arrived))
     }
 
-    /// Where a delivery of `files` items goes.
+    /// Where a delivery of `files` items goes. What a `contact` sent here
+    /// before isn't received again (#400).
     #[cfg_attr(target_family = "wasm", allow(unused_variables))]
     async fn place(
         self: &Arc<Self>,
@@ -1846,8 +1848,9 @@ impl Inner {
         peer: &str,
         delivery: &str,
         files: usize,
-        check_existing: bool,
+        contact: bool,
     ) -> Result<Place> {
+        let notes = |folder: &str| contact.then(|| self.sent_before.by(peer, folder));
         match self.target(into, files).await? {
             #[cfg(not(target_family = "wasm"))]
             Target::Folder(folder) => {
@@ -1857,12 +1860,13 @@ impl Inner {
                 });
                 let opened = opened.await.map_err(CoreError::platform)?;
                 let opened = opened.map_err(CoreError::storage)?;
+                let notes = notes(&opened.root().to_string_lossy());
                 Ok(Place::Folder(WaftFolder::new(
                     &opened,
                     folder,
                     peer,
                     delivery,
-                    check_existing,
+                    notes,
                     self.intent_batcher.clone(),
                 )))
             }
@@ -1881,7 +1885,7 @@ impl Inner {
                     })
                 },
                 keeps: sink.can_resume(),
-                check_existing,
+                notes: notes(folder.as_deref().unwrap_or_default()),
                 sink,
                 folder,
                 turn: Arc::default(),
@@ -2030,6 +2034,20 @@ type CheckRoom = Box<dyn Fn(u64) -> Result<Room> + Send + Sync>;
 #[derive(Clone)]
 struct ToHost(Arc<Hosted>);
 
+/// PeerDrop reads this handle once, then opens the writer with the checked offset.
+struct Reuse<T> {
+    at: T,
+    #[cfg(not(target_family = "wasm"))]
+    bytes: Option<Box<dyn std::io::Read + Send>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl<T> Reuse<T> {
+    fn partial(&mut self, item: &Item) -> Option<(u64, SourceReader)> {
+        Some((item.size?, stream_sync_reader(self.bytes.take()?)))
+    }
+}
+
 struct Hosted {
     inner: Weak<Inner>,
     delivery: String,
@@ -2038,16 +2056,16 @@ struct Hosted {
     folder: Option<String>,
     /// Each file it closes stays. A page hands them over together, at the end.
     keeps: bool,
-    /// Whether an existing byte-identical file may be skipped for a Contact.
-    check_existing: bool,
+    /// What this Contact sent here before; `None` for anyone else (#400).
+    notes: Option<Arc<Notes>>,
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Kept keys opened for this delivery, so cancel drops their parts.
     keys: Mutex<Vec<iroh_blobs::Hash>>,
     /// The name each item gets, free when the receive started.
     names: Mutex<HashMap<String, String>>,
     places: Mutex<Vec<String>>,
-    /// Existing-file candidates matching a Contact's offered file size.
-    same: Mutex<HashMap<String, String>>,
+    /// Files of this Contact whose bytes still need to match the saved digest.
+    same: Mutex<HashMap<String, Reuse<String>>>,
     /// Items confirmed byte-for-byte identical to a file already in place.
     already_here: Mutex<HashMap<String, String>>,
     open: AtomicUsize,
@@ -2081,7 +2099,7 @@ impl Hosted {
         self.begin(name).await?;
         let written = async {
             self.sink.write_chunk(bytes).await?;
-            self.close().await
+            self.close(None).await
         };
         let written = written.await;
         if written.is_err() {
@@ -2098,8 +2116,15 @@ impl Hosted {
         }
     }
 
-    async fn close(&self) -> Result<()> {
+    async fn close(&self, note: Option<(&str, blake3::Hash)>) -> Result<()> {
         let at = self.sink.close().await?;
+        if let (Some(notes), Some((path, digest)), Some(saved)) = (&self.notes, note, &at)
+            && let Ok(Some(there)) = self.sink.existing(path.to_owned()).await
+            && &there.at == saved
+            && let Some(stamp) = Stamp::of(there.len, there.modified)
+        {
+            notes.add(path, digest, stamp);
+        }
         lock(&self.places).extend(at);
         Ok(())
     }
@@ -2181,29 +2206,46 @@ impl Destination for ToHost {
     }
 
     fn reuse(&self, item: &Item) -> BoxFuture<bool> {
-        let (to, item) = (self.0.clone(), item.clone());
-        Box::pin(async move {
-            if !to.check_existing || !to.keeps || item.kind != ItemKind::File {
-                return false;
-            }
-            let Some(size) = item.size.filter(|&s| s > 0) else {
-                return false;
-            };
-            let key = to.key(&item);
-            if let Some(inner) = to.inner.upgrade()
-                && inner.kept.find(key, to.folder.as_deref()).is_some()
-            {
-                return false;
-            }
-            let Ok(Some(existing)) = to.sink.existing(shown_path(&item)).await else {
-                return false;
-            };
-            if existing.len != size {
-                return false;
-            }
-            lock(&to.same).insert(item.id.clone(), existing.at);
-            true
-        })
+        #[cfg(target_family = "wasm")]
+        return {
+            let _ = item;
+            Box::pin(async { false })
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (to, item) = (self.0.clone(), item.clone());
+            Box::pin(async move {
+                let (Some(notes), Some(size), true) = (to.notes.clone(), item.size, to.keeps)
+                else {
+                    return false;
+                };
+                let path = shown_path(&item);
+                if item.kind != ItemKind::File || size == 0 || !notes.has(&path, size) {
+                    return false;
+                }
+                let key = to.key(&item);
+                if let Some(inner) = to.inner.upgrade()
+                    && inner.kept.find(key, to.folder.as_deref()).is_some()
+                {
+                    return false;
+                }
+                let Ok(Some(there)) = to.sink.existing(path.clone()).await else {
+                    return false;
+                };
+                let stamp = Stamp::of(there.len, there.modified);
+                let Some(bytes) = notes.checked(&path, stamp, there.bytes) else {
+                    return false;
+                };
+                lock(&to.same).insert(
+                    item.id,
+                    Reuse {
+                        at: there.at,
+                        bytes: Some(Box::new(bytes)),
+                    },
+                );
+                true
+            })
+        }
     }
 
     fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
@@ -2239,11 +2281,7 @@ impl Destination for ToHost {
                     let reader = reader.ok()?;
                     return Some((held, stream_sync_reader(reader)));
                 }
-                if lock(&to.same).contains_key(&item.id) {
-                    let existing = to.sink.existing(shown_path(&item)).await.ok()??;
-                    return Some((existing.len, stream_sync_reader(existing.bytes)));
-                }
-                None
+                lock(&to.same).get_mut(&item.id)?.partial(&item)
             })
         }
     }
@@ -2255,17 +2293,21 @@ impl Destination for ToHost {
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
         if offset > 0
             && item.size == Some(offset)
-            && let Some(at) = lock(&self.0.same).get(&item.id).cloned()
+            && let Some(existing) = lock(&self.0.same).remove(&item.id)
         {
             let writer: Box<dyn ItemWriter> = Box::new(HostExistingWriter {
                 id: item.id.clone(),
-                at,
+                at: existing.at,
                 to: self.0.clone(),
             });
             return Box::pin(async move { Ok(writer) });
         }
         lock(&self.0.same).remove(&item.id);
         let (to, name) = (self.0.clone(), self.0.name(item));
+        let note = offset == 0
+            && to.keeps
+            && to.notes.is_some()
+            && name.as_ref().is_ok_and(|n| *n == shown_path(item));
         let key = to.key(item);
         let sized = item.size.is_some();
         Box::pin(async move {
@@ -2315,6 +2357,7 @@ impl Destination for ToHost {
             let writer: Box<dyn ItemWriter> = Box::new(HostWriter {
                 key,
                 name,
+                hasher: note.then(|| Box::new(blake3::Hasher::new())),
                 written: Arc::new(AtomicU64::new(offset)),
                 _claim: claim,
                 to,
@@ -2444,6 +2487,7 @@ impl ItemWriter for HostExistingWriter {
 struct HostWriter {
     key: iroh_blobs::Hash,
     name: String,
+    hasher: Option<Box<blake3::Hasher>>,
     written: Arc<AtomicU64>,
     _claim: Option<Claim>,
     to: Arc<Hosted>,
@@ -2465,6 +2509,9 @@ impl HostWriter {
 
 impl ItemWriter for HostWriter {
     fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(&bytes);
+        }
         let (to, sized) = (self.to.clone(), self.sized);
         let len = bytes.len() as u64;
         let written = self.written.clone();
@@ -2490,7 +2537,7 @@ impl ItemWriter for HostWriter {
     // shortcut: the platform's sink can't say which name a file gets before it
     // closes, so `intent` hears nothing and a crash then leaves the file
     // unknown; tell it once a sink can.
-    fn commit(self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
+    fn commit(mut self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             if self.to.keeps
                 && self
@@ -2500,6 +2547,7 @@ impl ItemWriter for HostWriter {
                     .await
                     .unwrap_or(false)
             {
+                self.hasher = None;
                 let mut n = 1;
                 let mut free = numbered(&self.name, n);
                 while self.to.sink.exists(free.clone()).await.unwrap_or(false) {
@@ -2515,7 +2563,11 @@ impl ItemWriter for HostWriter {
             // The crate fills in the id.
             // A published URI must never be reopened for append or swept as a part.
             self.to.forget(self.key);
-            match self.to.close().await {
+            let note = self
+                .hasher
+                .as_ref()
+                .map(|h| (self.name.as_str(), h.finalize()));
+            match self.to.close(note).await {
                 Ok(()) => ItemResult::new("", self.to.arrived()),
                 Err(_) => {
                     let _ = self.to.sink.abort().await;
