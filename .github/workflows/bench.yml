@@ -40,12 +40,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Measure against the base
-        id: measure
         # Over a count budget still posts the table; ci.yml is the check that fails.
-        continue-on-error: true
-        run: pnpm bench web counts net --compare origin/${{ github.base_ref }} --markdown bench.md
+        run: pnpm bench web counts net --compare origin/${{ github.base_ref }} --markdown bench.md --report-only
       - name: Post or update the comment
-        if: always() && hashFiles('bench.md') != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -60,9 +57,3 @@ jobs:
             const mine = comments.find(c => c.body?.startsWith(marker))
             if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body })
             else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body })
-      - name: Fail when the comparison broke
-        # A finished comparison always writes the table, whatever it found. Skipped or cancelled is no failure.
-        if: steps.measure.outcome == 'failure' && hashFiles('bench.md') == ''
-        run: |
-          echo "::error::The comparison stopped before it had a result: see the step 'Measure against the base'."
-          exit 1
