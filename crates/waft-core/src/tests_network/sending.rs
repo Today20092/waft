@@ -824,11 +824,16 @@ async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on(
         .await;
     let before = a.core.inner.contacts.presence(peer).unwrap().conn().clone();
 
+    a.core.refresh_network().await;
     let item = a.big_file("moving.bin", 64);
     let to = Recipient::Contact { id: b.id() };
     a.core.send(vec![item.clone()], vec![to]).await.unwrap();
     let got = b.incoming().await;
     b.progress(&got).await;
+    assert!(
+        before.close_reason().is_none(),
+        "a wake keeps the connection"
+    );
     a.core.network_changed().await;
     (tokio::time::timeout(Duration::from_secs(5), before.closed()).await)
         .expect("the connection ends at once");
@@ -842,6 +847,7 @@ async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on(
 
 /// One more address of `device`. What comes in goes on after `delay`, and its
 /// answers come back only if `answers`.
+/// Adapted from PeerDrop's `crates/peerdrop/src/dial.rs` (MIT OR Apache-2.0).
 async fn way_to(device: &Device, delay: Duration, answers: bool) -> std::net::SocketAddr {
     use std::collections::hash_map::Entry;
     use tokio::net::UdpSocket;

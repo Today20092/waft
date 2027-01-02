@@ -403,6 +403,12 @@ impl Core {
         // Only here: a link between two phones also changes the network, in
         // the middle of the send it is for.
         self.inner.node.end_fixed();
+        self.refresh_network().await;
+    }
+
+    /// Refreshes discovery and reconnects missing contacts on a wake or a
+    /// return to the foreground, keeping working connections open.
+    pub async fn refresh_network(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake();
         // A VPN coming or going, or a new hotspot interface, decides whether

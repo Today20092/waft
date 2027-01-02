@@ -934,7 +934,7 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
     if foreground != 0
         && let Some(core) = CORE.get().cloned()
     {
-        tauri::async_runtime::spawn(async move { core.network_changed().await });
+        tauri::async_runtime::spawn(async move { core.refresh_network().await });
     }
     // A phone app stays open for days: an old update check is asked again.
     if foreground != 0
@@ -1088,6 +1088,6 @@ pub extern "system" fn Java_app_usewaft_android_WakeService_nativeWake(
     };
     let up = platform.hold_awake(std::time::Duration::from_millis(window_ms as u64));
     let quiet = !core.settings().notifications;
-    tauri::async_runtime::spawn(async move { core.network_changed().await });
+    tauri::async_runtime::spawn(async move { core.refresh_network().await });
     (up || quiet).into()
 }
