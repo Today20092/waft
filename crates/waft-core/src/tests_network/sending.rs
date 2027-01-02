@@ -795,6 +795,94 @@ async fn a_transfer_carries_on_through_a_network_change() {
     b.core.shutdown().await;
 }
 
+/// A connection made to the only address that answered hears nothing of a new
+/// network. So a change ends it, and the send goes on over another (#966).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on() {
+    use iroh::address_lookup::memory::MemoryLookup;
+    let book = MemoryLookup::new();
+    let found = book.clone();
+    let hook: net::EndpointHook =
+        Arc::new(move |builder, _| builder.clear_address_lookup().address_lookup(found.clone()));
+    let a = net::ENDPOINT_HOOK.scope(hook, Device::start("Alpha")).await;
+    let hook: net::EndpointHook = Arc::new(|builder, _| builder.clear_address_lookup());
+    let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
+    for device in [&a, &b] {
+        (device.core.set_discoverability(Discoverability::Off)).unwrap();
+    }
+    b.accept_from(&a.id());
+
+    // Bravo answers where a packet came in first, and that answer gets lost.
+    let silent = way_to(&b, Duration::ZERO, false).await;
+    let works = way_to(&b, Duration::from_millis(300), true).await;
+    let peer = net::parse_id(&b.id().0).unwrap();
+    let ways = [silent, works].map(iroh::TransportAddr::Ip);
+    book.set_endpoint_info(iroh::EndpointAddr::from_parts(peer, ways));
+    meet(&a, &b);
+    a.core.inner.contacts.wake();
+    a.until(|core| core.inner.contacts.presence(peer).is_some())
+        .await;
+    let before = a.core.inner.contacts.presence(peer).unwrap().conn().clone();
+
+    let item = a.big_file("moving.bin", 64);
+    let to = Recipient::Contact { id: b.id() };
+    a.core.send(vec![item.clone()], vec![to]).await.unwrap();
+    let got = b.incoming().await;
+    b.progress(&got).await;
+    a.core.network_changed().await;
+    (tokio::time::timeout(Duration::from_secs(5), before.closed()).await)
+        .expect("the connection ends at once");
+    let got = b.incoming().await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Completed);
+    assert!(b.downloaded_matches("moving.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// One more address of `device`. What comes in goes on after `delay`, and its
+/// answers come back only if `answers`.
+async fn way_to(device: &Device, delay: Duration, answers: bool) -> std::net::SocketAddr {
+    use tokio::net::UdpSocket;
+    let sockets = device.core.inner.node.endpoint.bound_sockets();
+    let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+    let any = "127.0.0.1:0";
+    let here = Arc::new(UdpSocket::bind(any).await.unwrap());
+    let at = here.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut dialers = std::collections::HashMap::new();
+        let mut packet = [0; 2048];
+        loop {
+            // Windows reports a dialer that closed as an error here.
+            let Ok((n, from)) = here.recv_from(&mut packet).await else {
+                continue;
+            };
+            if !dialers.contains_key(&from) {
+                let there = Arc::new(UdpSocket::bind(any).await.unwrap());
+                there.connect(("127.0.0.1", port)).await.unwrap();
+                let (back, here) = (there.clone(), here.clone());
+                tokio::spawn(async move {
+                    let mut packet = [0; 2048];
+                    loop {
+                        if let Ok(n) = back.recv(&mut packet).await
+                            && answers
+                        {
+                            let _ = here.send_to(&packet[..n], from).await;
+                        }
+                    }
+                });
+                dialers.insert(from, there);
+            }
+            let (there, packet) = (dialers[&from].clone(), packet[..n].to_vec());
+            tokio::spawn(async move {
+                pause(delay).await;
+                let _ = there.send(&packet).await;
+            });
+        }
+    });
+    at
+}
+
 /// Simulate a retry whose offer metadata no longer matches the first offer.
 #[tokio::test(flavor = "multi_thread")]
 async fn interrupted_sender_checks_the_replacement_delivery() {

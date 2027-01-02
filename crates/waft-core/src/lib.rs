@@ -400,6 +400,9 @@ impl Core {
     /// reconnect at once. Desktop needs no call: the core watches its own
     /// addresses there.
     pub async fn network_changed(&self) {
+        // Only here: a link between two phones also changes the network, in
+        // the middle of the send it is for.
+        self.inner.node.end_fixed();
         self.inner.node.network_changed().await;
         self.inner.contacts.wake();
         // A VPN coming or going, or a new hotspot interface, decides whether

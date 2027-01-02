@@ -131,6 +131,16 @@ impl Node {
         self.endpoint.network_change().await;
     }
 
+    /// Ends the connections that the dialer made to one address alone. They
+    /// have sockets of their own, which hear nothing of a phone's new network,
+    /// so a send there would wait until they time out (#966). Whoever used one
+    /// connects again.
+    pub(crate) fn end_fixed(&self) {
+        let dialer = self.dialer.clone();
+        // Closing waits for the other device, which may be gone.
+        n0_future::task::spawn(async move { dialer.close().await });
+    }
+
     pub(crate) async fn shutdown(&self) {
         let router = lock(&self.router).take();
         match router {
