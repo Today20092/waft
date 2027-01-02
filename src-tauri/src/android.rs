@@ -411,6 +411,8 @@ struct FinishArgs<'a> {
     name: &'a str,
     tree_uri: Option<&'a str>,
     keep: bool,
+    /// Whether a file with this name may go; otherwise it's an error.
+    replace: bool,
 }
 
 #[derive(Deserialize)]
@@ -501,8 +503,8 @@ pub fn open_received(uri: &str) -> waft_core::Result<()> {
 /// A receive into Downloads (MediaStore) or a folder from [`pick_directory`]
 /// (a SAF tree), neither of which the core can write as a path. Each file is
 /// written unfinished (pending in Downloads, `name.part` in a tree) through a
-/// descriptor, so nothing is staged in app storage, and on close takes its
-/// name, replacing any file there: the core has already decided that. A
+/// descriptor, so nothing is staged in app storage. `close` gives it its name,
+/// replacing any file there, and `close_new` only when the name is free. A
 /// receive cut off leaves its file unfinished for the next try to carry on.
 pub struct ReceivedFolder {
     tree: Option<String>,
@@ -525,6 +527,17 @@ impl ReceivedFolder {
         }
     }
 
+    /// Publishes the open file under its name.
+    fn publish(&self, replace: bool) -> waft_core::BoxFuture<waft_core::Result<Option<String>>> {
+        self.blocking(move |tree, open| {
+            // Still open when it isn't published, so `keep` or `abort` finds it.
+            let file = open.as_mut().ok_or_else(not_open)?;
+            let uri = finish(tree.as_deref(), file, true, replace)?;
+            *open = None;
+            Ok(Some(uri))
+        })
+    }
+
     /// Runs `work` off the async threads: plugin calls and writes block.
     fn blocking<T: Send + 'static>(
         &self,
@@ -544,7 +557,13 @@ impl ReceivedFolder {
 }
 
 /// Publishes the open file under its name, or deletes it. Returns its final URI.
-fn finish(tree: Option<&str>, open: &mut Open, keep: bool) -> waft_core::Result<String> {
+/// With `replace`, a file already there goes.
+fn finish(
+    tree: Option<&str>,
+    open: &mut Open,
+    keep: bool,
+    replace: bool,
+) -> waft_core::Result<String> {
     let storage = |e: std::io::Error| CoreError::Storage {
         reason: e.to_string(),
     };
@@ -557,6 +576,7 @@ fn finish(tree: Option<&str>, open: &mut Open, keep: bool) -> waft_core::Result<
         name: &open.name,
         tree_uri: tree,
         keep,
+        replace,
     };
     Ok(call::<Saved>("finishReceived", args)?.uri)
 }
@@ -621,13 +641,11 @@ impl waft_core::FileSink for ReceivedFolder {
     }
 
     fn close(&self) -> waft_core::BoxFuture<waft_core::Result<Option<String>>> {
-        self.blocking(move |tree, open| {
-            // Still open when it isn't published, so `keep` or `abort` finds it.
-            let file = open.as_mut().ok_or_else(not_open)?;
-            let uri = finish(tree.as_deref(), file, true)?;
-            *open = None;
-            Ok(Some(uri))
-        })
+        self.publish(true)
+    }
+
+    fn close_new(&self) -> waft_core::BoxFuture<waft_core::Result<Option<String>>> {
+        self.publish(false)
     }
 
     fn rename(&self, path: String) -> waft_core::BoxFuture<waft_core::Result<()>> {
@@ -639,7 +657,7 @@ impl waft_core::FileSink for ReceivedFolder {
 
     fn abort(&self) -> waft_core::BoxFuture<waft_core::Result<()>> {
         self.blocking(move |tree, open| match open.take() {
-            Some(mut open) => finish(tree.as_deref(), &mut open, false).map(|_| ()),
+            Some(mut open) => finish(tree.as_deref(), &mut open, false, false).map(|_| ()),
             None => Ok(()),
         })
     }
@@ -703,6 +721,7 @@ impl waft_core::FileSink for ReceivedFolder {
                 name: "",
                 tree_uri: tree.as_deref(),
                 keep: false,
+                replace: false,
             };
             call::<Saved>("finishReceived", args).map(drop)
         })
@@ -714,7 +733,7 @@ impl Drop for ReceivedFolder {
     fn drop(&mut self) {
         let open = self.open.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut open) = open {
-            let _ = finish(self.tree.as_deref(), &mut open, false);
+            let _ = finish(self.tree.as_deref(), &mut open, false, false);
         }
     }
 }

@@ -615,9 +615,8 @@ impl Inner {
     /// the name given with its hash, in one request on the root so a link
     /// share still opens it, holding at most one chunk. Files an earlier try
     /// saved are skipped and the one it cut off carries on from its part. A
-    /// file `here` says is already there isn't fetched. A part that turns out
-    /// damaged is fetched again from its start. Returns what each written
-    /// file's `close` gave.
+    /// part that turns out damaged is fetched again from its start. Returns
+    /// what each written file's `close` gave.
     pub(in crate::transfer) async fn stream_blobs(
         &self,
         fetch: &Fetch<'_>,
@@ -641,18 +640,13 @@ impl Inner {
         into: &mut StreamedReceive<'_>,
         report: &Reporter,
     ) -> Result<Vec<Option<String>>> {
-        let Landing {
-            files,
-            here,
-            landed,
-            ..
-        } = landing;
+        let Landing { files, landed, .. } = landing;
         let conn = fetch.conn.clone();
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.clone(), report.clone());
         let (first, mut done) = into.saved();
         // The cut-off file is reopened first: what it holds decides what to ask for.
-        let from = match first < files.len() && here[first].is_none() {
+        let from = match first < files.len() {
             true => into.reopen(files[first].0.clone()).await?,
             false => None,
         };
@@ -660,9 +654,8 @@ impl Inner {
         let mut request = iroh_blobs::protocol::GetRequest::builder()
             .root(ChunkRanges::empty())
             .next(ChunkRanges::empty());
-        for (index, here) in here.iter().enumerate() {
+        for index in 0..files.len() {
             request = request.next(match (index.cmp(&first), from) {
-                _ if here.is_some() => ChunkRanges::empty(),
                 (std::cmp::Ordering::Less, _) => ChunkRanges::empty(),
                 (std::cmp::Ordering::Equal, Some(from)) => from.ranges(),
                 _ => ChunkRanges::all(),
@@ -745,7 +738,8 @@ impl Inner {
             if free != *name {
                 into.rename(index, free).await?;
             }
-            saved.push(into.close(index, done).await?);
+            let replace = landing.reserved.replaces(name);
+            saved.push(into.close(index, done, replace).await?);
             landed.add(index);
             drop(publishing);
             next = match end.next() {

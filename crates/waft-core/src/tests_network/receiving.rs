@@ -863,6 +863,149 @@ async fn a_contacts_file_is_saved_beside_one_they_did_not_send() {
     }
 }
 
+/// A link's file gets the usual question when its name is used, whatever that
+/// file holds, and keep both saves every file of the link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_into_an_android_folder_asks_about_every_used_name() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    save_to_tree(&a, "content://tree/Waft");
+    std::fs::write(a.downloads_dir().join("one.txt"), b"one").unwrap();
+    let items = vec![b.file("one.txt", b"one"), b.file("two.txt", b"two")];
+    b.core.send_one(items, Recipient::Link).await.unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let offer = Offer { ticket: url };
+    let got = a
+        .core
+        .receive(offer, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    a.conflict().await;
+    a.core.resolve_conflict(&got, false).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(saved_names(&a), ["one (1).txt", "one.txt", "two.txt"]);
+    assert_eq!(a.downloaded("one (1).txt"), b"one");
+    assert_eq!(a.downloaded("two.txt"), b"two");
+    assert!(a.platform.opened_existing.lock().unwrap().is_empty());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A link cut off midway carries on from its part when it is opened again; each
+/// link carries on only its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_android_link_carries_on_when_opened_again() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let mut c = Device::start("Charlie").await;
+    save_to_tree(&a, "content://tree/Waft");
+    let data = vec![42; 3 * MIB];
+    let (_, first) = b.share(b.file("big.bin", &data)).await;
+    let (_, second) = c.share(c.file("big.bin", &data)).await;
+    let open = async |a: &Device, url: &String| {
+        let offer = Offer {
+            ticket: url.clone(),
+        };
+        let got = a.core.receive(offer, ReceiveSink::DownloadDir).await;
+        got.unwrap()
+    };
+
+    stop_writes_after(&a, 2 * MIB as u64, false);
+    let got = open(&a, &first).await;
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    let held = part_len(&a, "big.bin").expect("the cut-off file is kept");
+    assert!(held > 0);
+
+    stop_writes_after(&a, 0, false);
+    let got = open(&a, &first).await;
+    let carried = a.progress(&got).await;
+    assert!(carried >= held, "{carried} < {held}: started over");
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+
+    *a.platform.sink_stop.lock().unwrap() = None;
+    let got = open(&a, &second).await;
+    assert_eq!(a.progress(&got).await, 0);
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("big.bin"), data);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
+/// A file another app saves at the last moment stays, for a link and a contact.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_appears_as_ours_closes_is_not_replaced() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    *a.platform.appears_late.lock().unwrap() = Some("linked.txt".into());
+    let (_, url) = b.share(b.file("linked.txt", b"theirs")).await;
+    let offer = Offer { ticket: url };
+    let got = a
+        .core
+        .receive(offer, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    a.finished(&got).await;
+    assert_eq!(a.downloaded("linked.txt"), b"not from a peer");
+
+    *a.platform.appears_late.lock().unwrap() = Some("sent.txt".into());
+    let to_a = Recipient::Contact { id: a.id() };
+    let item = b.file("sent.txt", b"theirs");
+    b.core.send_one(vec![item], to_a).await.unwrap();
+    let got = a.incoming().await;
+    a.finished(&got).await;
+    assert_eq!(a.downloaded("sent.txt"), b"not from a peer");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A picked folder that can't say whether a name is free gets no file under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_cant_be_listed_keeps_its_files() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    let text = SendItem {
+        name: "Text.txt".into(),
+        size: 6,
+        files: None,
+        source: ItemSource::Text {
+            text: "theirs".into(),
+        },
+    };
+    for item in [b.file("note.txt", b"theirs"), text] {
+        std::fs::write(a.downloads_dir().join(&item.name), b"mine").unwrap();
+        let listed = |no| {
+            a.platform
+                .unlisted
+                .store(no, std::sync::atomic::Ordering::Relaxed)
+        };
+        listed(true);
+        let to_a = Recipient::Contact { id: a.id() };
+        let name = item.name.clone();
+        let sent = b.core.send_one(vec![item], to_a).await.unwrap();
+        let got = a.incoming().await;
+        assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+        assert_eq!(a.downloaded(&name), b"mine");
+    }
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// A file changed since its contact sent it stays, and theirs is saved beside
 /// it, also when its length and time still look the same.
 #[tokio::test(flavor = "multi_thread")]

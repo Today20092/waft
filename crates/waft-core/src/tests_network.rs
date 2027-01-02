@@ -122,6 +122,10 @@ pub(crate) struct TestPlatform {
     /// Each write to the picked folder blocks for this many milliseconds.
     slow_ms: Arc<std::sync::atomic::AtomicU64>,
     opened_existing: Arc<Mutex<Vec<String>>>,
+    /// The picked folder can't say which files it has.
+    unlisted: Arc<std::sync::atomic::AtomicBool>,
+    /// A file another app saves into the picked folder as the next file closes.
+    appears_late: Arc<Mutex<Option<String>>>,
     /// Its Bluetooth and Wi-Fi, when it has them (issue #573).
     radio: Mutex<Option<Arc<dyn PeerLink>>>,
 }
@@ -225,9 +229,16 @@ struct TreeSink {
     closing: Arc<Mutex<Option<Gate>>>,
     slow_ms: Arc<std::sync::atomic::AtomicU64>,
     opened_existing: Arc<Mutex<Vec<String>>>,
+    unlisted: Arc<std::sync::atomic::AtomicBool>,
+    appears_late: Arc<Mutex<Option<String>>>,
 }
 
 impl TreeSink {
+    fn another_app_saves(&self) {
+        if let Some(name) = self.appears_late.lock().unwrap().take() {
+            std::fs::write(self.at(&name), b"not from a peer").unwrap();
+        }
+    }
     fn at(&self, name: &str) -> PathBuf {
         self.dir.join(name.replace('/', "_"))
     }
@@ -238,8 +249,11 @@ impl TreeSink {
 
 impl FileSink for TreeSink {
     fn exists(&self, path: String) -> BoxFuture<Result<bool>> {
-        let there = self.at(&path).exists();
-        Box::pin(async move { Ok(there) })
+        let there = match self.unlisted.load(std::sync::atomic::Ordering::Relaxed) {
+            true => Err(CoreError::storage("the folder can't be listed")),
+            false => Ok(self.at(&path).exists()),
+        };
+        Box::pin(async move { there })
     }
 
     fn open(&self, path: String) -> BoxFuture<Result<()>> {
@@ -280,6 +294,7 @@ impl FileSink for TreeSink {
     }
 
     fn close(&self) -> BoxFuture<Result<Option<String>>> {
+        self.another_app_saves();
         let (file, part, name) = self.open.lock().unwrap().take().expect("a file is open");
         drop(file);
         let renamed = std::fs::rename(part, self.at(&name))
@@ -293,6 +308,15 @@ impl FileSink for TreeSink {
             }
             renamed
         })
+    }
+
+    fn close_new(&self) -> BoxFuture<Result<Option<String>>> {
+        self.another_app_saves();
+        let used = (self.open.lock().unwrap().as_ref()).is_some_and(|f| self.at(&f.2).exists());
+        match used {
+            true => Box::pin(async { Err(CoreError::storage("the name is used")) }),
+            false => self.close(),
+        }
     }
 
     fn abort(&self) -> BoxFuture<Result<()>> {
@@ -393,6 +417,8 @@ impl TestPlatform {
             closing: Arc::default(),
             slow_ms: Arc::default(),
             opened_existing: Arc::default(),
+            unlisted: Arc::default(),
+            appears_late: Arc::default(),
             radio: Mutex::default(),
         })
     }
@@ -541,6 +567,8 @@ impl Platform for TestPlatform {
                 closing: self.closing.clone(),
                 slow_ms: self.slow_ms.clone(),
                 opened_existing: self.opened_existing.clone(),
+                unlisted: self.unlisted.clone(),
+                appears_late: self.appears_late.clone(),
             })),
             Some(_) => None,
         };

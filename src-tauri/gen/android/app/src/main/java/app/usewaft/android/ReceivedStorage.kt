@@ -7,6 +7,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -19,6 +20,75 @@ import app.tauri.plugin.JSObject
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+
+/** Runs `read`, which returns once it found its row: only a whole list says "not there". */
+internal inline fun Cursor?.readListing(read: (Cursor) -> Unit) =
+  checkNotNull(this) { "Could not list the receive folder" }.use {
+    read(it)
+    val extras = it.extras
+    requireWholeListing(
+      extras?.getBoolean(DocumentsContract.EXTRA_LOADING) ?: false,
+      extras?.getString(DocumentsContract.EXTRA_ERROR),
+    )
+  }
+
+internal fun requireWholeListing(loading: Boolean, error: String?) =
+  check(!loading && error == null) { "Could not list the whole receive folder" }
+
+/** A finished file can itself be named `photo.jpg.part`, so creation and rename share this lock. */
+private val publishing = Any()
+
+internal fun publishFile(part: File, name: String, replace: Boolean): File = synchronized(publishing) {
+  val done = File(part.parentFile!!, name)
+  // shortcut: another app's file that appears between this look and the rename is still
+  // replaced; only Android 9 and older come here, so it goes with them.
+  if (!replace && done.exists()) error("$name is already there")
+  // On Android a same-folder rename replaces the old file in one step.
+  if (!part.renameTo(done)) error("could not rename $name")
+  done
+}
+
+/** Creates `name`, or `name (2)`, `name (3)`…: an unfinished `.part` file of its own. */
+internal fun freeFile(dir: File, name: String): File {
+  val stem = name.substringBeforeLast('.')
+  val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+  var file = File(dir, name)
+  var n = 2
+  while (!synchronized(publishing) { file.createNewFile() }) {
+    file = File(dir, "$stem ($n)$ext")
+    n++
+  }
+  return file
+}
+
+/** A provider may change a document's URI on rename, or return null on failure. */
+internal fun <T : Any> publishDocument(
+  part: T,
+  old: T?,
+  name: String,
+  rename: (T, String) -> T?,
+  delete: (T) -> Unit,
+): T {
+  val aside = old?.let { rename(it, asideName(name)) ?: error("could not replace $name") }
+  val done = try {
+    rename(part, name) ?: error("could not rename $name")
+  } catch (e: Exception) {
+    if (aside != null && runCatching { rename(aside, name) }.getOrNull() == null) {
+      throw IllegalStateException("Could not restore $name. Look for ${asideName(name)} in the receive folder.", e)
+    }
+    throw e
+  }
+  if (aside != null) {
+    try {
+      delete(aside)
+    } catch (_: Exception) {
+      // The new document is already published.
+    }
+  }
+  return done
+}
+
+private fun asideName(name: String) = "$name.waft-replaced"
 
 /**
  * Where received files go, and the folders the user picks: MediaStore
@@ -268,7 +338,7 @@ internal class ReceivedStorage(private val app: Context) {
     val uri = Uri.parse(args.uri)
     val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
     val name = args.name.substringAfterLast('/')
-    // The core picked `name`: a file already there is one the user chose to replace.
+    // With `replace`, a file already there is one the user chose to replace.
     when {
       uri.scheme == "file" -> {
         val part = File(uri.path!!)
@@ -276,20 +346,7 @@ internal class ReceivedStorage(private val app: Context) {
           part.delete()
           return uri
         }
-        val done = File(part.parentFile!!, name)
-        // The file being replaced moves aside until ours has its name, so a
-        // failed rename leaves it where it was.
-        val aside = File(part.parentFile!!, asideName(name)).takeIf { done.exists() }
-        if (aside != null) {
-          aside.delete()
-          if (!done.renameTo(aside)) error("could not replace ${args.name}")
-        }
-        if (!part.renameTo(done)) {
-          aside?.renameTo(done)
-          error("could not rename ${args.name}")
-        }
-        aside?.delete()
-        return Uri.fromFile(done)
+        return Uri.fromFile(publishFile(part, name, args.replace))
       }
       uri.authority == MediaStore.AUTHORITY -> {
         if (!args.keep) {
@@ -299,7 +356,9 @@ internal class ReceivedStorage(private val app: Context) {
         // The entry being replaced moves aside until ours is published, so a
         // failed publish leaves it as it was. Another app's entry can't be
         // renamed: then ours keeps the name Android gives it.
-        val aside = downloadsEntry(name, folders)?.takeIf { renameEntry(it, asideName(name)) }
+        val old = downloadsEntry(name, folders)
+        if (!args.replace && old != null) error("${args.name} is already there")
+        val aside = old?.takeIf { renameEntry(it, asideName(name)) }
         try {
           val published = resolver.update(uri, ContentValues().apply {
             put(MediaStore.Downloads.IS_PENDING, 0)
@@ -307,7 +366,9 @@ internal class ReceivedStorage(private val app: Context) {
           }, null, null)
           if (published == 0) error("could not save ${args.name}")
         } catch (e: Exception) {
-          aside?.let { renameEntry(it, name) }
+          if (aside != null && !renameEntry(aside, name)) {
+            throw IllegalStateException("Could not restore $name. Look for ${asideName(name)} in Downloads.", e)
+          }
           throw e
         }
         aside?.let { runCatching { resolver.delete(it, null, null) } }
@@ -318,26 +379,15 @@ internal class ReceivedStorage(private val app: Context) {
           DocumentsContract.deleteDocument(resolver, uri)
           return uri
         }
-        // The document being replaced moves aside until ours has its name, so
-        // a failed rename leaves it as it was. A provider that can't rename it
-        // gets the old behaviour: it goes first.
         val old = args.treeUri?.let { find(Uri.parse(it), args.name) }
-        val aside = old?.let { runCatching { DocumentsContract.renameDocument(resolver, it, asideName(name)) }.getOrNull() }
-        if (old != null && aside == null) DocumentsContract.deleteDocument(resolver, old)
-        val done = try {
-          DocumentsContract.renameDocument(resolver, uri, name) ?: uri
-        } catch (e: Exception) {
-          aside?.let { runCatching { DocumentsContract.renameDocument(resolver, it, name) } }
-          throw e
-        }
-        aside?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
-        return done
+        if (!args.replace && old != null) error("${args.name} is already there")
+        return publishDocument(uri, old, name,
+          rename = { doc, to -> DocumentsContract.renameDocument(resolver, doc, to) },
+          delete = { DocumentsContract.deleteDocument(resolver, it) },
+        )
       }
     }
   }
-
-  /** Where a file being replaced waits until its replacement is in place. */
-  private fun asideName(name: String) = "$name.waft-replaced"
 
   /** Renames a Downloads entry Waft owns; false when Android refuses (another app's). */
   private fun renameEntry(uri: Uri, name: String): Boolean = try {
@@ -361,7 +411,7 @@ internal class ReceivedStorage(private val app: Context) {
       "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
       arrayOf(name, relative),
       null,
-    )?.use { cursor ->
+    ).readListing { cursor ->
       if (cursor.moveToFirst()) {
         return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(0))
       }
@@ -419,7 +469,7 @@ internal class ReceivedStorage(private val app: Context) {
       DocumentsContract.Document.COLUMN_DISPLAY_NAME,
       DocumentsContract.Document.COLUMN_MIME_TYPE,
     )
-    app.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+    app.contentResolver.query(children, columns, null, null, null).readListing { cursor ->
       while (cursor.moveToNext()) {
         val isFolder = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
         if (cursor.getString(1) == name && isFolder == folder) {
@@ -435,16 +485,6 @@ internal class ReceivedStorage(private val app: Context) {
     child(tree, parent, name, folder = true)
       ?: DocumentsContract.createDocument(app.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
       ?: error("could not create folder $name")
-
-  /** `name`, or `name (2)`, `name (3)`…: a free name for an unfinished `.part` file. */
-  private fun freeFile(dir: File, name: String): File {
-    val stem = name.substringBeforeLast('.')
-    val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
-    var file = File(dir, name)
-    var n = 2
-    while (file.exists()) file = File(dir, "$stem ($n)$ext").also { n++ }
-    return file
-  }
 
   private companion object {
     /** A picked folder past these is refused rather than read into memory. */

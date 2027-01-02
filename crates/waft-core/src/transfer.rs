@@ -2161,6 +2161,8 @@ impl Inner {
         let store = self.node.blobs.inbox();
         let root = fetch.root;
         let partial = &self.node.blobs.partial(root);
+        // A cut-off receive is kept for its own link, as a contact's is for its delivery.
+        let record = Hash::new(format!("link/{}/{root}", fetch.conn.remote_id()));
         let (id, from) = (fetch.id, fetch.from.clone());
         let flag = cancel.clone();
         self.transfers
@@ -2186,7 +2188,6 @@ impl Inner {
                     *of_each = item_of_each(files.iter().map(|(name, _)| name.as_str()));
                     let target = self.target(&fetch.sink, files.len()).await?;
                     let folder = target.folder();
-                    let same_within = Some(fetch.total);
                     let saved = match target.sink() {
                         // Streamed file by file: the browser's blob store is
                         // memory, and on Android a second copy would double
@@ -2195,7 +2196,7 @@ impl Inner {
                             let into = slot.insert(StreamedReceive::new(
                                 &self.kept,
                                 out.clone(),
-                                root,
+                                record,
                                 folder.clone(),
                                 None,
                             ));
@@ -2212,40 +2213,30 @@ impl Inner {
                             };
                             let rest = files.split_off(earlier.as_ref().map_or(0, |k| k.saved));
                             let ask = |taken| self.ask_conflict(id, taken, flag.clone());
-                            let (rest, here_rest, reserved) =
-                                target::names(&target, rest, same_within, ask, &self.reservations)
-                                    .await?;
-                            let mut here = vec![None; files.len()];
-                            here.extend(here_rest);
+                            // Any used name is asked about.
+                            let (rest, _, reserved) =
+                                target::names(&target, rest, None, ask, &self.reservations).await?;
                             files.extend(rest);
                             into.record(earlier, files.iter().map(|(n, _)| n.clone()).collect());
                             let landing = Landing {
                                 target: &target,
                                 files: &files,
-                                here: &here,
                                 reserved: &reserved,
                                 landed,
                             };
                             landed.expect(files.len());
-                            let first = into.saved().0;
-                            for (index, at) in here.iter().enumerate() {
-                                if index < first || at.is_some() {
-                                    landed.add(index);
-                                }
+                            for index in 0..into.saved().0 {
+                                landed.add(index);
                             }
                             let closed = self.stream_blobs(&fetch, landing, into, &report).await?;
                             into.finish().await?;
-                            if here.iter().all(Option::is_some) {
-                                self.history.mark_already_here(id);
-                            }
                             let landed = out.landed(id).await;
                             if landed.is_none() && matches!(fetch.sink, ReceiveSink::Browser) {
                                 report.report(Step::ReceivedOnly);
                             }
                             // One file: reveal the file itself; several: their folder.
-                            let at = match (closed.as_slice(), here.as_slice()) {
-                                (_, [Some(at)]) => Some(at.clone()),
-                                ([one], _) if files.len() == 1 => one.clone(),
+                            let at = match closed.as_slice() {
+                                [one] if files.len() == 1 => one.clone(),
                                 _ => folder,
                             };
                             at.or(landed)
@@ -2259,7 +2250,15 @@ impl Inner {
                             // Held through the save, which may write the files anew.
                             let _room = self.fetch_blobs(&fetch, &report).await?;
                             let saved = self
-                                .save(id, &target, files, same_within, None, flag.clone(), landed)
+                                .save(
+                                    id,
+                                    &target,
+                                    files,
+                                    Some(fetch.total),
+                                    None,
+                                    flag.clone(),
+                                    landed,
+                                )
                                 .await?;
                             partial.release().await;
                             saved
@@ -2910,8 +2909,6 @@ struct Fetch<'a> {
 struct Landing<'a> {
     target: &'a Target,
     files: &'a [(String, Hash)],
-    /// The files already there, which aren't fetched.
-    here: &'a [Option<String>],
     reserved: &'a target::Reservation<'a>,
     landed: &'a target::Landed,
 }

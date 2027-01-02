@@ -459,8 +459,14 @@ impl<'a> StreamedReceive<'a> {
     }
 
     /// Publishes the open file, file `index`, which ends at blob byte `done`
-    /// of the receive. Returns what the sink's `close` gave.
-    pub(crate) async fn close(&mut self, index: usize, done: u64) -> Result<Option<String>> {
+    /// of the receive; over a file already there only with `replace`. Returns
+    /// what the sink's `close` gave.
+    pub(crate) async fn close(
+        &mut self,
+        index: usize,
+        done: u64,
+        replace: bool,
+    ) -> Result<Option<String>> {
         // Forgotten before it's published: once it is, the handle names a
         // finished file, which a sweep or a cancel must never delete.
         let part = self.keeping.as_mut().and_then(|k| {
@@ -468,7 +474,11 @@ impl<'a> StreamedReceive<'a> {
             k.update(|now| now.part = None);
             part
         });
-        let closed = self.out.close().await.inspect_err(|_| {
+        let closed = match replace {
+            true => self.out.close(),
+            false => self.out.close_new(),
+        };
+        let closed = closed.await.inspect_err(|_| {
             // Not published, so still a part: the next try publishes it.
             if let Some(k) = self.keeping.as_mut() {
                 k.update(|now| now.part = part);
@@ -630,7 +640,7 @@ mod tests {
         }
         if upto == blob.len() {
             rx.flush(index).await?;
-            rx.close(index, blob.len() as u64).await?;
+            rx.close(index, blob.len() as u64, false).await?;
         }
         Ok(())
     }
