@@ -19,7 +19,7 @@ data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
 # The open protocol (ADR 0022), as released on crates.io. Dependabot opens the PR for the next one.
-peerdrop = "0.3.2"
+peerdrop = "0.3.3"
 n0-future = "0.3"
 serde.workspace = true
 serde_json.workspace = true

@@ -4791,9 +4791,9 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "462edf42f0430777f5869f464c7e7a56f082426d75274d473af866dd2dfa0be4"
+checksum = "24e95e669b8f3a227b23d4f639e914cd1280f7a8191eb2b90d4aac41526a2d19"
 dependencies = [
  "acto",
  "blake3",
