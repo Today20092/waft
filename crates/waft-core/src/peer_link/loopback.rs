@@ -500,6 +500,10 @@ async fn a_temporary_network_belongs_to_one_send() {
     assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(b.device.downloaded("first.txt"), b"one");
     b.device.until(|_| b.radio.joined().is_none()).await;
+    // Else presence could reconnect, and the reply would need no network.
+    let addr = a.device.core.inner.node.endpoint.addr();
+    let again = b.device.core.inner.waft_session(addr, false).await;
+    assert!(again.is_err(), "the test Wi-Fi is still there");
     let links = &b.device.core.inner.peer_links;
     assert!(
         links.temporary_with(peer) || links.wifi.try_lock().is_ok(),

@@ -19,7 +19,7 @@ data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
 # The open protocol (ADR 0022), as released on crates.io. Dependabot opens the PR for the next one.
-peerdrop = "0.3.1"
+peerdrop = "0.3.3"
 n0-future = "0.3"
 serde.workspace = true
 serde_json.workspace = true
@@ -34,14 +34,14 @@ web-time = "1.1"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # BBR congestion control for the QUIC transport (iroh doesn't re-export it); already in the tree through iroh. Native only:
 # browsers tunnel QUIC over the relay's TCP, where it saves no time but adds wasm size.
-noq-proto = { version = "=1.6.0", default-features = false }
+noq-proto = { version = "=1.7.0", default-features = false }
 # Pinned: the tests use iroh's unstable custom transports (ADR 0018).
-iroh = "=1.6.0"
+iroh = "=1.7.0"
 iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
 iroh-mdns-address-lookup = "0.6.1"
 # Finds contacts through the Mainline DHT while n0's DNS server can't be reached
 # (#312): the DHT that iroh-mainline-address-lookup uses, and its signed records.
-iroh-dns = "1.6"
+iroh-dns = "1.7"
 # On 0.7 as iroh-mainline-address-lookup 0.6 (through PeerDrop) is: 0.8 would ship a second DHT.
 n0-mainline = "0.7"
 getrandom = "0.4"
@@ -65,7 +65,7 @@ libc = "0.2"
 windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
 iroh-blobs = { version = "0.105.0", default-features = false }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
@@ -75,7 +75,7 @@ windows-sys = { version = "0.101", features = ["Win32_Media", "Win32_System_Proc
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # A local relay for the DHT fallback test (a DHT record carries the relay only).
-iroh = { version = "1.6", features = ["test-utils"] }
+iroh = { version = "1.7", features = ["test-utils"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
@@ -87,10 +87,10 @@ tokio-websockets = { version = "0.13", default-features = false, features = ["se
 # Logs for the by-hand Wormhole interop tests (`--ignored`).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 # An in-memory iroh custom transport (ADR 0018); all three come with iroh.
-iroh = { version = "=1.6.0", features = ["unstable-custom-transports"] }
-iroh-base = "1.6"
+iroh = { version = "=1.7.0", features = ["unstable-custom-transports"] }
+iroh-base = "1.7"
 n0-watcher = "1"
-noq-udp = { version = "1.6", default-features = false }
+noq-udp = { version = "1.7", default-features = false }
 
 [lints]
 workspace = true

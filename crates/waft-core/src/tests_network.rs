@@ -575,17 +575,18 @@ impl Device {
     }
 
     /// A phone with `radio` and no mDNS, so only its radio finds others.
-    pub(crate) async fn start_with_radio(name: &str, radio: Arc<dyn PeerLink>) -> Self {
+    pub(crate) async fn start_with_radio(name: &str, radio: Arc<peer_link::memory::Radio>) -> Self {
         let platform = TestPlatform::new(name, DeviceKind::Phone);
-        *platform.radio.lock().unwrap() = Some(radio);
+        *platform.radio.lock().unwrap() = Some(radio.clone());
         // The hotspot is its only network. Another route between the two, over
         // this PC's own Wi-Fi or VPN, would outlive it, and Waft rightly keeps
         // that.
-        let only_hotspot: net::EndpointHook = Arc::new(|builder, _| {
+        let only_hotspot: net::EndpointHook = Arc::new(move |builder, _| {
             builder
                 .clear_ip_transports()
                 .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
                 .unwrap()
+                .hooks(radio.only_on_wifi())
         });
         let open = Self::open(platform, Arc::default());
         let device = net::ENDPOINT_HOOK.scope(only_hotspot, open).await;
