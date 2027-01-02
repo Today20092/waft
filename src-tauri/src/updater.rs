@@ -222,7 +222,6 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
 
 /// Waft Dev only (docs/android.md): the feed it asks for updates, if one was pasted.
 #[tauri::command]
-#[specta::specta]
 pub fn test_feed(app: tauri::AppHandle) -> Result<Option<String>> {
     #[cfg(target_os = "android")]
     if crate::WAFT_DEV {
@@ -235,7 +234,6 @@ pub fn test_feed(app: tauri::AppHandle) -> Result<Option<String>> {
 /// Waft Dev only: keeps `url` as the feed (empty: none) and asks it at once. An
 /// address that can't be read is an error, but it stays kept.
 #[tauri::command]
-#[specta::specta]
 pub async fn set_test_feed(app: tauri::AppHandle, url: String) -> Result<()> {
     #[cfg(target_os = "android")]
     if crate::WAFT_DEV {
