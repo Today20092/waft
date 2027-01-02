@@ -900,6 +900,48 @@ async fn a_link_into_an_android_folder_asks_about_every_used_name() {
     b.core.shutdown().await;
 }
 
+/// A link cut off midway carries on from its part when it is opened again; each
+/// link carries on only its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_android_link_carries_on_when_opened_again() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let mut c = Device::start("Charlie").await;
+    save_to_tree(&a, "content://tree/Waft");
+    let data = vec![42; 3 * MIB];
+    let (_, first) = b.share(b.file("big.bin", &data)).await;
+    let (_, second) = c.share(c.file("big.bin", &data)).await;
+    let open = async |a: &Device, url: &String| {
+        let offer = Offer {
+            ticket: url.clone(),
+        };
+        let got = a.core.receive(offer, ReceiveSink::DownloadDir).await;
+        got.unwrap()
+    };
+
+    stop_writes_after(&a, 2 * MIB as u64, false);
+    let got = open(&a, &first).await;
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    let held = part_len(&a, "big.bin").expect("the cut-off file is kept");
+    assert!(held > 0);
+
+    stop_writes_after(&a, 0, false);
+    let got = open(&a, &first).await;
+    let carried = a.progress(&got).await;
+    assert!(carried >= held, "{carried} < {held}: started over");
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+
+    *a.platform.sink_stop.lock().unwrap() = None;
+    let got = open(&a, &second).await;
+    assert_eq!(a.progress(&got).await, 0);
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("big.bin"), data);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
 /// A file another app saves at the last moment stays, for a link and a contact.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_appears_as_ours_closes_is_not_replaced() {

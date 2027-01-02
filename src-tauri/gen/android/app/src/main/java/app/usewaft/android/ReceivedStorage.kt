@@ -21,17 +21,41 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** Runs `read`, which returns once it found its row: only a whole list says "not there". */
 internal inline fun Cursor?.readListing(read: (Cursor) -> Unit) =
-  checkNotNull(this) { "Could not list the receive folder" }.use(read)
+  checkNotNull(this) { "Could not list the receive folder" }.use {
+    read(it)
+    val extras = it.extras
+    requireWholeListing(
+      extras?.getBoolean(DocumentsContract.EXTRA_LOADING) ?: false,
+      extras?.getString(DocumentsContract.EXTRA_ERROR),
+    )
+  }
 
-internal fun publishFile(part: File, name: String, replace: Boolean): File {
+internal fun requireWholeListing(loading: Boolean, error: String?) =
+  check(!loading && error == null) { "Could not list the whole receive folder" }
+
+/** Held while a file takes its name, so that two receives never take the same one. */
+private val publishing = Any()
+
+internal fun publishFile(part: File, name: String, replace: Boolean): File = synchronized(publishing) {
   val done = File(part.parentFile!!, name)
-  // shortcut: a file that appears between this look and the rename is still
+  // shortcut: another app's file that appears between this look and the rename is still
   // replaced; only Android 9 and older come here, so it goes with them.
   if (!replace && done.exists()) error("$name is already there")
   // On Android a same-folder rename replaces the old file in one step.
   if (!part.renameTo(done)) error("could not rename $name")
-  return done
+  done
+}
+
+/** Creates `name`, or `name (2)`, `name (3)`…: an unfinished `.part` file of its own. */
+internal fun freeFile(dir: File, name: String): File {
+  val stem = name.substringBeforeLast('.')
+  val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+  var file = File(dir, name)
+  var n = 2
+  while (!file.createNewFile()) file = File(dir, "$stem ($n)$ext").also { n++ }
+  return file
 }
 
 /** A provider may change a document's URI on rename, or return null on failure. */
@@ -339,7 +363,9 @@ internal class ReceivedStorage(private val app: Context) {
           }, null, null)
           if (published == 0) error("could not save ${args.name}")
         } catch (e: Exception) {
-          aside?.let { renameEntry(it, name) }
+          if (aside != null && !renameEntry(aside, name)) {
+            throw IllegalStateException("Could not restore $name. Look for ${asideName(name)} in Downloads.", e)
+          }
           throw e
         }
         aside?.let { runCatching { resolver.delete(it, null, null) } }
@@ -456,16 +482,6 @@ internal class ReceivedStorage(private val app: Context) {
     child(tree, parent, name, folder = true)
       ?: DocumentsContract.createDocument(app.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
       ?: error("could not create folder $name")
-
-  /** `name`, or `name (2)`, `name (3)`…: a free name for an unfinished `.part` file. */
-  private fun freeFile(dir: File, name: String): File {
-    val stem = name.substringBeforeLast('.')
-    val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
-    var file = File(dir, name)
-    var n = 2
-    while (file.exists()) file = File(dir, "$stem ($n)$ext").also { n++ }
-    return file
-  }
 
   private companion object {
     /** A picked folder past these is refused rather than read into memory. */

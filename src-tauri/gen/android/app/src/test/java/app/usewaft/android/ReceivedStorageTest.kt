@@ -15,6 +15,30 @@ class ReceivedStorageTest {
     }
   }
 
+  @Test fun aListingThatIsNotWholeIsAnError() {
+    requireWholeListing(loading = false, error = null)
+    for ((loading, error) in listOf(true to null, false to "offline")) {
+      assertThrows(IllegalStateException::class.java) { requireWholeListing(loading, error) }
+    }
+  }
+
+  @Test fun unfinishedFilesNeverShareAFile() {
+    val files = List(3) { freeFile(folder.root, "photo.jpg.part").name }
+    assertEquals(listOf("photo.jpg.part", "photo.jpg (2).part", "photo.jpg (3).part"), files)
+  }
+
+  @Test fun onlyOneOfTwoReceivesTakesAName() {
+    repeat(50) { round ->
+      val parts = List(4) { folder.newFile("$round-$it.part").apply { writeText("$it") } }
+      val saved = parts.parallelStream()
+        .map { runCatching { publishFile(it, "$round.jpg", replace = false) }.isSuccess }
+        .filter { it }
+        .count()
+      assertEquals(1, saved)
+      assertEquals(3, parts.count { it.exists() })
+    }
+  }
+
   @Test fun failedFileReplacementLeavesBothExistingFilesAlone() {
     val old = folder.newFile("photo.jpg").apply { writeText("old") }
     val neighbor = folder.newFile("photo.jpg.waft-replaced").apply { writeText("mine") }

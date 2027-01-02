@@ -503,8 +503,8 @@ pub fn open_received(uri: &str) -> waft_core::Result<()> {
 /// A receive into Downloads (MediaStore) or a folder from [`pick_directory`]
 /// (a SAF tree), neither of which the core can write as a path. Each file is
 /// written unfinished (pending in Downloads, `name.part` in a tree) through a
-/// descriptor, so nothing is staged in app storage, and on close takes its
-/// name, replacing any file there: the core has already decided that. A
+/// descriptor, so nothing is staged in app storage. `close` gives it its name,
+/// replacing any file there, and `close_new` only when the name is free. A
 /// receive cut off leaves its file unfinished for the next try to carry on.
 pub struct ReceivedFolder {
     tree: Option<String>,

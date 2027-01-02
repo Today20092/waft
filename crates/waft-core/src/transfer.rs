@@ -2161,6 +2161,8 @@ impl Inner {
         let store = self.node.blobs.inbox();
         let root = fetch.root;
         let partial = &self.node.blobs.partial(root);
+        // A cut-off receive is kept for its own link, as a contact's is for its delivery.
+        let record = Hash::new(format!("link/{}/{root}", fetch.conn.remote_id()));
         let (id, from) = (fetch.id, fetch.from.clone());
         let flag = cancel.clone();
         self.transfers
@@ -2194,7 +2196,7 @@ impl Inner {
                             let into = slot.insert(StreamedReceive::new(
                                 &self.kept,
                                 out.clone(),
-                                root,
+                                record,
                                 folder.clone(),
                                 None,
                             ));
@@ -2211,8 +2213,7 @@ impl Inner {
                             };
                             let rest = files.split_off(earlier.as_ref().map_or(0, |k| k.saved));
                             let ask = |taken| self.ask_conflict(id, taken, flag.clone());
-                            // Any used name is asked about, also one whose file
-                            // has the same bytes.
+                            // Any used name is asked about.
                             let (rest, _, reserved) =
                                 target::names(&target, rest, None, ask, &self.reservations).await?;
                             files.extend(rest);
