@@ -18,12 +18,8 @@ use iroh_blobs::format::collection::Collection;
 use iroh_blobs::ticket::BlobTicket;
 use iroh_blobs::{Hash, HashAndFormat};
 use n0_future::time::sleep;
-#[cfg(not(target_family = "wasm"))]
-use n0_future::time::{Instant, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-#[cfg(not(target_family = "wasm"))]
-use tokio::sync::mpsc;
 use tokio::sync::{oneshot, watch};
 
 use crate::Inner;
@@ -116,9 +112,6 @@ const MAX_REQUEST_LINKS: usize = 16;
 /// The most receives from request links that run without asking at once;
 /// more are asked about (#483).
 const MAX_AUTO_RECEIVES: usize = 4;
-/// A LocalSend sender that stops sending this long fails the receive.
-#[cfg(not(target_family = "wasm"))]
-const PUSH_IDLE: Duration = Duration::from_secs(60);
 /// Caps on a share's metadata: 32 768 files, 4 MiB of names.
 const MAX_LISTING: u64 = 32 * 32 * 1024;
 const MAX_META: u64 = 4 << 20;
@@ -654,7 +647,7 @@ impl Transfers {
         UNDO_WINDOW
     }
 
-    fn prompt_wait(&self) -> Duration {
+    pub(crate) fn prompt_wait(&self) -> Duration {
         #[cfg(test)]
         return *lock(&self.prompt_wait);
         #[cfg(not(test))]
@@ -1970,150 +1963,6 @@ impl Inner {
         }
     }
 
-    /// An offer a LocalSend device pushes. Asks the user (always: a LocalSend
-    /// device can't be a contact), answers on `answer`, then saves the files
-    /// the adapter receives like any other receive. Dropping `answer`'s
-    /// receiver means the sender gave up.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn receive_pushed(
-        self: &Arc<Self>,
-        from: String,
-        files: Vec<(String, u64)>,
-        answer: mpsc::Sender<bool>,
-        pushed: mpsc::Receiver<Pushed>,
-    ) {
-        let inner = self.clone();
-        n0_future::task::spawn(async move { inner.run_pushed(from, files, answer, pushed).await });
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    async fn run_pushed(
-        self: Arc<Self>,
-        from: String,
-        files: Vec<(String, u64)>,
-        answer: mpsc::Sender<bool>,
-        mut pushed: mpsc::Receiver<Pushed>,
-    ) {
-        // The server refuses sizes that overflow; this only double-checks.
-        let Some((items, total)) =
-            top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
-        else {
-            let _ = answer.try_send(false);
-            return;
-        };
-        let Some(slot) = self.transfers.reserve_offer(&from) else {
-            let _ = answer.try_send(false);
-            return;
-        };
-        let sender = self
-            .nearby
-            .list()
-            .into_iter()
-            .find(|d| d.id == from)
-            .map(|d| OfferSender {
-                name: d.name,
-                photo: d.photo,
-                known: false,
-                app: None,
-            });
-        let recipient = Recipient::Nearby { device_id: from };
-        let folders = folder_names(files.iter().map(|(name, _)| name.as_str()));
-        let Ok(receive) = self.begin_receive(recipient.clone(), items, folders) else {
-            let _ = answer.try_send(false);
-            return;
-        };
-        let id = &receive.id.clone();
-        let (inner, answer, recipient) = (&*self, &answer, &recipient);
-        let carry = |sink: OfferAnswer, cancel| async move {
-            let Ok(sink) = sink else {
-                let _ = answer.try_send(false);
-                return End::Cancelled;
-            };
-            let room = match inner.check_room(&sink, total, total, false) {
-                Ok(room) => room,
-                Err(e) => {
-                    let _ = answer.try_send(false);
-                    return End::Failed(e);
-                }
-            };
-            if answer.try_send(true).is_err() {
-                return End::Cancelled;
-            }
-            let expected = (total, files.len());
-            let (pushed, cancel) = (&mut pushed, &cancel);
-            let leg = |report: Reporter| async move {
-                report.report(Step::Route(Route::Local));
-                inner
-                    .save_pushed(id, expected, pushed, (sink, room), cancel, &report)
-                    .await
-            };
-            inner.transfers.run_leg(id, recipient, leg).await
-        };
-        let consent = Consent::Ask {
-            slot,
-            sender,
-            instead_of: None,
-            drop_folder: None,
-        };
-        // The person has as long as for other offers (#773).
-        let gone = async {
-            tokio::select! {
-                () = answer.closed() => {}
-                () = sleep(self.transfers.prompt_wait()) => {}
-            }
-        };
-        self.transfers
-            .run_receive(receive, consent, gone, carry)
-            .await;
-    }
-
-    /// A pushed receive's leg (LocalSend): collects `count` pushed
-    /// files into the store, then saves them.
-    #[cfg(not(target_family = "wasm"))]
-    async fn save_pushed(
-        &self,
-        id: &TransferId,
-        (total, count): (u64, usize),
-        pushed: &mut mpsc::Receiver<Pushed>,
-        (sink, mut room): (ReceiveSink, Room),
-        cancel: &watch::Receiver<bool>,
-        report: &Reporter,
-    ) -> Ended {
-        report.report(Step::Transferring);
-        let progress = |done| report.report(Step::Progress { done, total });
-        let collecting = async {
-            let mut collection = Collection::default();
-            // Held through the save, which drops each entry it moves out.
-            let mut lease = self.node.blobs.receive_lease();
-            let (mut done, mut last, mut files) = (0, Instant::now(), 0);
-            while files < count {
-                let next = timeout(PUSH_IDLE, pushed.recv())
-                    .await
-                    .map_err(|_| CoreError::network("the sending device stopped"))?;
-                match next {
-                    Some(Pushed::Bytes(n)) => {
-                        done += n;
-                        room.left(total.saturating_sub(done));
-                        if last.elapsed() >= PROGRESS_EVERY {
-                            last = Instant::now();
-                            progress(done);
-                        }
-                    }
-                    Some(Pushed::File { name, tag }) => {
-                        collection.push(name, lease.add(tag));
-                        files += 1;
-                    }
-                    Some(Pushed::Failed(error)) => return Err(error.into()),
-                    // The sender cancelled.
-                    Some(Pushed::Stopped) | None => return Err(End::Cancelled),
-                }
-            }
-            Ok((collection, lease))
-        };
-        self.save_stored(id, total, collecting, &sink, cancel, report)
-            .await
-    }
-
     /// Saves the files `collecting` puts in the store, once it has them all.
     /// The caller holds their room until this ends.
     #[cfg(not(target_family = "wasm"))]
@@ -2752,22 +2601,6 @@ fn wormhole_carrier() -> Result<Carrier> {
     // TODO(waft): Wormhole in the browser needs the mailbox and the transit
     // relay over WebSocket (ADR 0009).
     Err(CoreError::unimplemented("Wormhole codes in the browser"))
-}
-
-/// What LocalSend's server hands a receive once the user accepted.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) enum Pushed {
-    /// Bytes arrived, for progress.
-    Bytes(u64),
-    /// One whole file is in the store.
-    File {
-        name: String,
-        tag: iroh_blobs::api::TempTag,
-    },
-    /// A file arrived damaged: the receive fails.
-    Failed(CoreError),
-    /// The sender cancelled.
-    Stopped,
 }
 
 /// The top-level items of a file list, with summed sizes, and the total: a

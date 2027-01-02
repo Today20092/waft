@@ -89,23 +89,11 @@ impl Inner {
     ) -> Ended {
         let store = self.node.blobs.serving();
         let files = async { Ended::Ok(self.stored_files(content).await?) };
-        let files = until_cancelled(cancel.clone(), files).await?.into_iter();
-        let files = files.map(|(name, hash, size)| Outgoing {
-            item: Item {
-                id: name.clone(),
-                kind: ItemKind::File,
-                path: Some(name),
-                size: Some(size),
-                blake3: Some(hash.to_string()),
-                ..Item::default()
-            },
-            source: Some(blob_source(store, hash)),
-        });
+        let files = outgoing(store, until_cancelled(cancel.clone(), files).await?);
         let canceller = Canceller::default();
         let options = self.wormhole_options();
         let sending = async {
-            let allocated =
-                peerdrop_wormhole::allocate(files.collect(), options, canceller.token());
+            let allocated = peerdrop_wormhole::allocate(files, options, canceller.token());
             let pending = allocated.await.map_err(send_error)?;
             report.report(Step::WormholeCode(pending.code.expose().to_owned()));
             report.report(Step::Waiting);
@@ -230,9 +218,25 @@ impl Inner {
     }
 }
 
+/// Files of the store as an adapter crate sends them.
+pub(super) fn outgoing(store: &Store, files: Vec<(String, Hash, u64)>) -> Vec<Outgoing> {
+    let files = files.into_iter().map(|(name, hash, size)| Outgoing {
+        item: Item {
+            id: name.clone(),
+            kind: ItemKind::File,
+            path: Some(name),
+            size: Some(size),
+            blake3: Some(hash.to_string()),
+            ..Item::default()
+        },
+        source: Some(blob_source(store, hash)),
+    });
+    files.collect()
+}
+
 /// Runs `work` to its end, also when the transfer is cancelled: `canceller`
 /// tells it, so that the other side hears of it and nothing half done is left.
-async fn telling<T>(
+pub(super) async fn telling<T>(
     canceller: &Canceller,
     cancel: &watch::Receiver<bool>,
     work: impl Future<Output = T>,

@@ -11,7 +11,7 @@ CORE = ROOT / "crates/waft-core"
 CARRIERS = {"peerdrop", "iroh", "localsend", "wormhole"}
 LEGACY = {"iroh", "iroh-blobs", "iroh-dns", "iroh-base"}
 # The SDK and its adapter crates that Waft uses, all as released on crates.io.
-UPSTREAM = {"peerdrop", "peerdrop-wormhole"}
+UPSTREAM = {"peerdrop", "peerdrop-localsend", "peerdrop-wormhole"}
 
 
 def carriers(source):

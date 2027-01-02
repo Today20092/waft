@@ -616,7 +616,7 @@ impl AsyncRead for Chunks {
     }
 }
 
-fn events(report: Reporter, total: u64) -> Events {
+pub(super) fn events(report: Reporter, total: u64) -> Events {
     events_after(report, total, 0)
 }
 
@@ -1237,7 +1237,7 @@ struct Part<'a> {
 }
 
 /// One offered item: its id, and the path it is shown and counted under.
-struct Offered {
+pub(super) struct Offered {
     id: String,
     path: String,
     size: u64,
@@ -1276,7 +1276,7 @@ impl Inner {
 
     /// Registers a receive from `from` of `items`, whose texts' words came
     /// ahead in `texts`, by item id.
-    fn begin_peerdrop(
+    pub(super) fn begin_peerdrop(
         &self,
         from: Recipient,
         name: &str,
@@ -1783,17 +1783,18 @@ impl Inner {
     }
 
     /// How a receive ended here, from the results its sender hears.
-    async fn ended(
+    pub(super) async fn ended(
         &self,
         id: &TransferId,
         place: &Place,
-        received: ReceiveReport,
+        received: impl Into<Results>,
         offered: &[Offered],
         prior: usize,
         report: &Reporter,
     ) -> Ended {
+        let received = received.into();
         let results: HashMap<_, _> = (received.items.iter())
-            .map(|r| (r.result.id.as_str(), &r.result))
+            .map(|r| (r.id.as_str(), r))
             .collect();
         let of = |o: &Offered| results.get(o.id.as_str()).copied();
         let items = item_of_each(offered.iter().map(|o| o.path.as_str()));
@@ -1820,7 +1821,7 @@ impl Inner {
         let failed = offered.iter().filter_map(of).find_map(|r| r.reason);
         let why = match (received.error, failed) {
             (_, Some(FailReason::HashMismatch)) => CoreError::network("a file arrived damaged"),
-            (Some(e), _) => error(e),
+            (Some(e), _) => e,
             (None, Some(FailReason::NotReceived) | None) => {
                 CoreError::network("the files didn't all arrive")
             }
@@ -1832,7 +1833,7 @@ impl Inner {
     /// Where a delivery of `files` items goes. What a `contact` sent here
     /// before isn't received again (#400).
     #[cfg_attr(target_family = "wasm", allow(unused_variables))]
-    async fn place(
+    pub(super) async fn place(
         self: &Arc<Self>,
         into: &ReceiveSink,
         peer: &str,
@@ -1940,22 +1941,39 @@ impl Inner {
     }
 }
 
-fn no_room(reason: DeclineReason) -> CoreError {
+pub(super) fn no_room(reason: DeclineReason) -> CoreError {
     match reason {
         DeclineReason::StorageFull | DeclineReason::TooLarge => CoreError::storage(UNWRITTEN),
         reason => declined(reason),
     }
 }
 
+/// How a receive ended, as its protocol's crate reports it.
+pub(super) struct Results {
+    pub items: Vec<ItemResult>,
+    pub cancelled: bool,
+    pub error: Option<CoreError>,
+}
+
+impl From<ReceiveReport> for Results {
+    fn from(report: ReceiveReport) -> Self {
+        Self {
+            items: report.items.into_iter().map(|item| item.result).collect(),
+            cancelled: report.cancelled,
+            error: report.error.map(error),
+        }
+    }
+}
+
 /// Where one delivery goes: a folder the crate writes, or the platform's.
-enum Place {
+pub(super) enum Place {
     #[cfg(not(target_family = "wasm"))]
     Folder(WaftFolder),
     Host(ToHost),
 }
 
 impl Place {
-    fn destination(&self) -> Box<dyn Destination> {
+    pub(super) fn destination(&self) -> Box<dyn Destination> {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Self::Folder(folder) => Box::new(folder.clone()),
@@ -1963,7 +1981,7 @@ impl Place {
         }
     }
 
-    fn room_error(&self) -> Option<CoreError> {
+    pub(super) fn room_error(&self) -> Option<CoreError> {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Self::Folder(_) => None,
@@ -2022,7 +2040,7 @@ type CheckRoom = Box<dyn Fn(u64) -> Result<Room> + Send + Sync>;
 /// Files for a destination the platform writes: the page, an Android folder.
 /// It takes one file at a time, so the others wait their turn.
 #[derive(Clone)]
-struct ToHost(Arc<Hosted>);
+pub(super) struct ToHost(Arc<Hosted>);
 
 /// PeerDrop reads this handle once, then opens the writer with the checked offset.
 struct Reuse<T> {

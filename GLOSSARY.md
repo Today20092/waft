@@ -42,7 +42,7 @@
 
 **Leg**: one Recipient's part of a send (or a receive's one sender). A Transfer to three Contacts runs three legs at once; their ends decide its outcome.
 
-**Carrier**: the protocol that moves one leg's bytes: PeerDrop (Contacts, Nearby Waft devices, Request links, Holders and other PeerDrop apps), iroh (Link shares and `sendme` tickets), LocalSend or Magic Wormhole (through PeerDrop's `peerdrop-wormhole` crate; ADR 0009, ADR 0022). The remaining direct adapters are being retired under [ADR 0026](docs/adr/0026-peerdrop-first.md). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
+**Carrier**: the protocol that moves one leg's bytes: PeerDrop (Contacts, Nearby Waft devices, Request links, Holders and other PeerDrop apps), iroh (Link shares and `sendme` tickets), LocalSend or Magic Wormhole (through PeerDrop's `peerdrop-localsend` and `peerdrop-wormhole` crates; ADR 0009, ADR 0022). The remaining direct adapters are being retired under [ADR 0026](docs/adr/0026-peerdrop-first.md). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
