@@ -738,14 +738,16 @@ impl Drop for ReceivedFolder {
     }
 }
 
-/// Called by `WaftPlugin` (debounced) when the default network changes.
+/// Called by `WaftPlugin` when Android reports something new about its networks.
+/// `network` is the one that new sockets use now, 0 without one.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNetworkChanged(
     _env: JNIEnv,
     _this: JObject,
+    network: jni::sys::jlong,
 ) {
     if let Some(core) = CORE.get().cloned() {
-        tauri::async_runtime::spawn(async move { core.network_changed().await });
+        tauri::async_runtime::spawn(async move { core.network_reported(network).await });
     }
 }
 
@@ -934,7 +936,7 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
     if foreground != 0
         && let Some(core) = CORE.get().cloned()
     {
-        tauri::async_runtime::spawn(async move { core.refresh_network().await });
+        tauri::async_runtime::spawn(async move { core.network_changed().await });
     }
     // A phone app stays open for days: an old update check is asked again.
     if foreground != 0
@@ -1088,6 +1090,6 @@ pub extern "system" fn Java_app_usewaft_android_WakeService_nativeWake(
     };
     let up = platform.hold_awake(std::time::Duration::from_millis(window_ms as u64));
     let quiet = !core.settings().notifications;
-    tauri::async_runtime::spawn(async move { core.refresh_network().await });
+    tauri::async_runtime::spawn(async move { core.network_changed().await });
     (up || quiet).into()
 }

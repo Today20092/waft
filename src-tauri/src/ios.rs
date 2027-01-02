@@ -162,7 +162,7 @@ pub extern "C" fn waft_ios_foreground(active: bool) {
     }
     // Back on screen: redial contacts now, as Android does.
     if active && let Some(core) = CORE.get().cloned() {
-        tauri::async_runtime::spawn(async move { core.refresh_network().await });
+        tauri::async_runtime::spawn(async move { core.network_changed().await });
     }
 }
 

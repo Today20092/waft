@@ -796,7 +796,8 @@ async fn a_transfer_carries_on_through_a_network_change() {
 }
 
 /// A connection made to the only address that answered hears nothing of a new
-/// network. So a change ends it, and the send goes on over another (#966).
+/// network on Android. So a change ends it, and the send goes on over another
+/// (#966). More reports of the same network end nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on() {
     use iroh::address_lookup::memory::MemoryLookup;
@@ -804,12 +805,11 @@ async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on(
     let found = book.clone();
     let hook: net::EndpointHook =
         Arc::new(move |builder, _| builder.clear_address_lookup().address_lookup(found.clone()));
-    let a = net::ENDPOINT_HOOK.scope(hook, Device::start("Alpha")).await;
+    let start = net::ENDPOINT_HOOK.scope(hook, Device::start("Alpha"));
+    let a = net::mdns::OFF.scope((), start).await;
     let hook: net::EndpointHook = Arc::new(|builder, _| builder.clear_address_lookup());
-    let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
-    for device in [&a, &b] {
-        (device.core.set_discoverability(Discoverability::Off)).unwrap();
-    }
+    let start = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo"));
+    let mut b = net::mdns::OFF.scope((), start).await;
     b.accept_from(&a.id());
 
     // Bravo answers where a packet came in first, and that answer gets lost.
@@ -818,23 +818,24 @@ async fn a_network_change_ends_a_connection_to_one_address_and_the_send_goes_on(
     let peer = net::parse_id(&b.id().0).unwrap();
     let ways = [silent, works].map(iroh::TransportAddr::Ip);
     book.set_endpoint_info(iroh::EndpointAddr::from_parts(peer, ways));
+    a.core.network_reported(1).await;
     meet(&a, &b);
     a.core.inner.contacts.wake();
     a.until(|core| core.inner.contacts.presence(peer).is_some())
         .await;
     let before = a.core.inner.contacts.presence(peer).unwrap().conn().clone();
 
-    a.core.refresh_network().await;
     let item = a.big_file("moving.bin", 64);
     let to = Recipient::Contact { id: b.id() };
     a.core.send(vec![item.clone()], vec![to]).await.unwrap();
     let got = b.incoming().await;
     b.progress(&got).await;
-    assert!(
-        before.close_reason().is_none(),
-        "a wake keeps the connection"
-    );
-    a.core.network_changed().await;
+    for again in [1, 1, 0, 1] {
+        a.core.network_reported(again).await;
+        pause(Duration::from_millis(100)).await;
+        assert!(before.close_reason().is_none(), "the same network");
+    }
+    a.core.network_reported(2).await;
     (tokio::time::timeout(Duration::from_secs(5), before.closed()).await)
         .expect("the connection ends at once");
     let got = b.incoming().await;

@@ -230,7 +230,7 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
     }
 
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
-  private external fun nativeNetworkChanged()
+  private external fun nativeNetworkChanged(network: Long)
 
   /** Implemented in Rust; what another app shared: SendItems JSON, else text, a contact, and how many files can't be read. */
   private external fun nativeItemsShared(json: String, text: String?, to: String?, unreadable: Int)
@@ -279,15 +279,20 @@ class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
   private val shares = ShareTargets(app)
 
   private val hotspot = OfflineHotspot(app, handler, changed = ::networkChanged, stopped = ::nativeHotspotStopped)
-  private val join = if (Build.VERSION.SDK_INT >= 29) WifiJoin(app, handler, ::nativeNetworkChanged) else null
+  private val join = if (Build.VERSION.SDK_INT >= 29) WifiJoin(app, handler, ::reportNetwork) else null
   private var wifiPermission: Invoke? = null
   internal val usingWifi get() = hotspot.busy || join?.busy == true
 
   /** Tells the core the network changed; run by the process-wide [NetworkWatch]. */
   internal fun notifyNetworkNow() {
     nativeVpnTakesLan(vpnTakesLan())
-    nativeNetworkChanged()
+    reportNetwork()
     Push.sync(app)
+  }
+
+  private fun reportNetwork() {
+    val cm = app.getSystemService(ConnectivityManager::class.java)
+    nativeNetworkChanged((cm.boundNetworkForProcess ?: cm.activeNetwork)?.networkHandle ?: 0)
   }
 
   /**

@@ -394,21 +394,12 @@ impl Core {
         }
     }
 
-    /// Tells the endpoint the network changed. Android must call this from its
-    /// connectivity callback (iroh can't see changes there itself); iOS calls
-    /// it from its path monitor and the browser on `online`, so contacts
+    /// Tells the endpoint the network changed. Android calls
+    /// [`Self::network_reported`] instead (iroh can't see changes there itself); iOS
+    /// calls it from its path monitor and the browser on `online`, so contacts
     /// reconnect at once. Desktop needs no call: the core watches its own
     /// addresses there.
     pub async fn network_changed(&self) {
-        // Only here: a link between two phones also changes the network, in
-        // the middle of the send it is for.
-        self.inner.node.end_fixed();
-        self.refresh_network().await;
-    }
-
-    /// Refreshes discovery and reconnects missing contacts on a wake or a
-    /// return to the foreground, keeping working connections open.
-    pub async fn refresh_network(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake();
         // A VPN coming or going, or a new hotspot interface, decides whether
@@ -426,6 +417,13 @@ impl Core {
             }
             self.inner.localsend.announce_now();
         }
+    }
+
+    /// [`Self::network_changed`] from Android's connectivity callback. `network`
+    /// is the one that new sockets use there now, 0 without one.
+    pub async fn network_reported(&self, network: i64) {
+        self.inner.node.end_fixed(network);
+        self.network_changed().await;
     }
 
     /// Starts a relay for this person's devices on TCP port 443 and UDP port
