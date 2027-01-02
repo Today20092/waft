@@ -7,6 +7,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -19,6 +20,48 @@ import app.tauri.plugin.JSObject
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+
+internal inline fun Cursor?.readListing(read: (Cursor) -> Unit) =
+  checkNotNull(this) { "Could not list the receive folder" }.use(read)
+
+internal fun publishFile(part: File, name: String, replace: Boolean): File {
+  val done = File(part.parentFile!!, name)
+  // shortcut: a file that appears between this look and the rename is still
+  // replaced; only Android 9 and older come here, so it goes with them.
+  if (!replace && done.exists()) error("$name is already there")
+  // On Android a same-folder rename replaces the old file in one step.
+  if (!part.renameTo(done)) error("could not rename $name")
+  return done
+}
+
+/** A provider may change a document's URI on rename, or return null on failure. */
+internal fun <T : Any> publishDocument(
+  part: T,
+  old: T?,
+  name: String,
+  rename: (T, String) -> T?,
+  delete: (T) -> Unit,
+): T {
+  val aside = old?.let { rename(it, asideName(name)) ?: error("could not replace $name") }
+  val done = try {
+    rename(part, name) ?: error("could not rename $name")
+  } catch (e: Exception) {
+    if (aside != null && runCatching { rename(aside, name) }.getOrNull() == null) {
+      throw IllegalStateException("Could not restore $name. Look for ${asideName(name)} in the receive folder.", e)
+    }
+    throw e
+  }
+  if (aside != null) {
+    try {
+      delete(aside)
+    } catch (_: Exception) {
+      // The new document is already published.
+    }
+  }
+  return done
+}
+
+private fun asideName(name: String) = "$name.waft-replaced"
 
 /**
  * Where received files go, and the folders the user picks: MediaStore
@@ -276,23 +319,7 @@ internal class ReceivedStorage(private val app: Context) {
           part.delete()
           return uri
         }
-        val done = File(part.parentFile!!, name)
-        // shortcut: a file that appears between this look and the rename is still
-        // replaced; only Android 9 and older come here, so it goes with them.
-        if (!args.replace && done.exists()) error("${args.name} is already there")
-        // The file being replaced moves aside until ours has its name, so a
-        // failed rename leaves it where it was.
-        val aside = File(part.parentFile!!, asideName(name)).takeIf { done.exists() }
-        if (aside != null) {
-          aside.delete()
-          if (!done.renameTo(aside)) error("could not replace ${args.name}")
-        }
-        if (!part.renameTo(done)) {
-          aside?.renameTo(done)
-          error("could not rename ${args.name}")
-        }
-        aside?.delete()
-        return Uri.fromFile(done)
+        return Uri.fromFile(publishFile(part, name, args.replace))
       }
       uri.authority == MediaStore.AUTHORITY -> {
         if (!args.keep) {
@@ -323,27 +350,15 @@ internal class ReceivedStorage(private val app: Context) {
           DocumentsContract.deleteDocument(resolver, uri)
           return uri
         }
-        // The document being replaced moves aside until ours has its name, so
-        // a failed rename leaves it as it was. A provider that can't rename it
-        // gets the old behaviour: it goes first.
         val old = args.treeUri?.let { find(Uri.parse(it), args.name) }
         if (!args.replace && old != null) error("${args.name} is already there")
-        val aside = old?.let { runCatching { DocumentsContract.renameDocument(resolver, it, asideName(name)) }.getOrNull() }
-        if (old != null && aside == null) DocumentsContract.deleteDocument(resolver, old)
-        val done = try {
-          DocumentsContract.renameDocument(resolver, uri, name) ?: uri
-        } catch (e: Exception) {
-          aside?.let { runCatching { DocumentsContract.renameDocument(resolver, it, name) } }
-          throw e
-        }
-        aside?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
-        return done
+        return publishDocument(uri, old, name,
+          rename = { doc, to -> DocumentsContract.renameDocument(resolver, doc, to) },
+          delete = { DocumentsContract.deleteDocument(resolver, it) },
+        )
       }
     }
   }
-
-  /** Where a file being replaced waits until its replacement is in place. */
-  private fun asideName(name: String) = "$name.waft-replaced"
 
   /** Renames a Downloads entry Waft owns; false when Android refuses (another app's). */
   private fun renameEntry(uri: Uri, name: String): Boolean = try {
@@ -367,7 +382,7 @@ internal class ReceivedStorage(private val app: Context) {
       "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
       arrayOf(name, relative),
       null,
-    )?.use { cursor ->
+    ).readListing { cursor ->
       if (cursor.moveToFirst()) {
         return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(0))
       }
@@ -425,7 +440,7 @@ internal class ReceivedStorage(private val app: Context) {
       DocumentsContract.Document.COLUMN_DISPLAY_NAME,
       DocumentsContract.Document.COLUMN_MIME_TYPE,
     )
-    app.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+    app.contentResolver.query(children, columns, null, null, null).readListing { cursor ->
       while (cursor.moveToNext()) {
         val isFolder = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
         if (cursor.getString(1) == name && isFolder == folder) {
