@@ -17,6 +17,9 @@ pub(crate) struct Air {
     radios: Mutex<HashMap<String, Arc<Shared>>>,
 }
 
+/// Told how many messages were said so far.
+type DuringCall = Box<dyn Fn(usize) + Send + Sync>;
+
 #[derive(Default)]
 struct Shared {
     events: Mutex<Option<mpsc::Sender<PeerLinkEvent>>>,
@@ -27,6 +30,9 @@ struct Shared {
     /// Its person says no to the system's question, or never answers it.
     declines: AtomicBool,
     hangs: AtomicBool,
+    /// It misses what others show, as between two Bluetooth scans.
+    deaf: AtomicBool,
+    during_calls: Mutex<Option<DuringCall>>,
     /// Every request it sent and the answer, as an eavesdropper hears them.
     said: Mutex<Vec<Vec<u8>>>,
 }
@@ -82,6 +88,22 @@ impl Radio {
         self.me.hangs.store(true, Ordering::SeqCst);
     }
 
+    /// It moves to the address `to`; nothing answers at its old one any more.
+    pub(crate) fn move_to(&self, to: &str) {
+        let mut radios = lock(&self.air.radios);
+        radios.remove(&self.name);
+        radios.insert(to.into(), self.me.clone());
+    }
+
+    pub(crate) fn set_deaf(&self, deaf: bool) {
+        self.me.deaf.store(deaf, Ordering::SeqCst);
+    }
+
+    /// Runs `then` in every call, which now takes a moment, as over Bluetooth.
+    pub(crate) fn during_calls(&self, then: impl Fn(usize) + Send + Sync + 'static) {
+        *lock(&self.me.during_calls) = Some(Box::new(then));
+    }
+
     pub(crate) fn said(&self) -> Vec<Vec<u8>> {
         lock(&self.me.said).clone()
     }
@@ -91,16 +113,16 @@ impl PeerLink for Radio {
     fn start(&self, events: mpsc::Sender<PeerLinkEvent>) {
         *lock(&self.me.events) = Some(events.clone());
         let me = Arc::downgrade(&self.me);
-        let (air, name) = (self.air.clone(), self.name.clone());
+        let air = self.air.clone();
         tokio::spawn(async move {
             while !events.is_closed() {
                 let listening = match me.upgrade() {
-                    Some(me) => lock(&me.hint).is_some(),
+                    Some(me) => lock(&me.hint).is_some() && !me.deaf.load(Ordering::SeqCst),
                     None => return,
                 };
                 let heard: Vec<_> = lock(&air.radios)
                     .iter()
-                    .filter(|(peer, _)| listening && **peer != name)
+                    .filter(|(_, radio)| listening && Arc::as_ptr(radio) != me.as_ptr())
                     .filter_map(|(peer, radio)| Some((peer.clone(), (*lock(&radio.hint))?)))
                     .collect();
                 for (peer, hint) in heard {
@@ -124,6 +146,16 @@ impl PeerLink for Radio {
             let events = to.and_then(|to| lock(&to.events).clone());
             let (answer, answered) = oneshot::channel();
             lock(&me.said).push(request.clone());
+            let slow = match &*lock(&me.during_calls) {
+                Some(then) => {
+                    then(lock(&me.said).len());
+                    true
+                }
+                None => false,
+            };
+            if slow {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             let called = PeerLinkEvent::Called {
                 peer: from,
                 request,

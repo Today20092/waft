@@ -338,9 +338,14 @@ async fn a_hidden_device_refuses_strangers() {
         }
     }
     // Still listed for a moment, but it takes no Wi-Fi from a stranger.
+    let started = Instant::now();
     let sent = a.send(&b, "hi.txt", b"hi").await;
     let ended = a.device.finished(&sent).await;
     assert!(matches!(ended, TransferOutcome::Failed { .. }), "{ended:?}");
+    assert!(
+        started.elapsed() < HINT_WAIT,
+        "only a Contact is waited for"
+    );
     assert_eq!(b.radio.joined(), None);
     a.back_to_normal().await;
 
@@ -431,6 +436,95 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
     let answer = a.radio.call("Bravo".into(), opening.message()).await;
     assert_eq!(answer.unwrap(), REFUSAL);
     shutdown([a, b, stranger]).await;
+}
+
+/// Bravo's hint changed, as when Waft comes on its screen, and Alpha hasn't
+/// heard the new one: its send waits for it instead of failing (#860).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_contact_whose_hint_just_changed_still_goes() {
+    let (mut a, mut b) = bluetooth_contacts().await;
+    a.radio.set_deaf(true);
+    let old = b.radio.hint();
+    b.device.core.inner.show_over_bluetooth();
+    assert_ne!(b.radio.hint(), old);
+
+    let to = Recipient::Contact { id: b.device.id() };
+    let item = a.device.file("photo.jpg", b"a photo");
+    let before = a.radio.said().len();
+    let sent = a.device.core.send_one(vec![item], to).await.unwrap();
+    // Refused under the old hint; only then does Alpha hear the new one.
+    a.device
+        .until(|_| a.radio.said()[before..].iter().any(|m| *m == REFUSAL))
+        .await;
+    a.radio.set_deaf(false);
+
+    let offer = b.offer_from(&mut a, &sent).await;
+    b.device.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(b.device.downloaded("photo.jpg"), b"a photo");
+    a.back_to_normal().await;
+    b.back_to_normal().await;
+    shutdown([a, b]).await;
+}
+
+/// A phone may take a new Bluetooth address with its new hint, so nothing
+/// answers where Alpha last heard Bravo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_contact_whose_hint_and_address_just_changed_still_goes() {
+    let (mut a, mut b) = bluetooth_contacts().await;
+    a.radio.set_deaf(true);
+    b.device.core.inner.show_over_bluetooth();
+    b.radio.move_to("Bravo's new address");
+
+    let to = Recipient::Contact { id: b.device.id() };
+    let item = a.device.file("photo.jpg", b"a photo");
+    let before = a.radio.said().len();
+    let sent = a.device.core.send_one(vec![item], to).await.unwrap();
+    // Alpha calls the old address; only then does it hear the new one.
+    a.device.until(|_| a.radio.said().len() > before).await;
+    a.radio.set_deaf(false);
+
+    let offer = b.offer_from(&mut a, &sent).await;
+    b.device.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(b.device.downloaded("photo.jpg"), b"a photo");
+    for phone in [&a, &b] {
+        assert_eq!(phone.device.core.history().len(), 1);
+        phone.back_to_normal().await;
+    }
+    shutdown([a, b]).await;
+}
+
+/// New hints that are all refused don't hold a send past the limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_that_keeps_changing_and_refusing_ends_the_send() {
+    let (mut a, b) = bluetooth_contacts().await;
+    a.radio.set_deaf(true);
+    let inner = a.device.core.inner.clone();
+    let id = b.device.id().0;
+    // Another hint is heard during every call, and none is Bravo's.
+    let hear = move |n: usize| {
+        let seen = Sighting {
+            peer: "Bravo".into(),
+            hint: Some((n as u64).to_be_bytes()),
+        };
+        inner.nearby.saw_contact(id.clone(), seen, Instant::now());
+    };
+    hear(0);
+    a.radio.during_calls(hear);
+
+    let to = Recipient::Contact { id: b.device.id() };
+    let item = a.device.file("photo.jpg", b"a photo");
+    let started = Instant::now();
+    let sent = a.device.core.send_one(vec![item], to).await.unwrap();
+    let ended = a.device.finished(&sent).await;
+    assert!(
+        matches!(&ended, TransferOutcome::Failed { error } if error.to_string().contains("doesn't take files")),
+        "{ended:?}"
+    );
+    assert!(started.elapsed() < HINT_WAIT * 2, "{:?}", started.elapsed());
+    a.back_to_normal().await;
+    shutdown([a, b]).await;
 }
 
 async fn bluetooth_contacts() -> (Phone, Phone) {
