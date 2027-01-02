@@ -139,6 +139,11 @@ impl Node {
             }
             None => self.endpoint.close().await,
         }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.mdns.stop();
+            self.peerdrop_mdns.stop();
+        }
         self.dialer.close().await;
         self.blobs.shutdown().await;
     }
@@ -482,8 +487,8 @@ pub(crate) mod mdns {
         /// Waft's own service, or `None` for PeerDrop's.
         service: Option<&'static str>,
         running: Mutex<Option<Arc<Nearby>>>,
-        /// Fires when a stopped search starts.
-        pub(crate) started: Notify,
+        /// Wakes the watcher on start, refresh or stop, including shutdown.
+        pub(crate) changed: Notify,
         /// Stays off whatever is asked: a count or a test without discovery.
         #[cfg(test)]
         pub(crate) off: std::sync::atomic::AtomicBool,
@@ -494,7 +499,7 @@ pub(crate) mod mdns {
             Arc::new(Self {
                 service,
                 running: Mutex::default(),
-                started: Notify::new(),
+                changed: Notify::new(),
                 #[cfg(test)]
                 off: Default::default(),
             })
@@ -519,13 +524,14 @@ pub(crate) mod mdns {
             };
             let nearby = Nearby::attach_with(endpoint, options).map_err(CoreError::network)?;
             *running = Some(Arc::new(nearby));
-            self.started.notify_waiters();
+            self.changed.notify_waiters();
             Ok(())
         }
 
         /// Neither shows this device nor looks for others until the next [`Self::set`].
         pub(crate) fn stop(&self) {
             lock(&self.running).take();
+            self.changed.notify_waiters();
         }
 
         /// Starts a running search over on the networks this device is on now
@@ -533,10 +539,13 @@ pub(crate) mod mdns {
         /// reports every device again.
         pub(crate) fn refresh(&self) {
             // Held to the end: a device hidden meanwhile must not show again.
-            if let Some(nearby) = &*lock(&self.running)
-                && let Err(error) = nearby.refresh()
-            {
-                log::warn!("couldn't refresh mDNS after a network change: {error}");
+            if let Some(nearby) = &*lock(&self.running) {
+                match nearby.refresh() {
+                    Ok(()) => self.changed.notify_waiters(),
+                    Err(error) => {
+                        log::warn!("couldn't refresh mDNS after a network change: {error}")
+                    }
+                }
             }
         }
 
@@ -687,6 +696,9 @@ mod tests {
     #[tokio::test]
     async fn a_search_keeps_running_until_stopped_and_refresh_starts_none() {
         let endpoint = Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
             .relay_mode(RelayMode::Disabled)
             .bind()
             .await
@@ -695,20 +707,25 @@ mod tests {
         mdns.refresh();
         assert!(mdns.current().is_none());
 
-        let started = mdns.started.notified();
+        let started = mdns.changed.notified();
         mdns.set(&endpoint, true).unwrap();
         started.await;
-        let mut found = mdns.current().unwrap().watch().await;
         let kept = Arc::downgrade(&mdns.current().unwrap());
         mdns.set(&endpoint, false).unwrap();
+        let refreshed = mdns.changed.notified();
         mdns.refresh();
+        timeout(Duration::from_secs(5), refreshed).await.unwrap();
         assert!(kept.upgrade().is_some(), "the same search goes on");
 
         // Stopped: nothing holds it, so its sockets are closed.
+        let mut found = mdns.current().unwrap().watch().await;
+        let stopped = mdns.changed.notified();
         mdns.stop();
+        timeout(Duration::from_secs(5), stopped).await.unwrap();
         mdns.refresh();
         assert!(mdns.current().is_none() && kept.upgrade().is_none());
         let ended = async { while found.next().await.is_some() {} };
         timeout(Duration::from_secs(5), ended).await.unwrap();
+        endpoint.close().await;
     }
 }

@@ -161,9 +161,12 @@ async fn switching_between_contacts_only_and_everyone_keeps_mdns() {
         .set_discoverability(Discoverability::ContactsOnly)
         .unwrap();
     assert!(Arc::ptr_eq(&before, &mdns()), "mDNS was rebuilt");
-    assert!(strangers.upgrade().is_none(), "strangers can still find it");
+    assert!(node.peerdrop_mdns.current().is_none());
+    // A watcher may still be finishing its subscription.
+    a.until(|_| strangers.upgrade().is_none()).await;
 
     a.core.shutdown().await;
+    assert!(node.mdns.current().is_none());
 }
 
 /// A dropped link (a network blip) comes back at once, not on the 30 s tick.

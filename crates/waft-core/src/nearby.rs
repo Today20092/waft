@@ -362,18 +362,18 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool)
 
     loop {
         let Some(this) = inner.upgrade() else { return };
-        if this.node.endpoint.is_closed() {
-            return;
-        }
         let mdns = if peerdrop {
             this.node.peerdrop_mdns.clone()
         } else {
             this.node.mdns.clone()
         };
+        let changed = mdns.changed.notified();
+        if this.node.endpoint.is_closed() {
+            return;
+        }
         drop(this);
-        let started = mdns.started.notified();
         let Some(current) = mdns.current() else {
-            started.await;
+            changed.await;
             continue;
         };
         // Ends when the search stops or starts over.
@@ -397,6 +397,8 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool)
                 Sighting::Gone(_) => {}
             }
         }
+        // A loopback-only search returns an empty stream immediately.
+        changed.await;
     }
 }
 
