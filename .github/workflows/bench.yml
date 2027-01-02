@@ -1,5 +1,6 @@
 # Measures a PR against its base and posts the table as one comment that each push updates.
-# Timings and sizes never fail this job; only the count budgets fail, in ci.yml.
+# Timings and sizes never fail this job, and the count budgets fail in ci.yml. It fails only when
+# the comparison itself breaks.
 name: Bench
 
 on:
@@ -39,6 +40,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Measure against the base
+        id: measure
         # Over a count budget still posts the table; ci.yml is the check that fails.
         continue-on-error: true
         run: pnpm bench web counts net --compare origin/${{ github.base_ref }} --markdown bench.md
@@ -58,3 +60,9 @@ jobs:
             const mine = comments.find(c => c.body?.startsWith(marker))
             if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body })
             else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body })
+      - name: Fail when the comparison broke
+        # A finished comparison always writes the table, whatever it found. Skipped or cancelled is no failure.
+        if: steps.measure.outcome == 'failure' && hashFiles('bench.md') == ''
+        run: |
+          echo "::error::The comparison stopped before it had a result: see the step 'Measure against the base'."
+          exit 1

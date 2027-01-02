@@ -572,7 +572,9 @@ function measureInTurns(dir, names) {
 						stdio: ['ignore', 'pipe', 'inherit'],
 					}
 				)
-				for (const [m, samples] of Object.entries(benchLine(test, out))) {
+				for (const [m, samples] of Object.entries(
+					benchLine(PAIRED[name], out)
+				)) {
 					found[m] ??= { base: [], samples: [] }
 					found[m][side].push(...samples)
 				}
