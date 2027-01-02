@@ -12,7 +12,7 @@ Two iPhones with no network can only reach each other over Apple peer-to-peer Wi
 - **Step 1, the proof (done).** `a_send_crosses_a_custom_transport_alone` in `tests_network/discovery.rs` starts two Cores with no IP or relay transport, only an in-memory custom transport, and sends a 256 KiB file. It counts the bytes the transport carried. The feature is on for tests only (a dev-dependency), so the shipped core doesn't change. A test-only hook, `net::ENDPOINT_HOOK`, lets a test change the endpoint builder. There is no production seam yet (ADR 0003): the iOS transport will be its first real adapter.
 - **Step 2, the iOS adapter.** The Swift side runs the Network.framework peer-to-peer listener and connections, with Bonjour to find nearby iPhones. The Rust side implements iroh's `CustomTransport` over them. It needs two real iPhones and the Apple developer account.
 
-## What iroh 1.6 doesn't do
+## What iroh 1.7 doesn't do
 
 Step 1 found these limits. Step 2 must handle them:
 
