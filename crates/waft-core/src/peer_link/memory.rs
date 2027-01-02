@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iroh::EndpointAddr;
+use iroh::endpoint::{AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
@@ -82,8 +84,49 @@ impl Radio {
         self.me.hangs.store(true, Ordering::SeqCst);
     }
 
+    pub(crate) fn only_on_wifi(&self) -> OnlyOnWifi {
+        OnlyOnWifi(self.me.clone())
+    }
+
     pub(crate) fn said(&self) -> Vec<Vec<u8>> {
         lock(&self.me.said).clone()
+    }
+}
+
+/// The test Wi-Fi is loopback, which never goes away: without this, a device
+/// that left the network could still connect over it.
+pub(crate) struct OnlyOnWifi(Arc<Shared>);
+
+impl std::fmt::Debug for OnlyOnWifi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnlyOnWifi")
+    }
+}
+
+impl OnlyOnWifi {
+    fn there(&self) -> bool {
+        lock(&self.0.hosted).is_some() || lock(&self.0.joined).is_some()
+    }
+}
+
+impl EndpointHooks for OnlyOnWifi {
+    async fn before_connect(&self, _: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
+        if self.there() {
+            BeforeConnectOutcome::Accept
+        } else {
+            BeforeConnectOutcome::Reject
+        }
+    }
+
+    async fn after_handshake(&self, _: &Connection) -> AfterHandshakeOutcome {
+        if self.there() {
+            AfterHandshakeOutcome::Accept
+        } else {
+            AfterHandshakeOutcome::Reject {
+                error_code: 0u32.into(),
+                reason: b"not on this network".to_vec(),
+            }
+        }
     }
 }
 
